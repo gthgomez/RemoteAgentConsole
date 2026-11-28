@@ -15,6 +15,15 @@ Build a local-first control plane for coding-agent sessions. The host runs agent
 - Bind to loopback by default. Tailscale Serve is the intended private transport; never enable Funnel by default.
 - Keep MVP scope aligned with `docs/CAMPAIGN.md` and the supplied architecture brief.
 
+## Project memory
+
+For project intent or handoff context, look up `remote-agent-console` in the
+Engineering Knowledge System Project Registry and open its Start Here record
+when you have owner-authorized access, or use owner-provided portable context.
+Continue with repository guidance when neither is available. Verify current
+status against source and verification evidence.
+Return material findings and their evidence as a proposed handoff.
+
 ## Commands
 
 - `pnpm dev` — local development.
