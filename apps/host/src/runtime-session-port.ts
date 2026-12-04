@@ -10,13 +10,14 @@ export async function createRuntimeSessionPort(
   input: {
     sessionId: string;
     projectId: string;
+    nativeSessionId?: string;
     onEvent: (event: RuntimeEvent) => void;
   },
 ): Promise<RuntimeSessionPort & { close(): Promise<void> }> {
   const connection = await adapter.connect({ projectId: input.projectId });
   let runtimeSession: RuntimeSession;
   try {
-    runtimeSession = await connection.createSession();
+    runtimeSession = await connection.createSession(input.nativeSessionId);
   } catch (error) {
     await connection.close();
     throw error;
@@ -27,9 +28,10 @@ export async function createRuntimeSessionPort(
   const permissionIds = new Map<string, string>();
   const toHostEvent = (event: AcpRuntimeEvent): RuntimeEvent => {
     switch (event.type) {
+      case "message.user":
       case "message.delta":
         return {
-          eventType: "message.delta",
+          eventType: event.type,
           payload: { turnId: hostTurnId ?? event.turnId, text: event.text },
         };
       case "tool.updated":
@@ -54,6 +56,11 @@ export async function createRuntimeSessionPort(
             options: event.options.map((option) => ({ ...option })),
           },
         };
+      }
+      case "permission.expired": {
+        const permissionId = `${input.sessionId}:${event.permissionId}`;
+        permissionIds.delete(event.permissionId);
+        return { eventType: "permission.expired", payload: { permissionId } };
       }
       case "permission.resolved": {
         const permissionId = permissionIds.get(event.permissionId);
@@ -84,9 +91,11 @@ export async function createRuntimeSessionPort(
         return { eventType: "session.error", payload: { message: event.message } };
     }
   };
+  for (const event of runtimeSession.history ?? []) input.onEvent(toHostEvent(event));
   const unsubscribe = runtimeSession.subscribe((event) => input.onEvent(toHostEvent(event)));
 
   return {
+    nativeSessionId: runtimeSession.id,
     async prompt(turnId, text) {
       if (closed) throw new Error("Runtime session is closed");
       hostTurnId = turnId;

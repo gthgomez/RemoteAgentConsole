@@ -23,6 +23,7 @@ export const createSessionRequestSchema = z
     requestId: nonEmpty,
     projectId: nonEmpty,
     runtimeId: nonEmpty,
+    nativeSessionId: nonEmpty.max(256).optional(),
   })
   .strict();
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
@@ -46,6 +47,9 @@ export const sessionSchema = z
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
     activeTurnId: nonEmpty.nullable(),
+    title: nonEmpty.max(120).optional(),
+    nativeSessionId: nonEmpty.optional(),
+    nativeOrigin: z.enum(["created", "resumed"]).optional(),
   })
   .strict();
 export type Session = z.infer<typeof sessionSchema>;
@@ -89,6 +93,41 @@ export const runtimeCapabilitiesSchema = z
   .strict();
 export type RuntimeCapabilities = z.infer<typeof runtimeCapabilitiesSchema>;
 
+const color = z.string().regex(/^#[0-9a-f]{6}$/i);
+const palette = z
+  .object({
+    background: color.optional(),
+    surface: color.optional(),
+    border: color.optional(),
+    text: color.optional(),
+    muted: color.optional(),
+    accent: color.optional(),
+    codeBackground: color.optional(),
+    syntaxKeyword: color.optional(),
+    syntaxString: color.optional(),
+    syntaxComment: color.optional(),
+    diffAdded: color.optional(),
+    diffRemoved: color.optional(),
+  })
+  .strict();
+export type RuntimePalette = z.infer<typeof palette>;
+const appearanceSchema = z
+  .object({
+    preferred: z.enum(["light", "dark"]).optional(),
+    light: palette.optional(),
+    dark: palette.optional(),
+  })
+  .strict();
+export type RuntimeAppearance = z.infer<typeof appearanceSchema>;
+export const nativeSessionSummarySchema = z
+  .object({
+    id: nonEmpty,
+    title: nonEmpty,
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+export type NativeSessionSummary = z.infer<typeof nativeSessionSummarySchema>;
+
 export const runtimeSummarySchema = z.discriminatedUnion("installed", [
   z
     .object({
@@ -97,6 +136,8 @@ export const runtimeSummarySchema = z.discriminatedUnion("installed", [
       installed: z.literal(true),
       version: nonEmpty.optional(),
       capabilities: runtimeCapabilitiesSchema,
+      authentication: z.enum(["authenticated", "required", "unknown"]).optional(),
+      appearance: appearanceSchema.optional(),
     })
     .strict(),
   z
@@ -149,6 +190,7 @@ export const permissionRequestedPayloadSchema = z
 export const permissionResolvedPayloadSchema = z
   .object({ permissionId: nonEmpty, optionId: exactNonEmpty })
   .strict();
+export const permissionExpiredPayloadSchema = z.object({ permissionId: nonEmpty }).strict();
 export const turnCompletedPayloadSchema = z.object({ turnId: nonEmpty }).strict();
 export const turnFailedPayloadSchema = z.object({ turnId: nonEmpty, message: nonEmpty }).strict();
 export const sessionErrorPayloadSchema = z.object({ message: nonEmpty }).strict();
@@ -158,9 +200,11 @@ export const eventTypeSchema = z.enum([
   "session.status_changed",
   "turn.started",
   "message.delta",
+  "message.user",
   "tool.updated",
   "permission.requested",
   "permission.resolved",
+  "permission.expired",
   "turn.completed",
   "turn.failed",
   "session.error",
@@ -171,9 +215,11 @@ const eventPayloadSchemas = {
   "session.status_changed": sessionStatusPayloadSchema,
   "turn.started": turnStartedPayloadSchema,
   "message.delta": messageDeltaPayloadSchema,
+  "message.user": messageDeltaPayloadSchema,
   "tool.updated": toolUpdatedPayloadSchema,
   "permission.requested": permissionRequestedPayloadSchema,
   "permission.resolved": permissionResolvedPayloadSchema,
+  "permission.expired": permissionExpiredPayloadSchema,
   "turn.completed": turnCompletedPayloadSchema,
   "turn.failed": turnFailedPayloadSchema,
   "session.error": sessionErrorPayloadSchema,
@@ -217,6 +263,13 @@ export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
   z
     .object({
       ...commonEventFields,
+      eventType: z.literal("message.user"),
+      payload: messageDeltaPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...commonEventFields,
       eventType: z.literal("tool.updated"),
       payload: toolUpdatedPayloadSchema,
     })
@@ -233,6 +286,13 @@ export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
       ...commonEventFields,
       eventType: z.literal("permission.resolved"),
       payload: permissionResolvedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...commonEventFields,
+      eventType: z.literal("permission.expired"),
+      payload: permissionExpiredPayloadSchema,
     })
     .strict(),
   z

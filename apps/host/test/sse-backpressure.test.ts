@@ -40,6 +40,25 @@ describe("SSE backpressure", () => {
     await replacement.body?.cancel();
   });
 
+  it("flushes a large persisted frame before reconnecting", async () => {
+    let emit: (event: RuntimeEvent) => void = () => {};
+    const app = createHostApp({
+      machineId: "machine-1",
+      projects: [project],
+      supervisor: runtimeSupervisor((onEvent) => {
+        emit = onEvent;
+      }),
+    });
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    closeApp = () => app.close();
+    const sessionId = await createSession(address);
+    const text = "x".repeat(64 * 1024);
+    emit({ eventType: "message.delta", payload: { turnId: "native-turn", text } });
+    const stream = await fetchEventStream(address, sessionId);
+    expect(stream.status).toBe(200);
+    expect(await stream.text()).toContain(text);
+  });
+
   it("disconnects a slow live stream and releases its stream slot", async () => {
     let emit: (event: RuntimeEvent) => void = () => {};
     let slow = false;

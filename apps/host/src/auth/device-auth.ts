@@ -115,6 +115,15 @@ export class PairingAuthService {
     return { device: publicDevice(record), credential };
   }
 
+  hasCurrentDevice(id: string | null): boolean {
+    return Boolean(
+      id &&
+        this.store
+          .listDeviceRecords()
+          .some(({ id: deviceId, revokedAt }) => deviceId === id && revokedAt === null),
+    );
+  }
+
   authenticate(credential: string): PublicDevice | null {
     const candidate = createCredentialHash(credential);
     const records = this.store.listDeviceRecords();

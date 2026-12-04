@@ -138,7 +138,7 @@ describe("SQLiteHostStore", () => {
     }
     const app = createHostApp({
       machineId: "machine-1",
-      projects: [],
+      projects: [{ id: "project-1", displayName: "Demo", path: "/private/demo" }],
       supervisor: {
         runtimes: async () => [],
         createSession: async () => {

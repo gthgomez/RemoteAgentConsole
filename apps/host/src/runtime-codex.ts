@@ -1,0 +1,363 @@
+import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import type { NativeSessionSummary, RuntimeCapabilities } from "@remote-agent-console/contracts";
+import type {
+  RuntimeAdapter,
+  RuntimeEvent,
+  RuntimePermissionOption,
+  RuntimeSession,
+} from "@remote-agent-console/runtime-core";
+import { CodexRpc, type RpcFrame } from "./codex-rpc.js";
+import type { Launch } from "./runtime-launch.js";
+
+export const codexCapabilities: RuntimeCapabilities = {
+  sessions: { create: true, list: true, resume: true },
+  interaction: { cancel: true, permissions: true, questions: false },
+  models: { selectable: false, effort: false },
+  modes: false,
+  plans: false,
+  commands: false,
+  images: false,
+  files: false,
+};
+
+type Item = {
+  id: string;
+  type: string;
+  text?: string;
+  content?: { type: string; text?: string }[];
+  status?: string;
+  name?: string;
+};
+type Turn = { id: string; status: string; items?: Item[] };
+type Thread = {
+  id: string;
+  cwd: string;
+  name?: string;
+  preview?: string;
+  updatedAt: number;
+  status?: { type: string };
+  turns?: Turn[];
+};
+type Approval = { requestId: string | number; options: readonly RuntimePermissionOption[] };
+type Update = {
+  threadId?: string;
+  turnId?: string;
+  turn?: Turn;
+  item?: Item;
+  itemId?: string;
+  delta?: string;
+  availableDecisions?: unknown[];
+  command?: unknown;
+  requestId?: string | number;
+};
+
+const localPermissions = [
+  { optionId: "accept", name: "Allow once", kind: "allow_once" },
+  { optionId: "decline", name: "Deny", kind: "reject_once" },
+  { optionId: "cancel", name: "Cancel turn", kind: "reject_once" },
+] as const;
+
+export function createCodexAdapter(
+  launch: Launch,
+  env: NodeJS.ProcessEnv,
+  projects: Readonly<Record<string, string>>,
+): RuntimeAdapter {
+  async function connect(projectId: string) {
+    const cwd = Object.hasOwn(projects, projectId) ? projects[projectId] : undefined;
+    if (!cwd || !isAbsolute(cwd)) throw new Error("Project is not allowlisted");
+    const rpc = new CodexRpc(launch, cwd, env);
+    try {
+      await rpc.initialize();
+      return { rpc, cwd };
+    } catch (error) {
+      await rpc.close();
+      throw error;
+    }
+  }
+
+  return {
+    id: "codex",
+    displayName: "Codex",
+    async listSessions({ projectId }): Promise<NativeSessionSummary[]> {
+      const { rpc, cwd } = await connect(projectId);
+      try {
+        const { data } = await rpc.request<{ data: Thread[] }>("thread/list", { cwd, limit: 50 });
+        const sessions = await Promise.all(
+          data.map(async (thread) => {
+            if (thread.status?.type === "active" || !(await matchesProject(thread.cwd, cwd)))
+              return;
+            const updated = new Date(thread.updatedAt * 1000);
+            if (Number.isNaN(updated.valueOf())) return;
+            return {
+              id: thread.id,
+              title: (thread.name || thread.preview || "Codex thread").slice(0, 200),
+              updatedAt: updated.toISOString(),
+            };
+          }),
+        );
+        return sessions.filter((session) => session !== undefined);
+      } finally {
+        await rpc.close();
+      }
+    },
+    async connect({ projectId }) {
+      const { rpc, cwd } = await connect(projectId);
+      let created = false;
+      return {
+        capabilities: codexCapabilities,
+        async createSession(nativeSessionId) {
+          if (created) throw new Error("Codex connection already has a thread");
+          created = true;
+          const security = { cwd, approvalPolicy: "on-request", sandbox: "workspace-write" };
+          if (!nativeSessionId) {
+            const { thread } = await rpc.request<{ thread: Thread }>("thread/start", security);
+            return codexSession(rpc, thread);
+          }
+          const { thread: existing } = await rpc.request<{ thread: Thread }>("thread/read", {
+            threadId: nativeSessionId,
+            includeTurns: false,
+          });
+          if (existing.status?.type === "active" || !(await matchesProject(existing.cwd, cwd))) {
+            throw new Error("Codex thread is not available for this project");
+          }
+          const { thread } = await rpc.request<{ thread: Thread }>("thread/resume", {
+            ...security,
+            threadId: nativeSessionId,
+            excludeTurns: false,
+          });
+          if (!(await matchesProject(thread.cwd, cwd)))
+            throw new Error("Codex thread project changed");
+          return codexSession(rpc, thread);
+        },
+        close: () => rpc.close(),
+      };
+    },
+  };
+}
+
+async function matchesProject(candidate: string, project: string) {
+  if (typeof candidate !== "string" || !isAbsolute(candidate)) return false;
+  const canonical = await realpath(candidate).catch(() => undefined);
+  return process.platform === "win32"
+    ? canonical?.toLowerCase() === project.toLowerCase()
+    : canonical === project;
+}
+
+function history(thread: Thread): RuntimeEvent[] {
+  const events: RuntimeEvent[] = [];
+  for (const turn of thread.turns ?? []) {
+    for (const item of turn.items ?? []) {
+      if (item.type === "userMessage") {
+        const text = item.content
+          ?.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : []))
+          .join("\n");
+        if (text) events.push({ type: "message.user", turnId: turn.id, text });
+      } else if (item.type === "agentMessage" && item.text) {
+        events.push({ type: "message.delta", turnId: turn.id, text: item.text });
+      }
+    }
+  }
+  return events;
+}
+
+function toolTitle(item: Item) {
+  switch (item.type) {
+    case "commandExecution":
+      return "Run command";
+    case "fileChange":
+      return "Edit files";
+    case "mcpToolCall":
+      return "MCP tool";
+    case "dynamicToolCall":
+      return "Agent tool";
+    case "webSearch":
+      return "Search the web";
+    default:
+      return undefined;
+  }
+}
+
+function codexSession(rpc: CodexRpc, thread: Thread): RuntimeSession {
+  const listeners = new Set<(event: RuntimeEvent) => void>();
+  const approvals = new Map<string, Approval>();
+  const seenRequests = new Set<string | number>();
+  let active = false;
+  let activeId: string | undefined;
+  let starting: Promise<unknown> | undefined;
+  let lost = false;
+  const emit = (event: RuntimeEvent) => {
+    for (const listener of listeners) listener(event);
+  };
+  rpc.onFailure = () => {
+    lost = true;
+    active = false;
+    approvals.clear();
+    emit({
+      type: "session.error",
+      message: "Codex disconnected. Reopen the native thread to continue.",
+    });
+  };
+  async function handleRequest(message: RpcFrame, update: Update) {
+    const requestId = message.id;
+    if (requestId === undefined) return;
+    const command = message.method === "item/commandExecution/requestApproval";
+    const file = message.method === "item/fileChange/requestApproval";
+    if (
+      (!command && !file) ||
+      !active ||
+      update.threadId !== thread.id ||
+      !update.turnId ||
+      activeId !== update.turnId
+    ) {
+      await rpc.reject(requestId);
+      return;
+    }
+    // Give the owner an exact command before offering a one-time grant. Omit
+    // commands with likely credential material or terminal control characters.
+    const detail =
+      typeof update.command === "string" &&
+      update.command.length <= 400 &&
+      !/\p{Cc}|(?:token|secret|password|api[_-]?key|authorization)|[a-z0-9_-]{48,}/iu.test(
+        update.command,
+      )
+        ? update.command.trim()
+        : "";
+    if (seenRequests.has(requestId)) return;
+    if (seenRequests.size >= 256) {
+      await rpc.reject(requestId);
+      return;
+    }
+    seenRequests.add(requestId);
+    const options = localPermissions.filter(
+      ({ optionId }) =>
+        (optionId !== "accept" || (command && detail)) &&
+        (!update.availableDecisions || update.availableDecisions.includes(optionId)),
+    );
+    if (options.length === 0 || approvals.size >= 16) {
+      await rpc.reject(requestId);
+      return;
+    }
+    const permissionId = randomUUID();
+    approvals.set(permissionId, { requestId, options });
+    emit({
+      type: "permission.requested",
+      turnId: update.turnId,
+      permissionId,
+      options,
+      title: detail
+        ? `Allow Codex to run ${detail} outside its sandbox?`
+        : "Codex requested access outside its sandbox without a displayable command",
+    });
+  }
+  rpc.onEvent = (message) => {
+    const update = (message.params ?? {}) as Update;
+    if (message.id !== undefined) {
+      void handleRequest(message, update).catch(() => rpc.onFailure());
+      return;
+    }
+    if (!active || update.threadId !== thread.id) return;
+    if (message.method === "serverRequest/resolved") {
+      for (const [permissionId, approved] of approvals) {
+        if (approved.requestId !== update.requestId) continue;
+        approvals.delete(permissionId);
+        emit({ type: "permission.expired", permissionId });
+        break;
+      }
+      return;
+    }
+    const turnId = update.turnId ?? update.turn?.id;
+    if (!turnId || (activeId ? activeId !== turnId : message.method !== "turn/started")) return;
+    activeId = turnId;
+    if (message.method === "item/agentMessage/delta" && typeof update.delta === "string") {
+      emit({ type: "message.delta", turnId, text: update.delta });
+    }
+    if ((message.method === "item/started" || message.method === "item/completed") && update.item) {
+      const title = toolTitle(update.item);
+      if (title)
+        emit({
+          type: "tool.updated",
+          turnId,
+          toolCallId: update.item.id,
+          title,
+          status:
+            message.method === "item/started"
+              ? "running"
+              : update.item.status === "failed" || update.item.status === "declined"
+                ? "failed"
+                : "completed",
+        });
+    }
+    if (message.method === "turn/completed") {
+      active = false;
+      activeId = undefined;
+      approvals.clear();
+      if (update.turn?.status === "completed") emit({ type: "turn.completed", turnId });
+      else
+        emit({
+          type: "turn.failed",
+          turnId,
+          message:
+            update.turn?.status === "interrupted"
+              ? "Turn cancelled"
+              : "Codex could not complete the turn. Check its local authentication and try again.",
+        });
+    }
+  };
+
+  return {
+    id: thread.id,
+    capabilities: codexCapabilities,
+    history: history(thread),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    async prompt(text) {
+      if (active || lost) throw new Error("Codex is busy or disconnected");
+      active = true;
+      seenRequests.clear();
+      const request = rpc.request<{ turn: Turn }>("turn/start", {
+        threadId: thread.id,
+        input: [{ type: "text", text, text_elements: [] }],
+      });
+      starting = request;
+      void request.then(
+        ({ turn }) => {
+          if (starting === request && active) activeId ??= turn.id;
+        },
+        () => {
+          if (starting !== request || !active) return;
+          active = false;
+          activeId = undefined;
+          approvals.clear();
+          emit({
+            type: "turn.failed",
+            turnId: "codex-turn",
+            message: "Codex could not start this turn. Check its local authentication.",
+          });
+        },
+      );
+    },
+    async cancel() {
+      await starting?.catch(() => {});
+      if (!active || !activeId) return;
+      try {
+        await rpc.request("turn/interrupt", { threadId: thread.id, turnId: activeId });
+      } catch (error) {
+        if (active) throw error;
+      }
+    },
+    async resolvePermission(permissionId, optionId) {
+      const approval = approvals.get(permissionId);
+      if (!approval?.options.some((option) => option.optionId === optionId)) {
+        throw new Error("Codex approval is no longer available");
+      }
+      approvals.delete(permissionId);
+      await rpc.reply(approval.requestId, { decision: optionId });
+      emit({ type: "permission.resolved", permissionId, optionId });
+    },
+    close: () => rpc.close(),
+  };
+}

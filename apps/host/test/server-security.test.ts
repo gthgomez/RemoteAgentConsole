@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { PairingAuthService } from "../src/auth/device-auth.js";
+import { SQLiteHostStore } from "../src/store.js";
 
 const hostRoot = fileURLToPath(new URL("..", import.meta.url));
 const serverEntry = fileURLToPath(new URL("../src/server.ts", import.meta.url));
@@ -46,13 +48,18 @@ describe("production host startup", () => {
     const port = await freePort();
     const directory = await mkdtemp(join(tmpdir(), "rac-host-security-"));
     tempDirectories.push(directory);
+    const databasePath = join(directory, "host.sqlite");
+    const missingExecutable = join(directory, "missing-cli");
     const child = spawn(process.execPath, ["--import", "tsx", serverEntry], {
       cwd: hostRoot,
       env: {
         ...process.env,
         NODE_ENV: "test",
         RAC_HOST_PORT: String(port),
-        RAC_HOST_DATABASE_PATH: join(directory, "host.sqlite"),
+        RAC_HOST_DATABASE_PATH: databasePath,
+        RAC_CODEX_EXECUTABLE: missingExecutable,
+        RAC_COMMAND_CODE_EXECUTABLE: missingExecutable,
+        RAC_OPENCODE_EXECUTABLE: missingExecutable,
         RAC_PROJECTS_JSON: "[]",
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -68,10 +75,8 @@ describe("production host startup", () => {
     });
 
     const deadline = Date.now() + 10_000;
-    let pairingCode: string | null = null;
     let ready = false;
-    while (Date.now() < deadline && (!pairingCode || !ready)) {
-      pairingCode = output.match(/pairing code: ([A-Z2-9]{4}-[A-Z2-9]{4})/i)?.[1] ?? null;
+    while (Date.now() < deadline && !ready) {
       if (child.exitCode !== null) throw new Error(`Host exited during startup: ${output}`);
       try {
         ready = (await fetch(`http://127.0.0.1:${port}/api/v1/health`)).ok;
@@ -80,8 +85,11 @@ describe("production host startup", () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    expect(pairingCode).not.toBeNull();
     expect(ready).toBe(true);
+    expect(output).not.toMatch(/pairing code: [A-Z2-9]{4}-[A-Z2-9]{4}/i);
+    const authStore = new SQLiteHostStore({ filename: databasePath });
+    const { code: pairingCode } = new PairingAuthService(authStore).issuePairingCode();
+    authStore.close();
 
     const denied = await fetch(`http://127.0.0.1:${port}/api/v1/projects`);
     expect(denied.status).toBe(401);

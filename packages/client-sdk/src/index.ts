@@ -4,6 +4,8 @@ import {
   type CreateSessionRequest,
   type EventEnvelope,
   eventEnvelopeSchema,
+  type NativeSessionSummary,
+  nativeSessionSummarySchema,
   type ProjectSummary,
   type PromptRequest,
   projectSummarySchema,
@@ -77,6 +79,21 @@ export class HostClient {
     return runtimeSummarySchema.array().parse(value.runtimes);
   }
 
+  async getNativeSessions(
+    runtimeId: string,
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<NativeSessionSummary[]> {
+    const value = await this.request<{ sessions: unknown }>(
+      "/api/v1/runtimes/" +
+        encodeURIComponent(runtimeId) +
+        "/native-sessions?projectId=" +
+        encodeURIComponent(projectId),
+      signal ? { signal } : {},
+    );
+    return nativeSessionSummarySchema.array().parse(value.sessions);
+  }
+
   async getSessions(): Promise<SessionSummary[]> {
     const value = await this.request<{ sessions: unknown }>("/api/v1/sessions");
     if (!Array.isArray(value.sessions))
@@ -105,6 +122,12 @@ export class HostClient {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
     );
     return sessionSchema.parse(value.session);
+  }
+
+  async disconnectSession(sessionId: string): Promise<void> {
+    await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/disconnect`, {
+      method: "POST",
+    });
   }
 
   async sendPrompt(

@@ -10,6 +10,7 @@ import {
   createSessionRequestSchema,
   eventEnvelopeSchema,
   healthResponseSchema,
+  nativeSessionSummarySchema,
   permissionAcceptedResponseSchema,
   permissionResponseRequestSchema,
   projectsResponseSchema,
@@ -28,6 +29,7 @@ import {
   type RateLimitResult,
 } from "./auth/device-auth.js";
 import type { RuntimeEvent, RuntimeSupervisorPort } from "./ports.js";
+import { RuntimeCapacityError } from "./runtime-supervisor.js";
 import {
   type HostProject,
   type HostStore,
@@ -97,7 +99,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   }
   let activeSseCount = 0;
   const sseCountByDevice = new Map<string, number>();
-  const activeSseReleases = new Set<() => void>();
+  const activeSseReleases = new Map<() => void, string>();
   const rateLimiter = options.rateLimiter ?? new InMemoryRateLimiter();
   const pairingRateLimit = options.pairingRateLimit ?? { limit: 5, windowMs: 60_000 };
   const authFailureRateLimit = options.authFailureRateLimit ?? { limit: 20, windowMs: 60_000 };
@@ -105,8 +107,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   store.replaceProjects(options.projects);
   const makeId = options.makeId ?? ((kind: string) => `${kind}-${randomUUID()}`);
   const projects = new Map(options.projects.map((project) => [project.id, project]));
+  app.addHook("preClose", async () => {
+    for (const disconnect of [...activeSseReleases.keys()]) disconnect();
+  });
   app.addHook("onClose", async () => {
-    for (const release of [...activeSseReleases]) release();
     if (options.supervisor.close) await options.supervisor.close();
     store.close?.();
   });
@@ -241,17 +245,31 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     stored.summary.updatedAt = new Date().toISOString();
     let interruptedTurnId: string | null = null;
     if (event.eventType === "permission.requested") {
+      if (stored.summary.activeTurnId !== event.payload.turnId) return null;
       store.permissions.set(event.payload.permissionId, {
         sessionId,
         turnId: event.payload.turnId,
         options: event.payload.options,
         resolved: false,
       });
-      stored.summary.status = "waiting_permission";
-    } else if (event.eventType === "permission.resolved") {
+      if (stored.summary.status !== "stopping") stored.summary.status = "waiting_permission";
+    } else if (
+      event.eventType === "permission.resolved" ||
+      event.eventType === "permission.expired"
+    ) {
       const permission = store.permissions.get(event.payload.permissionId);
       if (permission) permission.resolved = true;
-      stored.summary.status = "running";
+      if (
+        permission &&
+        permission.turnId === stored.summary.activeTurnId &&
+        stored.summary.status === "waiting_permission"
+      ) {
+        const remaining = [...store.permissions.values()].some(
+          (item) =>
+            item.sessionId === sessionId && item.turnId === permission.turnId && !item.resolved,
+        );
+        if (!remaining) stored.summary.status = "running";
+      }
     } else if (event.eventType === "turn.completed") {
       expirePendingPermissions(sessionId, event.payload.turnId);
       if (stored.summary.activeTurnId === event.payload.turnId) {
@@ -283,6 +301,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   };
 
   const summary = (stored: StoredSession): SessionSummary => sessionSchema.parse(stored.summary);
+  const availableSession = (id: string) => {
+    const stored = store.sessions.get(id);
+    return stored && projects.has(stored.summary.projectId) ? stored : undefined;
+  };
   const idemKey = (scope: string, requestId: string) => `${scope}:${requestId}`;
   const replayIdempotency = (
     key: string,
@@ -360,6 +382,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(404).send(emptyError("not_found", "Device management is unavailable"));
       if (!options.pairingAuth.revokeDevice(request.params.deviceId))
         return reply.code(404).send(emptyError("device_not_found", "Device was not found"));
+      for (const [disconnect, deviceId] of activeSseReleases) {
+        if (deviceId === request.params.deviceId) disconnect();
+      }
       return reply.code(204).send();
     },
   );
@@ -380,9 +405,48 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     return reply.send(result);
   });
 
+  app.get<{ Params: { runtimeId: string }; Querystring: { projectId?: string } }>(
+    "/api/v1/runtimes/:runtimeId/native-sessions",
+    async (request, reply) => {
+      const projectId = request.query.projectId;
+      if (!projectId || !projects.has(projectId)) {
+        return reply.code(404).send(emptyError("project_not_found", "Project is not allowlisted"));
+      }
+      const runtimeId = request.params.runtimeId;
+      const runtime = (await options.supervisor.runtimes()).find((item) => item.id === runtimeId);
+      if (
+        !runtime?.installed ||
+        !runtime.capabilities.sessions.list ||
+        !options.supervisor.listNativeSessions
+      ) {
+        return reply
+          .code(409)
+          .send(emptyError("runtime_unsupported", "Runtime cannot list native sessions"));
+      }
+      try {
+        const sessions = await options.supervisor.listNativeSessions({ projectId, runtimeId });
+        if (
+          options.pairingAuth &&
+          !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
+        ) {
+          return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+        }
+        return reply.send({ sessions: nativeSessionSummarySchema.array().parse(sessions) });
+      } catch {
+        return reply
+          .code(502)
+          .send(emptyError("runtime_error", "Runtime could not list native sessions"));
+      }
+    },
+  );
+
   app.get("/api/v1/sessions", async (_request, reply) => {
     return reply.send(
-      sessionsResponseSchema.parse({ sessions: [...store.sessions.values()].map(summary) }),
+      sessionsResponseSchema.parse({
+        sessions: [...store.sessions.values()]
+          .filter((entry) => projects.has(entry.summary.projectId))
+          .map(summary),
+      }),
     );
   });
 
@@ -402,20 +466,50 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             emptyError("idempotency_conflict", "Request ID was already used with different input"),
           );
       const result = await pending.promise;
+      if (
+        options.pairingAuth &&
+        !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
+      ) {
+        return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+      }
       return reply.code(result.statusCode).send(result.body);
     }
     const project = projects.get(parsed.data.projectId);
     if (!project)
       return reply.code(404).send(emptyError("project_not_found", "Project is not allowlisted"));
-    const runtime = (await options.supervisor.runtimes()).find(
-      (item) => item.id === parsed.data.runtimeId,
-    );
-    if (!runtime)
-      return reply.code(404).send(emptyError("runtime_not_found", "Runtime is not available"));
-    if (!runtime.installed)
-      return reply.code(409).send(emptyError("runtime_unavailable", "Runtime is not installed"));
-
     const promise = Promise.resolve().then(async (): Promise<IdempotencyResult> => {
+      const runtime = (await options.supervisor.runtimes()).find(
+        (item) => item.id === parsed.data.runtimeId,
+      );
+      if (!runtime)
+        return {
+          fingerprint,
+          statusCode: 404,
+          body: emptyError("runtime_not_found", "Runtime is not available"),
+        };
+      if (!runtime.installed)
+        return {
+          fingerprint,
+          statusCode: 409,
+          body: emptyError("runtime_unavailable", "Runtime is not installed"),
+        };
+      if (parsed.data.nativeSessionId && !runtime.capabilities.sessions.resume) {
+        return {
+          fingerprint,
+          statusCode: 409,
+          body: emptyError("runtime_unsupported", "Runtime cannot resume native sessions"),
+        };
+      }
+      if (
+        options.pairingAuth &&
+        !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
+      ) {
+        return {
+          fingerprint,
+          statusCode: 401,
+          body: emptyError("auth_required", "Device access was revoked"),
+        };
+      }
       const sessionId = makeId("session");
       const createdAt = new Date().toISOString();
       const stored: StoredSession = {
@@ -443,8 +537,24 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           projectId: project.id,
           projectPath: project.path,
           runtimeId: runtime.id,
-          onEvent: (event) => append(sessionId, event),
+          ...(parsed.data.nativeSessionId ? { nativeSessionId: parsed.data.nativeSessionId } : {}),
+          onEvent(event) {
+            if (event.eventType === "session.error" && stored.runtimeSession?.nativeSessionId) {
+              stored.runtimeSession = null;
+              append(sessionId, event);
+              append(sessionId, {
+                eventType: "session.status_changed",
+                payload: { status: "disconnected" },
+              });
+            } else {
+              append(sessionId, event);
+            }
+          },
         });
+        if (stored.runtimeSession.nativeSessionId) {
+          stored.summary.nativeSessionId = stored.runtimeSession.nativeSessionId;
+          stored.summary.nativeOrigin = parsed.data.nativeSessionId ? "resumed" : "created";
+        }
         stored.summary.status = "idle";
         stored.summary.updatedAt = new Date().toISOString();
         append(sessionId, { eventType: "session.status_changed", payload: { status: "idle" } });
@@ -453,15 +563,25 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           statusCode: 201,
           body: sessionResponseSchema.parse({ session: summary(stored) }),
         };
-      } catch {
+      } catch (error) {
         stored.summary.status = "failed";
         stored.summary.updatedAt = new Date().toISOString();
         append(sessionId, { eventType: "session.status_changed", payload: { status: "failed" } });
-        result = {
-          fingerprint,
-          statusCode: 502,
-          body: emptyError("runtime_error", "Runtime could not create a session"),
-        };
+        result =
+          error instanceof RuntimeCapacityError
+            ? {
+                fingerprint,
+                statusCode: 503,
+                body: emptyError(
+                  "runtime_capacity",
+                  "Disconnect an idle session before opening another",
+                ),
+              }
+            : {
+                fingerprint,
+                statusCode: 502,
+                body: emptyError("runtime_error", "Runtime could not create a session"),
+              };
       }
       store.saveIdempotency(key, result);
       return result;
@@ -469,6 +589,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     createInFlight.set(key, { fingerprint, promise });
     try {
       const result = await promise;
+      if (
+        options.pairingAuth &&
+        !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
+      ) {
+        return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+      }
       return reply.code(result.statusCode).send(result.body);
     } finally {
       createInFlight.delete(key);
@@ -478,9 +604,38 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   app.get<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId",
     async (request, reply) => {
-      const stored = store.sessions.get(request.params.sessionId);
+      const stored = availableSession(request.params.sessionId);
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       return reply.send(sessionResponseSchema.parse({ session: summary(stored) }));
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/disconnect",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId);
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      if (
+        stored.summary.status === "creating" ||
+        stored.summary.activeTurnId ||
+        activeStatuses.has(stored.summary.status)
+      ) {
+        return reply
+          .code(409)
+          .send(
+            emptyError("active_turn", "Cancel or wait for the current turn before disconnecting"),
+          );
+      }
+      if (stored.runtimeSession?.close) {
+        const runtime = stored.runtimeSession;
+        stored.runtimeSession = null;
+        append(request.params.sessionId, {
+          eventType: "session.status_changed",
+          payload: { status: "disconnected" },
+        });
+        await runtime.close?.();
+      }
+      return reply.code(204).send();
     },
   );
 
@@ -490,7 +645,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const parsed = promptRequestSchema.safeParse(request.body);
       if (!parsed.success)
         return reply.code(400).send(emptyError("validation_error", "Invalid prompt request"));
-      const stored = store.sessions.get(request.params.sessionId);
+      const stored = availableSession(request.params.sessionId);
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const key = idemKey(`prompt:${request.params.sessionId}`, parsed.data.requestId);
       const fingerprint = JSON.stringify(parsed.data);
@@ -506,6 +661,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           .send(emptyError("session_unavailable", "Session runtime is unavailable"));
 
       const turnId = makeId("turn");
+      stored.summary.title ??= parsed.data.text.replace(/\s+/g, " ").slice(0, 120);
       stored.summary.activeTurnId = turnId;
       stored.summary.status = "running";
       stored.summary.updatedAt = new Date().toISOString();
@@ -517,6 +673,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         createdAt: stored.summary.updatedAt,
       });
       append(request.params.sessionId, { eventType: "turn.started", payload: { turnId } });
+      append(request.params.sessionId, {
+        eventType: "message.user",
+        payload: { turnId, text: parsed.data.text },
+      });
       append(request.params.sessionId, {
         eventType: "session.status_changed",
         payload: { status: "running" },
@@ -545,7 +705,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const parsed = cancelTurnRequestSchema.safeParse(request.body);
       if (!parsed.success)
         return reply.code(400).send(emptyError("validation_error", "Invalid cancellation request"));
-      const stored = store.sessions.get(request.params.sessionId);
+      const stored = availableSession(request.params.sessionId);
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const key = idemKey(`cancel:${request.params.sessionId}`, parsed.data.requestId);
       const fingerprint = JSON.stringify(parsed.data);
@@ -575,17 +735,24 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         await stored.runtimeSession.cancel(parsed.data.turnId);
       } catch {
         store.deleteIdempotency(key);
-        stored.summary.status = "running";
-        stored.summary.updatedAt = new Date().toISOString();
-        append(request.params.sessionId, {
-          eventType: "session.status_changed",
-          payload: { status: "running" },
-        });
-        append(request.params.sessionId, {
-          eventType: "session.error",
-          payload: { message: "Runtime cancellation failed" },
-        });
-        return reply.code(502).send(emptyError("runtime_error", "Runtime cancellation failed"));
+        if (
+          stored.summary.activeTurnId === parsed.data.turnId &&
+          stored.summary.status === "stopping"
+        ) {
+          const waiting = [...store.permissions.values()].some(
+            (permission) =>
+              permission.sessionId === request.params.sessionId &&
+              permission.turnId === parsed.data.turnId &&
+              !permission.resolved,
+          );
+          append(request.params.sessionId, {
+            eventType: "session.status_changed",
+            payload: { status: waiting ? "waiting_permission" : "running" },
+          });
+        }
+        return reply
+          .code(502)
+          .send(emptyError("runtime_error", "Runtime could not confirm cancellation"));
       }
       return reply.code(202).send(body);
     },
@@ -615,28 +782,40 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             emptyError("invalid_permission_option", "Option ID was not provided by the runtime"),
           );
       }
-      const stored = store.sessions.get(permission.sessionId);
+      const stored = availableSession(permission.sessionId);
       if (!stored?.runtimeSession)
         return reply
           .code(409)
           .send(emptyError("session_unavailable", "Session runtime is unavailable"));
+      if (
+        stored.summary.activeTurnId !== permission.turnId ||
+        stored.summary.status !== "waiting_permission"
+      ) {
+        return reply
+          .code(409)
+          .send(
+            emptyError("permission_not_pending", "This turn is no longer waiting for approval"),
+          );
+      }
       const body = permissionAcceptedResponseSchema.parse({
         accepted: true as const,
         requestId: parsed.data.requestId,
         permissionId,
         optionId: parsed.data.optionId,
       });
-      saveIdempotency(key, fingerprint, 200, body);
       permission.resolved = true;
       try {
         await stored.runtimeSession.respondPermission(permissionId, parsed.data.optionId);
       } catch {
-        permission.resolved = false;
-        store.deleteIdempotency(key);
-        return reply
-          .code(502)
-          .send(emptyError("runtime_error", "Runtime rejected the permission response"));
+        const failure = emptyError("runtime_error", "Permission delivery could not be confirmed");
+        append(permission.sessionId, {
+          eventType: "permission.expired",
+          payload: { permissionId },
+        });
+        saveIdempotency(key, fingerprint, 502, failure);
+        return reply.code(502).send(failure);
       }
+      saveIdempotency(key, fingerprint, 200, body);
       return reply.code(200).send(body);
     },
   );
@@ -661,7 +840,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         afterSequence = Number(header);
       }
       const sessionId = request.params.sessionId;
-      if (!store.sessions.has(sessionId))
+      if (!availableSession(sessionId))
         return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const oldestSequence = store.oldestEventSequence(sessionId);
       if (oldestSequence !== null && afterSequence < oldestSequence - 1) {
@@ -701,11 +880,15 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         const currentDeviceCount = sseCountByDevice.get(deviceId) ?? 0;
         if (currentDeviceCount <= 1) sseCountByDevice.delete(deviceId);
         else sseCountByDevice.set(deviceId, currentDeviceCount - 1);
-        activeSseReleases.delete(release);
+        activeSseReleases.delete(disconnect);
+      };
+      const disconnect = () => {
+        release();
+        reply.raw.destroy();
       };
       activeSseCount += 1;
       sseCountByDevice.set(deviceId, deviceCount + 1);
-      activeSseReleases.add(release);
+      activeSseReleases.set(disconnect, deviceId);
       reply.raw.once("close", release);
       reply.raw.once("error", release);
       request.raw.once("aborted", release);
@@ -727,10 +910,13 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
               )
             : reply.raw.write(`id: ${event.sequence}\ndata: ${JSON.stringify(event)}\n\n`);
           if (accepted) return true;
-          // The frame was accepted into Node's bounded buffer, but the socket is not keeping
-          // up. Disconnect and rely on Last-Event-ID replay instead of buffering unboundedly.
-          release();
-          reply.raw.destroy();
+          // Node accepted the last frame into its buffer. Stop queuing frames and let
+          // this bounded batch drain so replay can advance past a large event.
+          subscription?.close();
+          const timeout = setTimeout(disconnect, 2_000);
+          timeout.unref();
+          reply.raw.once("close", () => clearTimeout(timeout));
+          reply.raw.end();
           return false;
         };
         subscription = store.subscribe(sessionId, afterSequence, writeEvent);

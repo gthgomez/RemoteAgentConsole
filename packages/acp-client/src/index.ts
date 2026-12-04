@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
-import type { RuntimeCapabilities } from "@remote-agent-console/contracts";
+import type { NativeSessionSummary, RuntimeCapabilities } from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
   RuntimeConnection,
@@ -41,24 +42,43 @@ const PROMPT_FAILURE_MESSAGE = "The runtime could not complete the prompt.";
 const SESSION_CREATION_FAILURE_MESSAGE = "The runtime could not create a session.";
 
 export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdapter {
-  return {
+  const adapter: RuntimeAdapter = {
     id: options.id,
     displayName: options.displayName,
+    async listSessions({ projectId }) {
+      const connection = await adapter.connect({ projectId });
+      try {
+        return (await connection.listSessions?.()) ?? [];
+      } finally {
+        await connection.close();
+      }
+    },
     async connect({ projectId }): Promise<RuntimeConnection> {
-      const cwd = options.projects[projectId];
+      const cwd =
+        (Object.hasOwn(options.projects, projectId) ? options.projects[projectId] : undefined) ??
+        "";
       if (!cwd || !isAbsolute(cwd)) throw new Error(`Project is not allowlisted: ${projectId}`);
       const child = spawn(options.command, [...(options.args ?? [])], {
         cwd,
         env: options.env ?? process.env,
         shell: false,
+        windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
+      const closed = new Promise<void>((resolve) => child.once("close", resolve));
       const app = acp.client({ name: "remote-agent-console" });
       const listeners = new Set<(event: RuntimeEvent) => void>();
       const permissions = new Map<string, DeferredPermission>();
       let turnId = "turn-1";
       let sessionId: string | undefined;
       let ended = false;
+      let promptActive = false;
+      let loadingHistory = false;
+      const history: RuntimeEvent[] = [];
+      const historyLimit = 10_000;
+      let historyCursor = 0;
+      let historyTurn = "";
+      let historySpeaker: "user" | "agent" | undefined;
       const emit = (event: RuntimeEvent) => {
         for (const listener of listeners) listener(event);
       };
@@ -69,10 +89,14 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           permission.resolve({ outcome: { outcome: "cancelled" } });
         }
         permissions.clear();
+        child.kill();
         emit({ type: "session.error", message });
       };
 
       app.onRequest(acp.methods.client.session.requestPermission, ({ params }) => {
+        if (ended || params.sessionId !== sessionId || !promptActive) {
+          return { outcome: { outcome: "cancelled" } };
+        }
         const permissionId = `permission-${randomUUID()}`;
         return new Promise<acp.RequestPermissionResponse>((resolve) => {
           permissions.set(permissionId, { resolve, options: params.options });
@@ -81,12 +105,33 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
             turnId,
             permissionId,
             title: params.toolCall.title ?? params.toolCall.toolCallId,
-            options: params.options.map((option) => ({ ...option })),
+            options: params.options.map(({ optionId, kind, name }) => ({ optionId, kind, name })),
           });
         });
       });
       app.onNotification(acp.methods.client.session.update, ({ params }) => {
+        if (params.sessionId !== sessionId) return;
         const update = params.update;
+        if (loadingHistory) {
+          if (
+            (update.sessionUpdate === "user_message_chunk" ||
+              update.sessionUpdate === "agent_message_chunk") &&
+            update.content.type === "text"
+          ) {
+            const speaker = update.sessionUpdate === "user_message_chunk" ? "user" : "agent";
+            if (!historyTurn || (speaker === "user" && historySpeaker !== speaker))
+              historyTurn = randomUUID();
+            historySpeaker = speaker;
+            history[historyCursor % historyLimit] = {
+              type: speaker === "user" ? "message.user" : "message.delta",
+              turnId: historyTurn,
+              text: update.content.text,
+            };
+            historyCursor += 1;
+          }
+          return;
+        }
+        if (!promptActive) return;
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
           emit({ type: "message.delta", turnId, text: update.content.text });
         } else if (update.sessionUpdate === "tool_call") {
@@ -100,7 +145,9 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 ? "running"
                 : update.status === "completed"
                   ? "completed"
-                  : "failed",
+                  : update.status === "failed"
+                    ? "failed"
+                    : "pending",
           });
         } else if (update.sessionUpdate === "tool_call_update") {
           emit({
@@ -132,27 +179,111 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
       );
       let initialized: acp.InitializeResponse;
       try {
-        initialized = await connection.agent.request(acp.methods.agent.initialize, {
-          protocolVersion: acp.PROTOCOL_VERSION,
-          clientCapabilities: {},
-          clientInfo: { name: "remote-agent-console", version: "0.1.0" },
-        });
+        initialized = await withDeadline(
+          connection.agent.request(acp.methods.agent.initialize, {
+            protocolVersion: acp.PROTOCOL_VERSION,
+            clientCapabilities: {},
+            clientInfo: { name: "remote-agent-console", version: "0.1.0" },
+          }),
+        );
       } catch {
         fail();
         throw new Error(INITIALIZATION_FAILURE_MESSAGE);
       }
       const capabilities = projectCapabilities(initialized.agentCapabilities);
       let session: RuntimeSession | undefined;
+      async function listSessions(): Promise<NativeSessionSummary[]> {
+        if (!capabilities.sessions.list) return [];
+        const sessions: NativeSessionSummary[] = [];
+        let cursor: string | undefined;
+        for (let page = 0; page < 4 && sessions.length < 50; page++) {
+          const response: acp.ListSessionsResponse = await withDeadline(
+            connection.agent.request(acp.methods.agent.session.list, {
+              cwd,
+              ...(cursor ? { cursor } : {}),
+            }),
+          );
+          for (const candidate of response.sessions) {
+            if (!isAbsolute(candidate.cwd)) continue;
+            const actual = await realpath(candidate.cwd).catch(() => undefined);
+            const matches =
+              process.platform === "win32"
+                ? actual?.toLowerCase() === cwd.toLowerCase()
+                : actual === cwd;
+            if (!matches || candidate.additionalDirectories?.length) continue;
+            const updated = candidate.updatedAt ? new Date(candidate.updatedAt) : new Date(0);
+            sessions.push({
+              id: candidate.sessionId,
+              title: (candidate.title?.trim() || "Agent session").slice(0, 200),
+              updatedAt: (Number.isNaN(updated.valueOf()) ? new Date(0) : updated).toISOString(),
+            });
+            if (sessions.length === 50) break;
+          }
+          if (!response.nextCursor || response.nextCursor === cursor) break;
+          cursor = response.nextCursor;
+        }
+        return sessions;
+      }
+      async function close() {
+        if (ended) {
+          await withDeadline(closed, 2_000).catch(() => {});
+          return;
+        }
+        ended = true;
+        for (const pending of permissions.values())
+          pending.resolve({ outcome: { outcome: "cancelled" } });
+        permissions.clear();
+        if (promptActive && sessionId) {
+          await withDeadline(
+            connection.agent.notify(acp.methods.agent.session.cancel, { sessionId }),
+            1_000,
+          ).catch(() => {});
+        }
+        child.stdin.end();
+        try {
+          await withDeadline(closed, 1_000);
+        } catch {
+          child.kill();
+          await withDeadline(closed, 1_000).catch(() => {});
+        }
+      }
+
       return {
         capabilities,
-        async createSession() {
+        listSessions,
+        async createSession(nativeSessionId) {
           if (session) throw new Error("ACP connection already has a session");
-          let created: acp.NewSessionResponse;
+          let created: { sessionId: string; modes?: unknown };
           try {
-            created = await connection.agent.request(acp.methods.agent.session.new, {
-              cwd,
-              mcpServers: [],
-            });
+            if (nativeSessionId) {
+              if (
+                !initialized.agentCapabilities?.loadSession ||
+                !(await listSessions()).some(({ id }) => id === nativeSessionId)
+              ) {
+                throw new Error("Native session is outside the available project sessions");
+              }
+              sessionId = nativeSessionId;
+              loadingHistory = true;
+              try {
+                const loaded = await withDeadline(
+                  connection.agent.request(acp.methods.agent.session.load, {
+                    cwd,
+                    mcpServers: [],
+                    sessionId: nativeSessionId,
+                  }),
+                );
+                created = { ...loaded, sessionId: nativeSessionId };
+              } finally {
+                loadingHistory = false;
+              }
+            } else {
+              created = await withDeadline(
+                connection.agent.request(acp.methods.agent.session.new, {
+                  cwd,
+                  mcpServers: [],
+                }),
+              );
+            }
           } catch {
             throw new Error(SESSION_CREATION_FAILURE_MESSAGE);
           }
@@ -161,13 +292,22 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           session = {
             id: created.sessionId,
             capabilities: sessionCapabilities,
+            history:
+              historyCursor > historyLimit
+                ? [
+                    ...history.slice(historyCursor % historyLimit),
+                    ...history.slice(0, historyCursor % historyLimit),
+                  ]
+                : history,
             subscribe(listener) {
               listeners.add(listener);
               return () => listeners.delete(listener);
             },
             async prompt(text) {
               if (ended) throw new Error("ACP process is not available");
-              turnId = `turn-${Date.now()}`;
+              if (promptActive) throw new Error("ACP session is already working");
+              promptActive = true;
+              turnId = `turn-${randomUUID()}`;
               const currentTurnId = turnId;
               void connection.agent
                 .request(acp.methods.agent.session.prompt, {
@@ -175,6 +315,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                   prompt: [{ type: "text", text }],
                 })
                 .then((result) => {
+                  promptActive = false;
                   if (result.stopReason === "end_turn" || result.stopReason === "max_tokens") {
                     emit({ type: "turn.completed", turnId: currentTurnId });
                   } else if (result.stopReason === "cancelled") {
@@ -207,26 +348,29 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               pending.resolve({ outcome: { outcome: "selected", optionId } });
               emit({ type: "permission.resolved", permissionId, optionId });
             },
-            async close() {
-              if (ended) return;
-              ended = true;
-              for (const pending of permissions.values())
-                pending.resolve({ outcome: { outcome: "cancelled" } });
-              permissions.clear();
-              child.kill();
-            },
+            close,
           };
           return session;
         },
-        async close() {
-          if (!ended) {
-            ended = true;
-            child.kill();
-          }
-        },
+        close,
       };
     },
   };
+  return adapter;
+}
+
+async function withDeadline<T>(pending: Promise<T>, timeout = 30_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("Runtime did not respond")), timeout);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function projectCapabilities(

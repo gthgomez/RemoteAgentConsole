@@ -17,7 +17,7 @@
     "start": "tsx src/server.ts"
   },
   "dependencies": {
-    "@fastify/static": "^10.1.5",
+    "@fastify/static": "^10.1.12",
     "@remote-agent-console/acp-client": "workspace:*",
     "@remote-agent-console/contracts": "workspace:*",
     "@remote-agent-console/runtime-command-code": "workspace:*",
@@ -25,7 +25,7 @@
     "@remote-agent-console/runtime-opencode": "workspace:*",
     "@remote-agent-console/testkit": "workspace:*",
     "better-sqlite3": "^13.0.3",
-    "fastify": "^5.6.1"
+    "fastify": "^5.12.8"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

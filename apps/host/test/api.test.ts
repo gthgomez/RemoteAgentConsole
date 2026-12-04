@@ -104,6 +104,11 @@ describe("host API", () => {
       url: "/api/v1/sessions",
       payload: { requestId: "create-1", projectId: "project-1", runtimeId: "fake" },
     };
+    const runtimeCatalog = await supervisor.runtimes();
+    supervisor.runtimes = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return runtimeCatalog;
+    };
     const [created, retried] = await Promise.all([
       app.inject(createRequest),
       app.inject(createRequest),
