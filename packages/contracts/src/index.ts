@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { cloudCreateSchema, cloudSessionSchema } from "./cloud.js";
+
+export * from "./cloud.js";
 
 const nonEmpty = z.string().trim().min(1);
 const exactNonEmpty = z
@@ -24,6 +27,7 @@ export const createSessionRequestSchema = z
     projectId: nonEmpty,
     runtimeId: nonEmpty,
     nativeSessionId: nonEmpty.max(256).optional(),
+    execution: cloudCreateSchema.optional(),
   })
   .strict();
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
@@ -63,7 +67,13 @@ export const changeSessionControlSchema = z
   .strict();
 export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
 
-export const promptRequestSchema = z.object({ requestId: nonEmpty, text: nonEmpty }).strict();
+export const promptRequestSchema = z
+  .object({
+    requestId: nonEmpty,
+    text: nonEmpty,
+    reconcileOnly: z.literal(true).optional(),
+  })
+  .strict();
 export type PromptRequest = z.infer<typeof promptRequestSchema>;
 export const cancelTurnRequestSchema = z.object({ requestId: nonEmpty, turnId: nonEmpty }).strict();
 export type CancelTurnRequest = z.infer<typeof cancelTurnRequestSchema>;
@@ -85,6 +95,7 @@ export const sessionSchema = z
     title: nonEmpty.max(120).optional(),
     nativeSessionId: nonEmpty.optional(),
     nativeOrigin: z.enum(["created", "resumed"]).optional(),
+    cloud: cloudSessionSchema.optional(),
   })
   .strict();
 export type Session = z.infer<typeof sessionSchema>;
@@ -218,6 +229,21 @@ export const sessionCreatedPayloadSchema = z
   .object({ projectId: nonEmpty, runtimeId: nonEmpty })
   .strict();
 export const sessionStatusPayloadSchema = z.object({ status: sessionStatusSchema }).strict();
+export const cloudUpdatedPayloadSchema = z
+  .object({
+    cloud: cloudSessionSchema,
+    status: sessionStatusSchema,
+    activeTurnId: nonEmpty.nullable(),
+    nativeSessionId: nonEmpty.optional(),
+    settledTurn: z
+      .object({
+        id: nonEmpty,
+        status: z.enum(["completed", "failed", "interrupted", "unconfirmed"]),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 export const turnStartedPayloadSchema = z.object({ turnId: nonEmpty }).strict();
 export const messageDeltaPayloadSchema = z
   .object({ turnId: nonEmpty, text: z.string(), messageId: nonEmpty.max(200).optional() })
@@ -270,6 +296,7 @@ export const sessionErrorPayloadSchema = z.object({ message: nonEmpty }).strict(
 export const eventTypeSchema = z.enum([
   "session.created",
   "session.status_changed",
+  "cloud.updated",
   "turn.started",
   "message.delta",
   "message.user",
@@ -285,6 +312,7 @@ export type EventType = z.infer<typeof eventTypeSchema>;
 const eventPayloadSchemas = {
   "session.created": sessionCreatedPayloadSchema,
   "session.status_changed": sessionStatusPayloadSchema,
+  "cloud.updated": cloudUpdatedPayloadSchema,
   "turn.started": turnStartedPayloadSchema,
   "message.delta": messageDeltaPayloadSchema,
   "message.user": messageDeltaPayloadSchema,
@@ -316,6 +344,13 @@ export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
       ...commonEventFields,
       eventType: z.literal("session.status_changed"),
       payload: sessionStatusPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...commonEventFields,
+      eventType: z.literal("cloud.updated"),
+      payload: cloudUpdatedPayloadSchema,
     })
     .strict(),
   z

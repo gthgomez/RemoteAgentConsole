@@ -7,6 +7,7 @@ export interface HostProject {
   id: string;
   displayName: string;
   path: string;
+  cloudRepository?: string;
 }
 
 export interface StoredSession {
@@ -18,7 +19,7 @@ export interface StoredTurn {
   id: string;
   sessionId: string;
   prompt: string;
-  status: "running" | "completed" | "failed" | "interrupted";
+  status: "running" | "completed" | "failed" | "interrupted" | "unconfirmed";
   createdAt: string;
 }
 
@@ -34,6 +35,7 @@ export interface IdempotencyResult {
   statusCode: number;
   body: unknown;
 }
+export type StoreReceipt = { key: string; result: IdempotencyResult };
 
 export interface HostStore {
   readonly projects: Map<string, HostProject>;
@@ -46,7 +48,7 @@ export interface HostStore {
   createTurn(turn: StoredTurn): void;
   nextSequence(sessionId: string): number;
   oldestEventSequence(sessionId: string): number | null;
-  appendEvent(sessionId: string, event: EventEnvelope): void;
+  appendEvent(sessionId: string, event: EventEnvelope, receipt?: StoreReceipt): void;
   getIdempotency(key: string): IdempotencyResult | undefined;
   saveIdempotency(key: string, result: IdempotencyResult): void;
   deleteIdempotency(key: string): void;
@@ -87,7 +89,12 @@ abstract class BaseHostStore implements HostStore {
     return this.events.get(sessionId)?.[0]?.sequence ?? null;
   }
 
-  appendEvent(sessionId: string, event: EventEnvelope): void {
+  appendEvent(sessionId: string, event: EventEnvelope, receipt?: StoreReceipt): void {
+    if (receipt) this.saveIdempotency(receipt.key, receipt.result);
+    if (event.eventType === "cloud.updated" && event.payload.settledTurn) {
+      const turn = this.turns.get(event.payload.settledTurn.id);
+      if (turn && turn.sessionId === sessionId) turn.status = event.payload.settledTurn.status;
+    }
     if (
       event.eventType === "turn.started" ||
       event.eventType === "turn.completed" ||
@@ -361,13 +368,14 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
     return row.oldest_sequence;
   }
 
-  override appendEvent(sessionId: string, event: EventEnvelope): void {
+  override appendEvent(sessionId: string, event: EventEnvelope, receipt?: StoreReceipt): void {
     const expectedSequence = this.nextSequence(sessionId);
     if (event.sequence !== expectedSequence) {
       throw new Error(`Event sequence must be ${expectedSequence} for session ${sessionId}`);
     }
     const storedSession = this.sessions.get(sessionId);
     let prunedThrough = 0;
+    const now = Date.now();
     const transaction = this.database.transaction(() => {
       this.database
         .prepare("INSERT INTO events(session_id, sequence, event_json) VALUES (?, ?, ?)")
@@ -397,6 +405,10 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         this.database
           .prepare("UPDATE turns SET status = 'failed' WHERE id = ? AND session_id = ?")
           .run(event.payload.turnId, sessionId);
+      } else if (event.eventType === "cloud.updated" && event.payload.settledTurn) {
+        this.database
+          .prepare("UPDATE turns SET status = ? WHERE id = ? AND session_id = ?")
+          .run(event.payload.settledTurn.status, event.payload.settledTurn.id, sessionId);
       }
       this.database.prepare("DELETE FROM permissions WHERE session_id = ?").run(sessionId);
       const insertPermission = this.database.prepare(
@@ -414,8 +426,13 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         }
       }
       prunedThrough = this.pruneSessionEvents(sessionId, event);
+      if (receipt) this.writeIdempotency(receipt.key, receipt.result, now);
     });
     transaction();
+    if (receipt) {
+      this.idempotencyCreatedAt.set(receipt.key, now);
+      super.saveIdempotency(receipt.key, receipt.result);
+    }
     super.appendEvent(sessionId, event);
     if (prunedThrough > 0) {
       this.events.set(
@@ -430,13 +447,17 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
   override saveIdempotency(key: string, result: IdempotencyResult): void {
     const now = Date.now();
     this.purgeExpiredIdempotency(now);
+    this.writeIdempotency(key, result, now);
+    this.idempotencyCreatedAt.set(key, now);
+    super.saveIdempotency(key, result);
+  }
+
+  private writeIdempotency(key: string, result: IdempotencyResult, now: number): void {
     this.database
       .prepare(
         "INSERT OR REPLACE INTO idempotency_keys(request_key, fingerprint, status_code, body_json, created_at) VALUES (?, ?, ?, ?, ?)",
       )
       .run(key, result.fingerprint, result.statusCode, JSON.stringify(result.body), now);
-    this.idempotencyCreatedAt.set(key, now);
-    super.saveIdempotency(key, result);
   }
 
   override getIdempotency(key: string): IdempotencyResult | undefined {

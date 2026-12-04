@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cloudRepositorySchema } from "@remote-agent-console/contracts";
 import { PairingAuthService } from "./auth/device-auth.js";
+import { createCommandCloud } from "./command-cloud.js";
 import type { HostProject } from "./index.js";
 import { createHostApp } from "./index.js";
 import { canonicalizeConfiguredProjects } from "./projects/canonicalize.js";
@@ -37,7 +39,18 @@ function readProjects(value: string | undefined): HostProject[] {
         `RAC_PROJECTS_JSON entry ${index} requires id, displayName, and an absolute path`,
       );
     }
-    return { id: entry.id, displayName: entry.displayName, path: entry.path };
+    const cloud =
+      "cloudRepository" in entry
+        ? cloudRepositorySchema.safeParse(entry.cloudRepository)
+        : undefined;
+    if (cloud && !cloud.success)
+      throw new Error(`RAC_PROJECTS_JSON entry ${index} has an invalid cloudRepository`);
+    return {
+      id: entry.id,
+      displayName: entry.displayName,
+      path: entry.path,
+      ...(cloud?.success && { cloudRepository: cloud.data.toLowerCase() }),
+    };
   });
 }
 
@@ -91,6 +104,14 @@ const pairingAuth = new PairingAuthService(store);
 const controlDirectory = process.env.RAC_CONTROL_DIRECTORY;
 if (controlDirectory && !isAbsolute(controlDirectory))
   throw new Error("Control directory must be absolute");
+const cloudEntry = join(
+  dirname(databasePath),
+  "cloud-controller",
+  "node_modules",
+  "command-code",
+  "dist",
+  "index.mjs",
+);
 
 const app = createHostApp({
   machineId: process.env.RAC_MACHINE_ID ?? hostname(),
@@ -100,6 +121,11 @@ const app = createHostApp({
     includeFake: false,
     verifyProjectIdentity: true,
   }),
+  cloud: createCommandCloud(
+    process.env,
+    process.env.RAC_COMMAND_CODE_CLOUD_EXECUTABLE ??
+      (existsSync(cloudEntry) ? cloudEntry : undefined),
+  ),
   store,
   pairingAuth,
   ...(existsSync(webRoot) ? { webRoot } : {}),

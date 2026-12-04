@@ -9,7 +9,7 @@ pwsh -File scripts/fieldwork.ps1 Start
 pwsh -File scripts/fieldwork.ps1 Status
 ```
 
-The launcher starts a user-level host in the background on `127.0.0.1:49318`. State and logs are under `%LOCALAPPDATA%\Fieldwork`. The first start creates an isolated acceptance project. The local `projects.json` is the allowlist. The first project is selected by default for new sessions. Add only directories you want fully available to paired devices and restart the host to apply changes. Treat each project ID as permanent. Use a new ID for a different canonical directory.
+The launcher starts a user-level host in the background on `127.0.0.1:49318`. State and logs are under `%LOCALAPPDATA%\Fieldwork`. The first start creates an isolated acceptance project. The local `projects.json` is the allowlist. To default all three local agents to a workspace such as `D:\Workspace`, put its approved entry first. Choose another project in New session when needed. Add only directories you want fully available to paired devices and restart the host to apply changes. Treat each project ID as permanent. Use a new ID for a different canonical directory.
 
 For private access, inspect `tailscale serve status`. Choose an unused HTTPS port and leave existing Serve entries in place. The example uses port 8443 and leaves the HTTPS root on port 443 available for an existing service.
 
@@ -54,3 +54,29 @@ Open **Appearance → Activity motion** to choose **Runtime default**, **Fieldwo
 Fieldwork uses CSS and text for these effects. The appearance response contains validated choices and color tokens. CLI mods and terminal renderers run only in their native clients.
 
 The work row follows the latest transcript output. Tool updates fill in the original row. Expand a tool to see reported details such as exit code, duration, or file counts. Approvals keep the runtime's decision choices. After a disconnect, Fieldwork catches up to the host before showing live activity again. If some replay events have expired, a note marks the gap and Fieldwork refreshes the current session state.
+
+## Command Code Cloud
+
+Command Code Cloud uses the same Fieldwork host and Command Code appearance. Cloud tasks use the official headless CLI and run on Command Code's remote machines. The Cloud controller is a separate Command Code 1.94 installation. A host with that version already installed can use it directly. For a host with an older local CLI, install the controller under the Fieldwork data directory so the local ACP executable continues to serve local sessions.
+
+```powershell
+$controller = Join-Path $env:LOCALAPPDATA 'Fieldwork/cloud-controller'
+npm install --prefix $controller --no-save --ignore-scripts --no-audit --no-fund command-code@1.94.0
+```
+
+Use the existing Command Code sign-in. In the provider account, Cloud requires GitHub linkage, a plan with Cloud access and access to the Command Code GitHub App for the approved repository. Fieldwork's status check verifies CLI sign-in. The provider checks entitlement and repository permissions when you submit a task. [Command Code Cloud setup](https://commandcode.ai/docs/cloud#before-your-first-session)
+
+In the host's `projects.json`, add `"cloudRepository": "owner/repo"` to the approved Git checkout's entry, then restart Fieldwork. The path must be the checkout root and its GitHub `origin` must match the entry. A Cloud task gets the entire repository from the chosen existing GitHub branch. The Windows allowlist can also contain general working folders for local sessions. Fieldwork shows when the checkout has local changes or differs from the selected GitHub branch. Use an explicit branch if the checkout has a detached HEAD.
+
+In **New session**, choose **Command Code**, then **Cloud**. Open an available Cloud session to attach to its existing remote identity. To start new work, choose the base branch, open a draft, then review and submit the task. Model and effort are requests for the next task. Cloud's listed models and supported effort levels depend on the provider. Cloud execution uses its remote permission model and runs commands without local ACP approval prompts. During the documented beta, the provider charges for running infrastructure time and model usage. Read the provider's current plan and pricing before submitting. [Cloud pricing and limits](https://commandcode.ai/docs/cloud#pricing-and-limits)
+
+Fieldwork records the prompt and shows the provider's current run status and reported PR link. Open that link for GitHub review, draft status, branch changes and checks. On Windows, use the qualified 1.94 controller to review the native conversation and tool history. Replace `SESSION_ID` with the ID in Fieldwork's Cloud session details.
+
+```powershell
+$controller = Join-Path $env:LOCALAPPDATA 'Fieldwork/cloud-controller/node_modules/command-code/dist/index.mjs'
+node $controller --no-auto-update --safe-mode --no-skills --cloud=SESSION_ID
+```
+
+If your PATH version is already 1.94, use `cmdc --no-auto-update --safe-mode --no-skills --cloud=SESSION_ID`. Closing the phone view or stopping the Fieldwork host detaches the controller. Use **Stop cloud run** to explicitly request a remote stop, then check the reported status. Refresh or reopen the session after a network interruption. If task delivery is unconfirmed, check the submission receipt and review the scoped Cloud sessions and native conversation. A missing browser receipt check can be cleared after that review while retaining the draft. When Cloud accepted a follow-up but its next run status is unconfirmed, confirm your native review in Fieldwork after the provider reports a terminal session state. Fieldwork records that run's outcome as unconfirmed.
+
+For a live acceptance test, use an approved disposable GitHub repository or branch and an approved budget. Start a small file-edit task, switch back to a local session while it runs, and return to confirm the remote status. Verify the file and tests on GitHub and check any reported draft PR. Reopen the same Cloud session and submit a follow-up. Start a task you can safely interrupt and use **Stop cloud run**. Compare the local checkout status before and after. Use the laptop for Windows integration, local-only instructions and physical-device tasks. The Cloud worker starts from committed repository files and the submitted prompt.

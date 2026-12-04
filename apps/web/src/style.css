@@ -257,6 +257,9 @@ select,
 .filters select {
   font-size: 0.85rem;
 }
+.filters.with-execution {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .filters option::first-letter {
   text-transform: uppercase;
 }
@@ -292,6 +295,17 @@ select,
   color: var(--accent);
   overflow-wrap: anywhere;
 }
+.session-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.45rem;
+}
+.execution-location {
+  color: var(--muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
 .session-copy strong,
 .session-preview {
   overflow: hidden;
@@ -314,6 +328,8 @@ select,
 }
 .session-state {
   text-align: right;
+  max-width: 7rem;
+  overflow-wrap: anywhere;
 }
 [data-status="waiting_permission"],
 [data-status="interrupted"] {
@@ -500,6 +516,46 @@ select,
 .field-help {
   margin-top: 0.5rem;
 }
+.cloud-setup {
+  margin-top: 0.85rem;
+}
+.cloud-repository,
+.cloud-session-details dd {
+  overflow-wrap: anywhere;
+}
+.cloud-doc-link {
+  display: inline-block;
+  margin-top: 0.35rem;
+  color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}
+.cloud-branch {
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  margin-top: 0.35rem;
+  padding: 0.4rem 0.5rem;
+  border-radius: 0.55rem;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 1rem;
+}
+.cloud-setting-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 0.6rem;
+  margin-top: 0.55rem;
+}
+.cloud-setting-fields label {
+  display: block;
+  min-width: 0;
+  margin-top: 0;
+}
+.cloud-button {
+  padding-inline: 0.55rem;
+  font-size: 0.83rem;
+}
 .session-page {
   width: min(100%, 52rem);
   height: 100dvh;
@@ -537,6 +593,51 @@ select,
   justify-items: end;
   text-align: right;
   font-size: 0.76rem;
+}
+.cloud-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--muted);
+  max-width: 7rem;
+  overflow-wrap: anywhere;
+}
+.cloud-session-details {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.35rem;
+  font-size: 0.9rem;
+}
+.cloud-session-details summary {
+  min-height: 44px;
+  align-content: center;
+  cursor: pointer;
+}
+.cloud-session-details a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+.cloud-session-details dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.25rem 0.6rem;
+  margin: 0.4rem 0;
+}
+.cloud-session-details dt {
+  color: var(--muted);
+}
+.cloud-session-details dd {
+  margin: 0;
+}
+.cloud-reopen {
+  display: block;
+  padding: 0.4rem 0.55rem;
+  margin: 0.5rem 0;
+  border-radius: 0.4rem;
+  background: var(--code-background);
+  overflow-wrap: anywhere;
 }
 
 .session-tools {
@@ -1165,6 +1266,23 @@ summary.tool-heading:hover .tool-name,
 .composer textarea::placeholder {
   color: var(--muted);
 }
+.cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.cloud-composer-note {
+  margin: 0.35rem 0;
+  color: var(--muted);
+  font-size: 0.77rem;
+}
+.cloud-send {
+  flex: none;
+  max-width: 46%;
+  padding-inline: 0.6rem;
+  font-size: 0.84rem;
+  text-wrap: balance;
+}
 .stop-button {
   padding-inline: 0.7rem;
 }
@@ -1211,6 +1329,9 @@ summary.tool-heading:hover .tool-name,
   white-space: nowrap;
 }
 @media (max-width: 540px) {
+  .filters.with-execution {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .permission-backdrop {
     align-items: end;
     padding: 0;

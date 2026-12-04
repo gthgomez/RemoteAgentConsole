@@ -4,9 +4,15 @@ import type {
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
+import {
+  type CloudSettings,
+  cloudIsWorking,
+  cloudPromptLimit,
+} from "@remote-agent-console/contracts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActivityIndicator, type ActivityPhase } from "./activity-motion";
 import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
+import { CloudExecutionStatus, CloudSessionDetails, CloudSettingsButton } from "./cloud-ui";
 import { ActivityItem } from "./conversation";
 import { SessionTools } from "./session-tools";
 import {
@@ -28,6 +34,17 @@ import {
   useModalFocus,
 } from "./workspace";
 
+type PendingCloudPrompt = { requestId: string; text: string };
+
+function readCloudPrompt(key: string): PendingCloudPrompt | null {
+  try {
+    const value = JSON.parse(storageText(key)) as Partial<PendingCloudPrompt> | null;
+    if (typeof value?.requestId === "string" && typeof value.text === "string")
+      return { requestId: value.requestId, text: value.text };
+  } catch {}
+  return null;
+}
+
 export function SessionWorkspace({
   id,
   initial,
@@ -47,6 +64,7 @@ export function SessionWorkspace({
 }) {
   const draftKey = `rac-draft:${id}`;
   const lastPromptKey = `rac-last-prompt:${id}`;
+  const cloudRequestKey = `rac-cloud-request:${id}`;
   const [{ session, activity, permissions, announcement, work, outcome }, setConversation] =
     useState(() => emptyConversation(initial));
   const [hiddenPermissionId, setHiddenPermissionId] = useState("");
@@ -58,6 +76,8 @@ export function SessionWorkspace({
   const [replayReady, setReplayReady] = useState(false);
   const [reachable, setReachable] = useState(Boolean(initial));
   const [error, setError] = useState("");
+  const [cloudRequest, setCloudRequest] = useState(() => readCloudPrompt(cloudRequestKey));
+  const [cloudReceiptMissing, setCloudReceiptMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [followStream, setFollowStream] = useState(true);
@@ -65,9 +85,11 @@ export function SessionWorkspace({
   const transcriptContent = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const cloud = session?.cloud;
   const permission = permissions[0];
   const showApproval = Boolean(
-    replayReady &&
+    !cloud &&
+      replayReady &&
       permission &&
       permission.permissionId !== hiddenPermissionId &&
       session?.status !== "stopping",
@@ -164,15 +186,27 @@ export function SessionWorkspace({
   const runtime = runtimes.find((item) => item.id === session?.runtimeId);
   const theme = presentation(settings, systemScheme, runtime, session?.runtimeId);
   const agent = session ? runtimeName(session.runtimeId, runtime) : "Agent";
-  const name = session
-    ? projectName(session.projectId, projects, initial?.projectDisplayName)
-    : "Loading session";
-  const stopped = Boolean(session && unavailableStates.has(session.status));
+  const name =
+    cloud?.repository ??
+    (session
+      ? projectName(session.projectId, projects, initial?.projectDisplayName)
+      : "Loading session");
+  const stopped = Boolean(session && !cloud && unavailableStates.has(session.status));
   const activeTurn = session?.activeTurnId;
   const interrupted = session?.status === "failed" && outcome === "interrupted";
+  const cloudWorking = cloud && cloudIsWorking(cloud.state);
+  const canControlCloud = Boolean(cloud && connected && replayReady && !busy);
+  const cloudDeliveryUnconfirmed = Boolean(cloud?.deliveryUnconfirmed || cloudRequest);
+  const canClearCloudCheck =
+    cloudReceiptMissing &&
+    cloudRequest &&
+    canControlCloud &&
+    !cloudWorking &&
+    !cloud?.deliveryUnconfirmed &&
+    !activeTurn;
   const runningTools = work?.runningTools.size ?? 0;
   let phase: ActivityPhase | undefined;
-  if (connected && !stopped && activeTurn) {
+  if (!cloud && connected && !stopped && activeTurn) {
     if (session.status === "stopping") phase = "stopping";
     else if (session.status === "waiting_permission") phase = "approval";
     else if (session.status === "waiting_input") phase = "input";
@@ -183,26 +217,76 @@ export function SessionWorkspace({
     phase === "tools" && theme.motion.animatedTools
       ? work?.runningTools.values().next().value
       : undefined;
-  const canCancel = Boolean(activeTurn && (runtime?.capabilities?.interaction.cancel ?? true));
-  const canSend = Boolean(session && reachable && !activeTurn && !stopped);
+  const canCancel = Boolean(
+    !cloud && activeTurn && (runtime?.capabilities?.interaction.cancel ?? true),
+  );
+  const canSend = Boolean(
+    session &&
+      reachable &&
+      !activeTurn &&
+      !stopped &&
+      (!cloud ||
+        (canControlCloud &&
+          !cloudWorking &&
+          !cloudDeliveryUnconfirmed &&
+          cloud.state !== "unknown" &&
+          cloud.state !== "expired")),
+  );
   const showLegacyPrompt = sentPrompt && !activity.some((item) => item.kind === "prompt");
 
+  function saveCloudRequest(value: PendingCloudPrompt | null) {
+    saveText(cloudRequestKey, value ? JSON.stringify(value) : "");
+    setCloudRequest(value);
+    setCloudReceiptMissing(false);
+  }
+
+  function applyCloudSnapshot(snapshot: SessionSummary) {
+    setConversation((current) =>
+      snapshot.id === id &&
+      snapshot.cloud &&
+      (!current.session || snapshot.updatedAt >= current.session.updatedAt)
+        ? { ...current, session: snapshot }
+        : current,
+    );
+  }
+
   async function send() {
-    const text = prompt.trim();
-    if (!text || !canSend || busy) return;
+    const pending = cloud ? cloudRequest : null;
+    const text = pending?.text ?? prompt.trim();
+    if (!text || busy || (pending ? !canControlCloud : !canSend)) return;
+    const requestId = pending?.requestId ?? makeRequestId();
+    if (cloud && !pending) saveCloudRequest({ requestId, text });
     setBusy(true);
     setError("");
     try {
-      await client.sendPrompt(id, { requestId: makeRequestId(), text });
+      await client.sendPrompt(id, {
+        requestId,
+        text,
+        ...(pending && { reconcileOnly: true as const }),
+      });
+      if (cloud) saveCloudRequest(null);
       setSentPrompt(text);
       saveText(lastPromptKey, text);
       if (storageText(draftKey).trim() === text) saveText(draftKey, "");
       setPrompt((value) => (value.trim() === text ? "" : value));
     } catch (reason) {
+      if (pending && reason instanceof HostApiError && reason.code === "cloud_receipt_missing")
+        setCloudReceiptMissing(true);
+      const declined =
+        reason instanceof HostApiError &&
+        reason.status > 0 &&
+        (reason.status < 500 || reason.code === "cloud_rejected") &&
+        reason.code !== "cloud_pending" &&
+        reason.code !== "cloud_receipt_missing" &&
+        reason.code !== "idempotency_conflict";
+      if (cloud && declined && (!pending || reason.code === "cloud_rejected"))
+        saveCloudRequest(null);
       setError(
-        reason instanceof HostApiError && reason.status > 0 && reason.status < 500
+        declined || (reason instanceof HostApiError && reason.code === "cloud_receipt_missing")
           ? reason.message
-          : "Prompt delivery is unconfirmed. Check the conversation before sending again.",
+          : cloud
+            ? "Cloud submission is unconfirmed. Check the receipt before sending again."
+            : "Prompt delivery is unconfirmed. Check the conversation before sending again.",
       );
     } finally {
       setBusy(false);
@@ -250,6 +334,50 @@ export function SessionWorkspace({
     }
   }
 
+  async function refreshCloud() {
+    if (!cloud || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      applyCloudSnapshot(await client.refreshCloudSession(id));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not refresh cloud status."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function acknowledgeFollowUp() {
+    if (!canControlCloud) return;
+    setBusy(true);
+    setError("");
+    try {
+      applyCloudSnapshot(await client.acknowledgeCloudFollowUp(id));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not confirm a terminal Cloud status."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopCloud() {
+    if (!cloudWorking || cloud.awaitingFollowUp || !canControlCloud || !session?.nativeSessionId)
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      applyCloudSnapshot(await client.stopCloudSession(id, makeRequestId()));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not confirm that cloud work stopped. Refresh status."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCloudSettings(value: CloudSettings) {
+    applyCloudSnapshot(await client.setCloudSettings(id, value));
+  }
+
   return (
     <main className="workspace" style={theme.style} data-scheme={theme.scheme}>
       <div className="shell session-page">
@@ -264,28 +392,47 @@ export function SessionWorkspace({
           </button>
           {session && <RuntimeMark id={session.runtimeId} />}
           <div className="session-context">
-            <span className="runtime-name">{agent}</span>
+            <div className="session-runtime">
+              <span className="runtime-name">{agent}</span>
+              {session && (
+                <span className="execution-location">
+                  {cloud ? "Cloud" : `Local · ${session.machineId}`}
+                </span>
+              )}
+            </div>
             <h1>{name}</h1>
           </div>
           <div className="session-execution">
             <span className="connection" data-live={connected}>
               <i />
-              {connected ? "Live" : "Reconnecting"}
+              {connected ? (cloud ? "Host connected" : "Live") : "Reconnecting"}
             </span>
-            {session && (
-              <span
-                data-status={connected ? (interrupted ? "interrupted" : session.status) : undefined}
-              >
-                {connected || !activeTurn
-                  ? interrupted
-                    ? "Interrupted"
-                    : statusText(session.status)
-                  : "Status unknown"}
-              </span>
+            {cloud ? (
+              <CloudExecutionStatus
+                cloud={cloud}
+                connected={connected && replayReady}
+                unconfirmed={cloudDeliveryUnconfirmed}
+                motion={theme.motion.profile}
+                animate={theme.motion.animate}
+              />
+            ) : (
+              session && (
+                <span
+                  data-status={
+                    connected ? (interrupted ? "interrupted" : session.status) : undefined
+                  }
+                >
+                  {connected || !activeTurn
+                    ? interrupted
+                      ? "Interrupted"
+                      : statusText(session.status)
+                    : "Status unknown"}
+                </span>
+              )
             )}
           </div>
         </header>
-        {(session?.title || session?.nativeOrigin === "resumed") && (
+        {!cloud && (session?.title || session?.nativeOrigin === "resumed") && (
           <p className="session-origin">
             {session.nativeOrigin === "resumed" ? "Resumed CLI session" : "Task"}
             {session.title && " · "}
@@ -294,7 +441,11 @@ export function SessionWorkspace({
         )}
         {!connected && (
           <div className="notice reconnect-banner" role="status">
-            <span>Reconnecting to session…</span>
+            <span>
+              {cloud
+                ? "Reconnecting to Fieldwork. Cloud execution can continue."
+                : "Reconnecting to session…"}
+            </span>
             <button
               type="button"
               className="text-button"
@@ -321,7 +472,8 @@ export function SessionWorkspace({
             {error}
           </p>
         )}
-        {replayReady &&
+        {!cloud &&
+          replayReady &&
           permissions.length > 0 &&
           !showApproval &&
           session?.status !== "stopping" && (
@@ -348,6 +500,7 @@ export function SessionWorkspace({
           }}
         >
           <div className="activity-flow" ref={transcriptContent}>
+            {cloud && <CloudSessionDetails cloud={cloud} nativeId={session?.nativeSessionId} />}
             {showLegacyPrompt && (
               <ActivityItem
                 item={{ id: "past-prompt", kind: "prompt", text: sentPrompt }}
@@ -356,7 +509,11 @@ export function SessionWorkspace({
               />
             )}
             {!activity.length && !showLegacyPrompt && !phase && (
-              <p className="activity-empty">Conversation activity will appear here.</p>
+              <p className="activity-empty">
+                {cloud
+                  ? "Tasks submitted from Fieldwork will appear here."
+                  : "Conversation activity will appear here."}
+              </p>
             )}
             {activity.map((item) => (
               <ActivityItem
@@ -453,7 +610,7 @@ export function SessionWorkspace({
             </section>
           </div>
         )}
-        {session?.nativeSessionId && !stopped && !showApproval && (
+        {!cloud && session?.nativeSessionId && !stopped && !showApproval && (
           <SessionTools
             key={session.id}
             sessionId={id}
@@ -467,6 +624,75 @@ export function SessionWorkspace({
             }}
           />
         )}
+        {cloud && session && (
+          <>
+            <div className="cloud-actions">
+              <button
+                type="button"
+                className="secondary cloud-button"
+                disabled={busy}
+                onClick={() => void refreshCloud()}
+              >
+                Refresh status
+              </button>
+              <CloudSettingsButton
+                projectId={session.projectId}
+                cloud={cloud}
+                disabled={!canControlCloud || Boolean(activeTurn || cloudWorking || cloudRequest)}
+                save={saveCloudSettings}
+              />
+              {session.nativeSessionId && cloudWorking && !cloud.awaitingFollowUp && (
+                <button
+                  type="button"
+                  className="secondary cloud-button"
+                  disabled={!canControlCloud || cloud.state === "stopping"}
+                  onClick={() => void stopCloud()}
+                >
+                  Stop cloud run
+                </button>
+              )}
+              {cloud.state === "unknown" &&
+                cloud.awaitingFollowUp &&
+                !cloud.deliveryUnconfirmed && (
+                  <button
+                    type="button"
+                    className="secondary cloud-button"
+                    disabled={!canControlCloud}
+                    onClick={() => void acknowledgeFollowUp()}
+                  >
+                    I reviewed the native conversation
+                  </button>
+                )}
+              {canClearCloudCheck && (
+                <button
+                  type="button"
+                  className="secondary cloud-button"
+                  onClick={() => {
+                    saveCloudRequest(null);
+                    setError("");
+                  }}
+                >
+                  I checked Cloud sessions
+                </button>
+              )}
+            </div>
+            {cloud.localChangesExcluded && !session.nativeSessionId && (
+              <p className="cloud-composer-note">
+                This checkout differs from GitHub. The task starts from {cloud.baseBranch} on
+                GitHub.
+              </p>
+            )}
+            <p className="cloud-composer-note" id="cloud-composer-note">
+              {canClearCloudCheck
+                ? "Check the native session list before clearing this check. Your draft will stay here."
+                : cloudDeliveryUnconfirmed
+                  ? "Check the cloud session before sending again."
+                  : cloudWorking
+                    ? "Cloud work can continue while you leave Fieldwork."
+                    : "Each submission uses Command Code Cloud credits."}
+            </p>
+          </>
+        )}
         <form
           className="composer"
           onSubmit={(event) => {
@@ -475,7 +701,7 @@ export function SessionWorkspace({
           }}
         >
           <label className="sr-only" htmlFor="prompt">
-            Message the agent
+            {cloud ? "Cloud task" : "Message the agent"}
           </label>
           <textarea
             id="prompt"
@@ -486,16 +712,22 @@ export function SessionWorkspace({
               saveText(draftKey, event.target.value);
             }}
             placeholder={
-              stopped
-                ? "Session unavailable"
-                : activeTurn
-                  ? "Draft your next message…"
-                  : `Message ${agent}…`
+              cloud
+                ? session?.nativeSessionId
+                  ? "Draft a cloud follow-up…"
+                  : "Describe a cloud task…"
+                : stopped
+                  ? "Session unavailable"
+                  : activeTurn
+                    ? "Draft your next message…"
+                    : `Message ${agent}…`
             }
             rows={2}
             disabled={!session || stopped}
+            maxLength={cloud ? cloudPromptLimit : undefined}
+            aria-describedby={cloud ? "cloud-composer-note" : undefined}
           />
-          {runtime?.capabilities?.interaction.cancel !== false && (
+          {!cloud && runtime?.capabilities?.interaction.cancel !== false && (
             <button
               type="button"
               className="stop-button"
@@ -505,14 +737,28 @@ export function SessionWorkspace({
               Stop
             </button>
           )}
-          <button
-            className="send-button"
-            type="submit"
-            aria-label="Send prompt"
-            disabled={!prompt.trim() || !canSend || busy}
-          >
-            ↑
-          </button>
+          {cloud ? (
+            <button
+              className="primary cloud-send"
+              type="submit"
+              disabled={cloudRequest ? !canControlCloud : !prompt.trim() || !canSend || busy}
+            >
+              {cloudRequest
+                ? "Check submission"
+                : session?.nativeSessionId
+                  ? "Send follow-up"
+                  : "Start cloud task"}
+            </button>
+          ) : (
+            <button
+              className="send-button"
+              type="submit"
+              aria-label="Send prompt"
+              disabled={!prompt.trim() || !canSend || busy}
+            >
+              ↑
+            </button>
+          )}
         </form>
       </div>
     </main>

@@ -5,6 +5,7 @@ export interface ConfiguredProject {
   id: string;
   displayName: string;
   path: string;
+  cloudRepository?: string;
 }
 
 /** Validates configured allowlist entries and replaces paths with their canonical directory paths. */

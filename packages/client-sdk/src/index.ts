@@ -3,7 +3,13 @@ import {
   activityPresentationHeader,
   apiErrorSchema,
   type ChangeSessionControl,
+  type CloudDiscovery,
+  type CloudProject,
+  type CloudSettings,
   type CreateSessionRequest,
+  cloudDiscoverySchema,
+  cloudHeader,
+  cloudProjectSchema,
   type EventEnvelope,
   eventEnvelopeSchema,
   eventReplayThroughHeader,
@@ -81,6 +87,16 @@ export class HostClient {
     return projectSummarySchema.array().parse(value.projects);
   }
 
+  async getCloudProject(projectId: string, signal?: AbortSignal): Promise<CloudProject> {
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cloud`;
+    return cloudProjectSchema.parse(await this.request(path, signal ? { signal } : {}));
+  }
+
+  async getCloudSessions(projectId: string, signal?: AbortSignal): Promise<CloudDiscovery> {
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cloud/sessions`;
+    return cloudDiscoverySchema.parse(await this.request(path, signal ? { signal } : {}));
+  }
+
   async getRuntimes(): Promise<RuntimeSummary[]> {
     const value = await this.request<{ runtimes: unknown }>("/api/v1/runtimes", {
       headers: { [activityPresentationHeader]: "1" },
@@ -131,6 +147,41 @@ export class HostClient {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
     );
     return sessionSchema.parse(value.session);
+  }
+
+  async setCloudSettings(sessionId: string, input: CloudSettings): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async refreshCloudSession(sessionId: string): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "refresh", { method: "POST" });
+  }
+
+  async acknowledgeCloudFollowUp(sessionId: string): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "reviewed", { method: "POST" });
+  }
+
+  async stopCloudSession(sessionId: string, requestId: string): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "stop", {
+      method: "POST",
+      body: JSON.stringify({ requestId }),
+    });
+  }
+
+  private async cloudSessionAction(
+    sessionId: string,
+    action: "settings" | "refresh" | "reviewed" | "stop",
+    init: RequestInit,
+  ): Promise<Session> {
+    const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/cloud/${action}`;
+    const value = await this.request<{ session: unknown }>(path, init);
+    const session = sessionSchema.parse(value.session);
+    if (session.id !== sessionId || !session.cloud)
+      throw new TypeError("Host returned a different cloud session");
+    return session;
   }
 
   async getSessionControls(sessionId: string, signal?: AbortSignal): Promise<SessionControls> {
@@ -250,6 +301,7 @@ export class HostClient {
         const headers = new Headers({
           Accept: "text/event-stream",
           [activityPresentationHeader]: "1",
+          [cloudHeader]: "1",
         });
         if (lastEventId !== null) headers.set("Last-Event-ID", lastEventId);
         let retryDelayMs = reconnectDelayMs;
@@ -334,6 +386,7 @@ export class HostClient {
   private async request<T>(path: string, init: RequestInit = {}, authenticated = true): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
+    if (authenticated) headers.set(cloudHeader, "1");
     if (init.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }

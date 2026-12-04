@@ -139,6 +139,25 @@ export function settlePermission(state: Conversation, permissionId: string): Con
 
 export function applyEvent(state: Conversation, event: EventEnvelope): Conversation {
   switch (event.eventType) {
+    case "cloud.updated": {
+      if (!state.session?.cloud) return state;
+      const { cloud, status, activeTurnId, nativeSessionId, settledTurn } = event.payload;
+      return {
+        ...state,
+        activity:
+          settledTurn?.status === "unconfirmed" && cloud.issue
+            ? [...state.activity, { kind: "notice", id: event.eventId, text: cloud.issue }]
+            : state.activity,
+        session: {
+          ...state.session,
+          cloud,
+          status,
+          activeTurnId,
+          updatedAt: event.timestamp,
+          ...(nativeSessionId && { nativeSessionId }),
+        },
+      };
+    }
     case "message.user":
     case "message.delta":
       return addText(state, event);
@@ -162,6 +181,7 @@ export function applyEvent(state: Conversation, event: EventEnvelope): Conversat
     case "permission.resolved":
       return settlePermission(state, event.payload.permissionId);
     case "turn.started":
+      if (state.session?.cloud) return state;
       if (state.finishedTurns.has(event.payload.turnId)) return state;
       return {
         ...changeStatus(state, "running", event.payload.turnId),
