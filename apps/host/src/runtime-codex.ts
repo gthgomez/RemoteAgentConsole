@@ -5,6 +5,7 @@ import type {
   NativeSessionSummary,
   RuntimeCapabilities,
   SessionControls,
+  ToolDetails,
 } from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
@@ -33,6 +34,10 @@ type Item = {
   content?: { type: string; text?: string }[];
   status?: string;
   name?: string;
+  commandActions?: { type: string }[];
+  durationMs?: number | null;
+  exitCode?: number | null;
+  changes?: unknown[];
 };
 type Turn = { id: string; status: string; items?: Item[] };
 type Thread = {
@@ -172,28 +177,91 @@ function history(thread: Thread): RuntimeEvent[] {
           .join("\n");
         if (text) events.push({ type: "message.user", turnId: turn.id, text });
       } else if (item.type === "agentMessage" && item.text) {
-        events.push({ type: "message.delta", turnId: turn.id, text: item.text });
+        events.push({
+          type: "message.delta",
+          turnId: turn.id,
+          text: item.text,
+          ...messageIdentity(item.id),
+        });
+      } else {
+        const tool = toolEvent(item, turn.id, false);
+        if (tool) events.push(tool);
       }
     }
   }
   return events;
 }
 
-function toolTitle(item: Item) {
+function messageIdentity(id: unknown): { messageId?: string } {
+  return typeof id === "string" && id.length > 0 && id.length <= 200 ? { messageId: id } : {};
+}
+
+function describeTool(item: Item): { title: string; details: ToolDetails } | undefined {
   switch (item.type) {
-    case "commandExecution":
-      return "Run command";
+    case "commandExecution": {
+      const actions = item.commandActions;
+      const action = Array.isArray(actions) && actions.length === 1 ? actions[0]?.type : undefined;
+      const title =
+        action === "read"
+          ? "Read file"
+          : action === "listFiles"
+            ? "List files"
+            : action === "search"
+              ? "Search files"
+              : "Run command";
+      return {
+        title,
+        details: {
+          kind:
+            action === "read" || action === "listFiles"
+              ? "read"
+              : action === "search"
+                ? "search"
+                : "execute",
+          ...(typeof item.exitCode === "number" && Number.isSafeInteger(item.exitCode)
+            ? { exitCode: item.exitCode }
+            : {}),
+          ...(typeof item.durationMs === "number" &&
+          Number.isSafeInteger(item.durationMs) &&
+          item.durationMs >= 0
+            ? { durationMs: item.durationMs }
+            : {}),
+        },
+      };
+    }
     case "fileChange":
-      return "Edit files";
+      return {
+        title: "Edit files",
+        details: {
+          kind: "edit",
+          ...(item.status === "completed" &&
+            Array.isArray(item.changes) && {
+              changedFileCount: Math.min(item.changes.length, 10_000),
+            }),
+        },
+      };
     case "mcpToolCall":
-      return "MCP tool";
+      return { title: "MCP tool", details: { kind: "other" } };
     case "dynamicToolCall":
-      return "Agent tool";
+      return { title: "Agent tool", details: { kind: "other" } };
     case "webSearch":
-      return "Search the web";
+      return { title: "Search the web", details: { kind: "search" } };
     default:
       return undefined;
   }
+}
+
+function toolEvent(item: Item, turnId: string, started: boolean): RuntimeEvent | undefined {
+  const display = describeTool(item);
+  if (!display) return;
+  const failed = item.status === "failed" || item.status === "declined" || display.details.exitCode;
+  return {
+    type: "tool.updated",
+    turnId,
+    toolCallId: item.id,
+    ...display,
+    status: started || item.status === "inProgress" ? "running" : failed ? "failed" : "completed",
+  };
 }
 
 function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
@@ -330,23 +398,16 @@ function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
     if (!turnId || (activeId ? activeId !== turnId : message.method !== "turn/started")) return;
     activeId = turnId;
     if (message.method === "item/agentMessage/delta" && typeof update.delta === "string") {
-      emit({ type: "message.delta", turnId, text: update.delta });
+      emit({
+        type: "message.delta",
+        turnId,
+        text: update.delta,
+        ...messageIdentity(update.itemId),
+      });
     }
     if ((message.method === "item/started" || message.method === "item/completed") && update.item) {
-      const title = toolTitle(update.item);
-      if (title)
-        emit({
-          type: "tool.updated",
-          turnId,
-          toolCallId: update.item.id,
-          title,
-          status:
-            message.method === "item/started"
-              ? "running"
-              : update.item.status === "failed" || update.item.status === "declined"
-                ? "failed"
-                : "completed",
-        });
+      const tool = toolEvent(update.item, turnId, message.method === "item/started");
+      if (tool) emit(tool);
     }
     if (message.method === "turn/completed") {
       active = false;

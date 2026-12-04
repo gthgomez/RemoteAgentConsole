@@ -8,6 +8,7 @@ import {
   type RuntimeCapabilities,
   type SessionControls,
   sessionControlsSchema,
+  type ToolDetails,
 } from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
@@ -40,6 +41,72 @@ type DeferredPermission = {
   resolve: (response: acp.RequestPermissionResponse) => void;
   options: readonly acp.PermissionOption[];
 };
+
+type ToolEvent = Extract<RuntimeEvent, { type: "tool.updated" }>;
+
+const toolStatuses = {
+  pending: "pending",
+  in_progress: "running",
+  completed: "completed",
+  failed: "failed",
+} as const satisfies Record<acp.ToolCallStatus, ToolEvent["status"]>;
+
+const toolLabels: Partial<Record<acp.ToolKind, string>> = {
+  read: "Read files",
+  edit: "Edit files",
+  delete: "Delete files",
+  move: "Move files",
+  search: "Search",
+  execute: "Run command",
+  fetch: "Fetch resource",
+};
+
+function describeTool(
+  tool: acp.ToolCall | acp.ToolCallUpdate,
+  turnId: string,
+  previous?: ToolEvent,
+): ToolEvent {
+  const kind =
+    tool.kind && (Object.hasOwn(toolLabels, tool.kind) || tool.kind === "other")
+      ? (tool.kind as ToolDetails["kind"])
+      : previous?.details?.kind;
+  const title = tool.title
+    ?.replace(/\p{Cc}/gu, " ")
+    .trim()
+    .slice(0, 180);
+  const name = tool.name?.trim();
+  const label =
+    title && title !== tool.toolCallId
+      ? kind === "execute" && title.length > 72
+        ? "Run command"
+        : title
+      : undefined;
+  const details: ToolDetails = {
+    ...previous?.details,
+    ...(kind && { kind }),
+    ...(Array.isArray(tool.locations) && { fileCount: Math.min(tool.locations.length, 10_000) }),
+  };
+  // Forward structured result counts. Raw tool inputs, file contents and stdout
+  // can include credentials and do not belong in activity metadata.
+  if (Array.isArray(tool.content)) {
+    const count = tool.content.filter((item) => item.type === "diff").length;
+    if (count || details.changedFileCount !== undefined)
+      details.changedFileCount = Math.min(count, 10_000);
+  }
+  return {
+    type: "tool.updated",
+    turnId,
+    toolCallId: tool.toolCallId,
+    title:
+      label ??
+      previous?.title ??
+      (name && /^[a-z0-9_.-]{1,60}$/i.test(name) ? name.replace(/_/g, " ") : undefined) ??
+      (tool.kind && toolLabels[tool.kind]) ??
+      "Tool activity",
+    status: (tool.status && toolStatuses[tool.status]) || previous?.status || "pending",
+    ...(Object.keys(details).length > 0 && { details }),
+  };
+}
 
 const PROCESS_FAILURE_MESSAGE = "The runtime process failed.";
 const INITIALIZATION_FAILURE_MESSAGE = "The runtime could not initialize ACP.";
@@ -74,7 +141,14 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
       const app = acp.client({ name: "remote-agent-console" });
       const listeners = new Set<(event: RuntimeEvent) => void>();
       const permissions = new Map<string, DeferredPermission>();
-      const toolTitles = new Map<string, string>();
+      const tools = new Map<string, ToolEvent>();
+      function rememberTool(tool: ToolEvent) {
+        if (tools.size >= 2_048 && !tools.has(tool.toolCallId)) {
+          const oldest = tools.keys().next().value;
+          if (oldest !== undefined) tools.delete(oldest);
+        }
+        tools.set(tool.toolCallId, tool);
+      }
       const advertised = new Map<string, SessionControls["commands"]>();
       let config: readonly acp.SessionConfigOption[] = [];
       function controls(): SessionControls {
@@ -96,6 +170,10 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
       let historyCursor = 0;
       let historyTurn = "";
       let historySpeaker: "user" | "agent" | undefined;
+      function keepHistory(event: RuntimeEvent) {
+        history[historyCursor % historyLimit] = event;
+        historyCursor += 1;
+      }
       const emit = (event: RuntimeEvent) => {
         for (const listener of listeners) listener(event);
       };
@@ -160,52 +238,53 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
             update.content.type === "text"
           ) {
             const speaker = update.sessionUpdate === "user_message_chunk" ? "user" : "agent";
-            if (!historyTurn || (speaker === "user" && historySpeaker !== speaker))
+            if (!historyTurn || (speaker === "user" && historySpeaker !== speaker)) {
               historyTurn = randomUUID();
+            }
             historySpeaker = speaker;
-            history[historyCursor % historyLimit] = {
+            keepHistory({
               type: speaker === "user" ? "message.user" : "message.delta",
               turnId: historyTurn,
               text: update.content.text,
-            };
-            historyCursor += 1;
+            });
+          } else if (
+            historyTurn &&
+            (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+          ) {
+            const previous = tools.get(update.toolCallId);
+            // A runtime can replay a final tool update after the next user message.
+            const sourceTurn =
+              update.sessionUpdate === "tool_call"
+                ? historyTurn
+                : (previous?.turnId ?? historyTurn);
+            const tool = describeTool(
+              update,
+              sourceTurn,
+              previous?.turnId === sourceTurn ? previous : undefined,
+            );
+            if (sourceTurn === historyTurn) historySpeaker = "agent";
+            rememberTool(tool);
+            keepHistory(tool);
           }
           return;
         }
         if (!promptActive) return;
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
           emit({ type: "message.delta", turnId, text: update.content.text });
-        } else if (update.sessionUpdate === "tool_call") {
-          toolTitles.set(update.toolCallId, update.title);
-          emit({
-            type: "tool.updated",
+        } else if (
+          update.sessionUpdate === "tool_call" ||
+          update.sessionUpdate === "tool_call_update"
+        ) {
+          const previous = tools.get(update.toolCallId);
+          if (update.sessionUpdate === "tool_call_update" && previous && previous.turnId !== turnId)
+            return;
+          const tool = describeTool(
+            update,
             turnId,
-            toolCallId: update.toolCallId,
-            title: update.title,
-            status:
-              update.status === "in_progress"
-                ? "running"
-                : update.status === "completed"
-                  ? "completed"
-                  : update.status === "failed"
-                    ? "failed"
-                    : "pending",
-          });
-        } else if (update.sessionUpdate === "tool_call_update") {
-          emit({
-            type: "tool.updated",
-            turnId,
-            toolCallId: update.toolCallId,
-            title: update.title ?? toolTitles.get(update.toolCallId) ?? "Tool activity",
-            status:
-              update.status === "in_progress"
-                ? "running"
-                : update.status === "completed"
-                  ? "completed"
-                  : update.status === "failed"
-                    ? "failed"
-                    : "pending",
-          });
+            previous?.turnId === turnId ? previous : undefined,
+          );
+          rememberTool(tool);
+          emit(tool);
         }
       });
       child.stderr.on("data", () => {});
@@ -376,7 +455,6 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               if (ended) throw new Error("ACP process is not available");
               if (promptActive) throw new Error("ACP session is already working");
               promptActive = true;
-              toolTitles.clear();
               turnId = `turn-${randomUUID()}`;
               const currentTurnId = turnId;
               void connection.agent

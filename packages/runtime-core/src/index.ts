@@ -3,10 +3,11 @@ import type {
   NativeSessionSummary,
   RuntimeCapabilities,
   SessionControls,
+  ToolDetails,
 } from "@remote-agent-console/contracts";
 
 export type RuntimeEvent =
-  | { type: "message.delta"; turnId: string; text: string }
+  | { type: "message.delta"; turnId: string; text: string; messageId?: string }
   | { type: "message.user"; turnId: string; text: string }
   | {
       type: "tool.updated";
@@ -14,6 +15,7 @@ export type RuntimeEvent =
       toolCallId: string;
       title: string;
       status: "pending" | "running" | "completed" | "failed";
+      details?: ToolDetails;
     }
   | {
       type: "permission.requested";

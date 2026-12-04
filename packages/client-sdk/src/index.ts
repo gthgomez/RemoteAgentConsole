@@ -1,10 +1,12 @@
 import {
   type AcceptedResponse,
+  activityPresentationHeader,
   apiErrorSchema,
   type ChangeSessionControl,
   type CreateSessionRequest,
   type EventEnvelope,
   eventEnvelopeSchema,
+  eventReplayThroughHeader,
   type NativeSessionSummary,
   nativeSessionSummarySchema,
   type ProjectSummary,
@@ -80,7 +82,9 @@ export class HostClient {
   }
 
   async getRuntimes(): Promise<RuntimeSummary[]> {
-    const value = await this.request<{ runtimes: unknown }>("/api/v1/runtimes");
+    const value = await this.request<{ runtimes: unknown }>("/api/v1/runtimes", {
+      headers: { [activityPresentationHeader]: "1" },
+    });
     return runtimeSummarySchema.array().parse(value.runtimes);
   }
 
@@ -215,7 +219,13 @@ export class HostClient {
 
   subscribe(
     sessionId: string,
-    handlers: { onEvent(event: EventEnvelope): void; onReconnect(): void; onOpen?(): void },
+    handlers: {
+      onEvent(event: EventEnvelope): void;
+      onReconnect(): void;
+      onOpen?(hasReplayBoundary: boolean): void;
+      onReplay?(): void;
+      onHistoryGap?(): void | Promise<void>;
+    },
   ): () => void {
     const controller = new AbortController();
     const path = `${this.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/events`;
@@ -237,7 +247,10 @@ export class HostClient {
 
     const connect = async () => {
       while (!stopped && !halted) {
-        const headers = new Headers({ Accept: "text/event-stream" });
+        const headers = new Headers({
+          Accept: "text/event-stream",
+          [activityPresentationHeader]: "1",
+        });
         if (lastEventId !== null) headers.set("Last-Event-ID", lastEventId);
         let retryDelayMs = reconnectDelayMs;
         try {
@@ -265,6 +278,8 @@ export class HostClient {
               handlers.onReconnect();
               return;
             }
+            await handlers.onHistoryGap?.();
+            if (stopped) return;
             lastEventId = String(oldestSequence - 1);
             historyRecoveries += 1;
           } else if (response.status === 429) {
@@ -278,13 +293,22 @@ export class HostClient {
           } else {
             if (!response.ok || !response.body) throw new Error("Event stream unavailable");
             transientFailures = 0;
-            handlers.onOpen?.();
+            // An older host has no replay boundary, so retain its open semantics.
+            const boundary = response.headers.get(eventReplayThroughHeader);
+            const replayThrough = Number(boundary);
+            let replayed = Number(lastEventId ?? 0) >= replayThrough;
+            if (replayed) handlers.onOpen?.(boundary !== null);
+            else handlers.onReplay?.();
             await readEventStream(response.body, controller.signal, (id, data) => {
               if (id) lastEventId = id;
               try {
                 const event = eventEnvelopeSchema.parse(JSON.parse(data));
                 historyRecoveries = 0;
                 handlers.onEvent(event);
+                if (!replayed && event.sequence >= replayThrough) {
+                  replayed = true;
+                  handlers.onOpen?.(true);
+                }
               } catch {
                 // Ignore malformed frames and keep the connection alive for later events.
               }

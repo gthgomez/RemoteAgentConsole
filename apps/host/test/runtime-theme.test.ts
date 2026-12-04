@@ -73,3 +73,31 @@ it("uses only syntax scopes from a Codex TextMate theme", async () => {
     dark: { syntaxKeyword: "#523ABC" },
   });
 });
+
+it("reads declared CLI motion settings and rejects unknown OpenCode spinner values", async () => {
+  const root = await temporaryRoot();
+  const directory = join(root, "opencode");
+  await mkdir(directory);
+  await writeFile(
+    join(directory, "cli.json"),
+    JSON.stringify({ animations: false, mini: { work_spinner: "block-shuttle", private: "omit" } }),
+  );
+  expect(await readRuntimeAppearance("opencode", { XDG_CONFIG_HOME: root })).toEqual({
+    reducedMotion: true,
+    workSpinner: "block-shuttle",
+  });
+  expect(
+    await readRuntimeAppearance("opencode", {
+      XDG_CONFIG_HOME: root,
+      OPENCODE_CLI_CONFIG_CONTENT: JSON.stringify({
+        animations: true,
+        mini: { work_spinner: "invalid-spinner", private: "omit" },
+      }),
+    }),
+  ).toBeUndefined();
+
+  await writeFile(join(root, "config.toml"), "[tui]\nanimations = false # override\n");
+  expect(await readRuntimeAppearance("codex", { CODEX_HOME: root })).toEqual({
+    reducedMotion: true,
+  });
+});

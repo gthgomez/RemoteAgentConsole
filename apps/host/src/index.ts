@@ -4,12 +4,14 @@ import { extname } from "node:path";
 import fastifyStatic from "@fastify/static";
 import type { EventEnvelope, SessionSummary } from "@remote-agent-console/contracts";
 import {
+  activityPresentationHeader,
   apiErrorSchema,
   cancelAcceptedResponseSchema,
   cancelTurnRequestSchema,
   changeSessionControlSchema,
   createSessionRequestSchema,
   eventEnvelopeSchema,
+  eventReplayThroughHeader,
   healthResponseSchema,
   nativeSessionSummarySchema,
   permissionAcceptedResponseSchema,
@@ -399,13 +401,22 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     return reply.send(result);
   });
 
-  app.get("/api/v1/runtimes", async (_request, reply) => {
+  app.get("/api/v1/runtimes", async (request, reply) => {
+    const includeActivity = request.headers[activityPresentationHeader] === "1";
     const result = runtimesResponseSchema.parse({
-      runtimes: (await options.supervisor.runtimes()).map((runtime) =>
-        runtimeSummarySchema.parse(runtime),
-      ),
+      runtimes: (await options.supervisor.runtimes()).map((runtime) => {
+        if (!includeActivity && runtime.installed && runtime.appearance) {
+          const {
+            reducedMotion: _reducedMotion,
+            workSpinner: _workSpinner,
+            ...colors
+          } = runtime.appearance;
+          return runtimeSummarySchema.parse({ ...runtime, appearance: colors });
+        }
+        return runtimeSummarySchema.parse(runtime);
+      }),
     });
-    return reply.send(result);
+    return reply.header("vary", activityPresentationHeader).send(result);
   });
 
   app.get<{ Params: { runtimeId: string }; Querystring: { projectId?: string } }>(
@@ -973,21 +984,22 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       request.raw.once("aborted", release);
 
       try {
+        const includeActivity = request.headers[activityPresentationHeader] === "1";
         reply.hijack();
         reply.raw.writeHead(200, {
           "content-type": "text/event-stream; charset=utf-8",
           "cache-control": "no-cache, no-transform",
           connection: "keep-alive",
           "x-accel-buffering": "no",
+          [eventReplayThroughHeader]: store.nextSequence(sessionId) - 1,
         });
         reply.raw.flushHeaders();
         const writeEvent = (event: EventEnvelope) => {
+          const projected = includeActivity ? event : withoutActivityDetails(event);
+          const frame = `id: ${event.sequence}\ndata: ${JSON.stringify(projected)}\n\n`;
           const accepted = options.sseWrite
-            ? options.sseWrite(
-                reply.raw,
-                `id: ${event.sequence}\ndata: ${JSON.stringify(event)}\n\n`,
-              )
-            : reply.raw.write(`id: ${event.sequence}\ndata: ${JSON.stringify(event)}\n\n`);
+            ? options.sseWrite(reply.raw, frame)
+            : reply.raw.write(frame);
           if (accepted) return true;
           // Node accepted the last frame into its buffer. Stop queuing frames and let
           // this bounded batch drain so replay can advance past a large event.
@@ -1010,6 +1022,19 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   );
 
   return app;
+}
+
+// An installed PWA can keep its previous bundle open during a host upgrade.
+function withoutActivityDetails(event: EventEnvelope): EventEnvelope {
+  if (event.eventType === "tool.updated" && event.payload.details) {
+    const { details: _details, ...payload } = event.payload;
+    return { ...event, payload };
+  }
+  if (event.eventType === "message.delta" && event.payload.messageId) {
+    const { messageId: _messageId, ...payload } = event.payload;
+    return { ...event, payload };
+  }
+  return event;
 }
 
 export { createFakeRuntimeSupervisor } from "./fake-runtime.js";

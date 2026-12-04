@@ -32,7 +32,11 @@ export async function createRuntimeSessionPort(
       case "message.delta":
         return {
           eventType: event.type,
-          payload: { turnId: hostTurnId ?? event.turnId, text: event.text },
+          payload: {
+            turnId: hostTurnId ?? event.turnId,
+            text: event.text,
+            ...("messageId" in event ? { messageId: event.messageId } : {}),
+          },
         };
       case "tool.updated":
         return {
@@ -42,6 +46,7 @@ export async function createRuntimeSessionPort(
             toolCallId: event.toolCallId,
             title: event.title,
             status: event.status,
+            ...(event.details ? { details: event.details } : {}),
           },
         };
       case "permission.requested": {

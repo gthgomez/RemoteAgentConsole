@@ -1,14 +1,21 @@
 import type {
-  EventEnvelope,
   ProjectSummary,
   RuntimeSummary,
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ActivityIndicator, type ActivityPhase } from "./activity-motion";
 import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
-import { type Activity, ActivityItem } from "./conversation";
+import { ActivityItem } from "./conversation";
 import { SessionTools } from "./session-tools";
+import {
+  applyEvent,
+  changeStatus,
+  emptyConversation,
+  settlePermission,
+  unavailableStates,
+} from "./transcript";
 import {
   client,
   errorMessage,
@@ -20,128 +27,6 @@ import {
   storageText,
   useModalFocus,
 } from "./workspace";
-
-type Permission = Extract<EventEnvelope, { eventType: "permission.requested" }>["payload"];
-type Conversation = {
-  session?: SessionSummary;
-  activity: Activity[];
-  permissions: Permission[];
-  announcement: string;
-};
-const unavailableStates = new Set(["disconnected", "closed", "creating"]);
-
-function emptyConversation(session?: SessionSummary): Conversation {
-  return { ...(session ? { session } : {}), activity: [], permissions: [], announcement: "" };
-}
-
-function changeStatus(
-  state: Conversation,
-  status: SessionSummary["status"],
-  turnId = state.session?.activeTurnId ?? null,
-) {
-  return state.session
-    ? { ...state, session: { ...state.session, status, activeTurnId: turnId } }
-    : state;
-}
-
-function updateItem(items: Activity[], updated: Activity, appendText = false) {
-  if (!items.some((item) => item.id === updated.id)) return [...items, updated];
-  return items.map((item) => {
-    if (item.id !== updated.id) return item;
-    return appendText ? { ...updated, text: item.text + updated.text } : updated;
-  });
-}
-
-function applyEvent(state: Conversation, event: EventEnvelope): Conversation {
-  switch (event.eventType) {
-    case "message.user":
-      return {
-        ...state,
-        activity: updateItem(
-          state.activity,
-          {
-            id: `prompt-${event.payload.turnId}`,
-            kind: "prompt",
-            text: event.payload.text,
-          },
-          true,
-        ),
-      };
-    case "message.delta":
-      return {
-        ...state,
-        activity: updateItem(
-          state.activity,
-          { id: `message-${event.payload.turnId}`, kind: "message", text: event.payload.text },
-          true,
-        ),
-      };
-    case "tool.updated":
-      return {
-        ...state,
-        activity: updateItem(state.activity, {
-          id: `tool-${event.payload.turnId}-${event.payload.toolCallId}`,
-          kind: "tool",
-          text: event.payload.title,
-          status: event.payload.status,
-        }),
-      };
-    case "permission.requested":
-      if (state.permissions.some((item) => item.permissionId === event.payload.permissionId))
-        return state;
-      return {
-        ...(state.session?.status === "stopping"
-          ? state
-          : changeStatus(state, "waiting_permission")),
-        permissions: [...state.permissions, event.payload],
-      };
-    case "permission.expired":
-    case "permission.resolved": {
-      const pending = state.permissions.filter(
-        (item) => item.permissionId !== event.payload.permissionId,
-      );
-      const next =
-        pending.length || state.session?.status !== "waiting_permission"
-          ? state
-          : changeStatus(state, "running");
-      return { ...next, permissions: pending };
-    }
-    case "turn.started":
-      return {
-        ...changeStatus(state, "running", event.payload.turnId),
-        announcement: "Agent started working",
-      };
-    case "turn.completed":
-      return {
-        ...changeStatus(state, "idle", null),
-        permissions: state.permissions.filter((item) => item.turnId !== event.payload.turnId),
-        activity: [
-          ...state.activity,
-          { id: event.eventId, kind: "complete", text: "Turn completed" },
-        ],
-        announcement: "The agent completed the turn.",
-      };
-    case "turn.failed":
-    case "session.error": {
-      const text = event.payload.message;
-      return {
-        ...changeStatus(state, "failed", null),
-        permissions: [],
-        activity:
-          state.activity.at(-1)?.kind === "error" && state.activity.at(-1)?.text === text
-            ? state.activity
-            : [...state.activity, { id: event.eventId, kind: "error", text }],
-        announcement: "The agent reported an error. Review the latest activity.",
-      };
-    }
-    case "session.status_changed": {
-      const next = changeStatus(state, event.payload.status);
-      return unavailableStates.has(event.payload.status) ? { ...next, permissions: [] } : next;
-    }
-    default:
-      return state;
-  }
-}
 
 export function SessionWorkspace({
   id,
@@ -162,15 +47,15 @@ export function SessionWorkspace({
 }) {
   const draftKey = `rac-draft:${id}`;
   const lastPromptKey = `rac-last-prompt:${id}`;
-  const [{ session, activity, permissions, announcement }, setConversation] = useState(() =>
-    emptyConversation(initial),
-  );
+  const [{ session, activity, permissions, announcement, work, outcome }, setConversation] =
+    useState(() => emptyConversation(initial));
   const [hiddenPermissionId, setHiddenPermissionId] = useState("");
   const [prompt, setPrompt] = useState(() => storageText(draftKey));
   const [sentPrompt, setSentPrompt] = useState(
     () => storageText(lastPromptKey) || legacyPrompt(id),
   );
   const [connected, setConnected] = useState(false);
+  const [replayReady, setReplayReady] = useState(false);
   const [reachable, setReachable] = useState(Boolean(initial));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -182,7 +67,10 @@ export function SessionWorkspace({
   const composer = useRef<HTMLTextAreaElement>(null);
   const permission = permissions[0];
   const showApproval = Boolean(
-    permission && permission.permissionId !== hiddenPermissionId && session?.status !== "stopping",
+    replayReady &&
+      permission &&
+      permission.permissionId !== hiddenPermissionId &&
+      session?.status !== "stopping",
   );
   useModalFocus(showApproval, dialog);
 
@@ -191,7 +79,9 @@ export function SessionWorkspace({
     let active = true;
     let unsubscribe: (() => void) | undefined;
     let lastSequence = 0;
+    let hasReplayBoundary = false;
     setConnected(false);
+    setReplayReady(false);
     setHiddenPermissionId("");
     void client
       .getSession(id)
@@ -205,8 +95,42 @@ export function SessionWorkspace({
             lastSequence = event.sequence;
             setConversation((current) => applyEvent(current, event));
           },
-          onOpen: () => active && setConnected(true),
-          onReconnect: () => active && setConnected(false),
+          onOpen: (hasBoundary) => {
+            if (!active) return;
+            hasReplayBoundary = hasBoundary;
+            setConnected(true);
+            setReplayReady(true);
+          },
+          onReplay: () => {
+            hasReplayBoundary = true;
+            if (active) setReplayReady(false);
+          },
+          async onHistoryGap() {
+            if (!active) return;
+            setConnected(false);
+            setReplayReady(false);
+            const current = await client.getSession(id);
+            if (!active) return;
+            const marker = {
+              id: `gap-${lastSequence}`,
+              kind: "notice" as const,
+              text: "Some activity expired while reconnecting.",
+            };
+            setConversation((previous) => ({
+              ...emptyConversation(current),
+              activity:
+                previous.activity.at(-1)?.id === marker.id
+                  ? previous.activity
+                  : [...previous.activity, marker],
+              finishedTurns: previous.finishedTurns,
+              announcement: "Part of the session history expired while reconnecting.",
+            }));
+          },
+          onReconnect: () => {
+            if (!active) return;
+            setConnected(false);
+            if (hasReplayBoundary) setReplayReady(false);
+          },
         });
       })
       .catch((reason) => {
@@ -245,6 +169,20 @@ export function SessionWorkspace({
     : "Loading session";
   const stopped = Boolean(session && unavailableStates.has(session.status));
   const activeTurn = session?.activeTurnId;
+  const interrupted = session?.status === "failed" && outcome === "interrupted";
+  const runningTools = work?.runningTools.size ?? 0;
+  let phase: ActivityPhase | undefined;
+  if (connected && !stopped && activeTurn) {
+    if (session.status === "stopping") phase = "stopping";
+    else if (session.status === "waiting_permission") phase = "approval";
+    else if (session.status === "waiting_input") phase = "input";
+    else if (runningTools) phase = "tools";
+    else phase = work?.streaming ? "streaming" : "waiting";
+  }
+  const animatedTool =
+    phase === "tools" && theme.motion.animatedTools
+      ? work?.runningTools.values().next().value
+      : undefined;
   const canCancel = Boolean(activeTurn && (runtime?.capabilities?.interaction.cancel ?? true));
   const canSend = Boolean(session && reachable && !activeTurn && !stopped);
   const showLegacyPrompt = sentPrompt && !activity.some((item) => item.kind === "prompt");
@@ -277,12 +215,7 @@ export function SessionWorkspace({
     setError("");
     try {
       await client.respondToPermission(permission.permissionId, makeRequestId(), optionId);
-      setConversation((current) => ({
-        ...current,
-        permissions: current.permissions.filter(
-          (item) => item.permissionId !== permission.permissionId,
-        ),
-      }));
+      setConversation((current) => settlePermission(current, permission.permissionId));
     } catch (reason) {
       setError(errorMessage(reason, "Could not respond to the approval request"));
     } finally {
@@ -340,8 +273,14 @@ export function SessionWorkspace({
               {connected ? "Live" : "Reconnecting"}
             </span>
             {session && (
-              <span data-status={connected ? session.status : undefined}>
-                {connected || !activeTurn ? statusText(session.status) : "Status unknown"}
+              <span
+                data-status={connected ? (interrupted ? "interrupted" : session.status) : undefined}
+              >
+                {connected || !activeTurn
+                  ? interrupted
+                    ? "Interrupted"
+                    : statusText(session.status)
+                  : "Status unknown"}
               </span>
             )}
           </div>
@@ -382,16 +321,23 @@ export function SessionWorkspace({
             {error}
           </p>
         )}
-        {permissions.length > 0 && !showApproval && session?.status !== "stopping" && (
-          <div className="notice">
-            <span>
-              {permissions.length} {permissions.length === 1 ? "approval" : "approvals"} waiting
-            </span>
-            <button type="button" className="text-button" onClick={() => setHiddenPermissionId("")}>
-              Review
-            </button>
-          </div>
-        )}
+        {replayReady &&
+          permissions.length > 0 &&
+          !showApproval &&
+          session?.status !== "stopping" && (
+            <div className="notice">
+              <span>
+                {permissions.length} {permissions.length === 1 ? "approval" : "approvals"} waiting
+              </span>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setHiddenPermissionId("")}
+              >
+                Review
+              </button>
+            </div>
+          )}
         <section
           className="activity"
           aria-label="Session activity"
@@ -409,21 +355,38 @@ export function SessionWorkspace({
                 streaming={false}
               />
             )}
-            {!activity.length && !showLegacyPrompt && (
-              <p className="activity-empty">
-                {activeTurn
-                  ? "Waiting for agent output…"
-                  : "Conversation activity will appear here."}
-              </p>
+            {!activity.length && !showLegacyPrompt && !phase && (
+              <p className="activity-empty">Conversation activity will appear here.</p>
             )}
             {activity.map((item) => (
               <ActivityItem
                 key={item.id}
                 item={item}
                 runtimeName={agent}
-                streaming={Boolean(activeTurn && item.id === `message-${activeTurn}`)}
+                streaming={Boolean(
+                  phase === "streaming" &&
+                    item.kind === "message" &&
+                    item.turnId === activeTurn &&
+                    item === activity.at(-1),
+                )}
+                liveTool={Boolean(phase && item.kind === "tool" && item.turnId === activeTurn)}
+                toolGlyph={item.kind === "tool" ? theme.motion.profile.glyph : undefined}
+                toolMotion={
+                  item.kind === "tool" && item.id === animatedTool
+                    ? theme.motion.profile
+                    : undefined
+                }
               />
             ))}
+            {phase && (
+              <ActivityIndicator
+                phase={phase}
+                profile={theme.motion.profile}
+                animate={theme.motion.animate && !animatedTool}
+                toolCount={runningTools}
+                startedAt={theme.motion.elapsed ? work?.startedAt : undefined}
+              />
+            )}
           </div>
         </section>
         {!followStream && (

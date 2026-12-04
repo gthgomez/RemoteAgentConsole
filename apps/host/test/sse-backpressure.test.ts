@@ -40,6 +40,58 @@ describe("SSE backpressure", () => {
     await replacement.body?.cancel();
   });
 
+  it("replays activity data to updated clients and keeps previous PWA payloads readable", async () => {
+    let emit: (event: RuntimeEvent) => void = () => {};
+    const app = createHostApp({
+      machineId: "machine-1",
+      projects: [project],
+      supervisor: runtimeSupervisor((onEvent) => {
+        emit = onEvent;
+      }),
+    });
+    const address = await app.listen({ host: "127.0.0.1", port: 0 });
+    closeApp = () => app.close();
+    const sessionId = await createSession(address);
+    emit({
+      eventType: "message.delta",
+      payload: { turnId: "test-turn", text: "A reply", messageId: "native-message" },
+    });
+    emit({
+      eventType: "tool.updated",
+      payload: {
+        turnId: "test-turn",
+        toolCallId: "native-tool",
+        title: "Run command",
+        status: "failed",
+        details: { kind: "execute", exitCode: 7 },
+      },
+    });
+    for (const updatedClient of [false, true]) {
+      const stream = await fetch(`${address}/api/v1/sessions/${sessionId}/events`, {
+        headers: updatedClient ? { "x-rac-activity": "1" } : {},
+        signal: AbortSignal.timeout(3_000),
+      });
+      expect(stream.status).toBe(200);
+      const through = Number(stream.headers.get("x-rac-replay-through"));
+      expect(through).toBeGreaterThan(0);
+      const reader = stream.body?.getReader();
+      const decoder = new TextDecoder();
+      let data = "";
+      try {
+        while (!data.includes("native-tool") || !data.endsWith("\n\n")) {
+          const chunk = await reader?.read();
+          if (!chunk || chunk.done) throw new Error("Unexpected end of event stream");
+          data += decoder.decode(chunk.value, { stream: true });
+        }
+        expect(data).toContain(`id: ${through}\n`);
+        expect(data.includes("native-message")).toBe(updatedClient);
+        expect(data.includes('"exitCode":7')).toBe(updatedClient);
+      } finally {
+        await reader?.cancel();
+      }
+    }
+  });
+
   it("flushes a large persisted frame before reconnecting", async () => {
     let emit: (event: RuntimeEvent) => void = () => {};
     const app = createHostApp({

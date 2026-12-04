@@ -1,5 +1,11 @@
 import type { RuntimeSummary } from "@remote-agent-console/client-sdk";
 import { type CSSProperties, useEffect, useState } from "react";
+import {
+  type ActivityMotionSettings,
+  activityMotion,
+  defaultActivityMotion,
+  type MotionMode,
+} from "./motion-profile";
 
 type Scheme = "light" | "dark";
 type ThemeMode = "cli" | "default" | "custom";
@@ -7,6 +13,7 @@ export type AppearanceSettings = {
   mode: ThemeMode;
   scheme: Scheme | "system";
   accents: Record<Scheme, string>;
+  motion: ActivityMotionSettings;
 };
 
 type Palette = {
@@ -122,6 +129,7 @@ const defaults: AppearanceSettings = {
   mode: "cli",
   scheme: "system",
   accents: { light: base.light.accent, dark: base.dark.accent },
+  motion: defaultActivityMotion,
 };
 
 function isColor(value: unknown): value is string {
@@ -138,6 +146,14 @@ export function readAppearance(): AppearanceSettings {
       accents: {
         light: isColor(value.accents?.light) ? value.accents.light : defaults.accents.light,
         dark: isColor(value.accents?.dark) ? value.accents.dark : defaults.accents.dark,
+      },
+      motion: {
+        mode:
+          value.motion?.mode === "unified" || value.motion?.mode === "reduced"
+            ? value.motion.mode
+            : "runtime",
+        elapsed: value.motion?.elapsed === true,
+        animatedTools: value.motion?.animatedTools === true,
       },
     };
   } catch {
@@ -251,8 +267,12 @@ export function presentation(
   }
   const style = { colorScheme: scheme } as CSSProperties & Record<string, string>;
   for (const key of Object.keys(keys) as (keyof Palette)[]) style[keys[key]] = palette[key];
+  const surfaces = [palette.background, palette.surface];
+  style["--ok"] = legibleColor(["#24664b", "#a0e5be"], surfaces) ?? palette.text;
+  style["--warning"] = legibleColor(["#754b0e", "#ffda96"], surfaces) ?? palette.text;
+  style["--danger"] = legibleColor(["#a33935", "#ffb6a8"], surfaces) ?? palette.text;
   style["--on-accent"] = contrast("#ffffff", palette.accent) >= 4.5 ? "#ffffff" : "#101418";
-  return { scheme, style };
+  return { scheme, style, motion: activityMotion(settings.motion, runtime, runtimeId) };
 }
 
 export function AppearancePanel({
@@ -329,6 +349,48 @@ export function AppearancePanel({
           </p>
         </div>
       )}
+      <label>
+        Activity motion
+        <select
+          value={value.motion.mode}
+          onChange={(event) =>
+            onChange({
+              ...value,
+              motion: { ...value.motion, mode: event.target.value as MotionMode },
+            })
+          }
+        >
+          <option value="runtime">Runtime default</option>
+          <option value="unified">Fieldwork unified</option>
+          <option value="reduced">Reduced motion</option>
+        </select>
+      </label>
+      <div className="activity-preferences">
+        <label>
+          <input
+            type="checkbox"
+            checked={value.motion.elapsed}
+            onChange={(event) =>
+              onChange({ ...value, motion: { ...value.motion, elapsed: event.target.checked } })
+            }
+          />
+          Show elapsed time
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={value.motion.animatedTools}
+            disabled={value.motion.mode === "reduced"}
+            onChange={(event) =>
+              onChange({
+                ...value,
+                motion: { ...value.motion, animatedTools: event.target.checked },
+              })
+            }
+          />
+          Animate active tool rows
+        </label>
+      </div>
     </section>
   );
 }

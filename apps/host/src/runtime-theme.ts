@@ -1,7 +1,11 @@
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import type { RuntimeAppearance, RuntimePalette } from "@remote-agent-console/contracts";
+import {
+  openCodeSpinnerSchema,
+  type RuntimeAppearance,
+  type RuntimePalette,
+} from "@remote-agent-console/contracts";
 
 type RecordValue = Record<string, unknown>;
 const safeName = /^[a-z\d][a-z\d._-]{0,64}$/i;
@@ -46,8 +50,12 @@ async function readLocal(path: string) {
 }
 
 async function readJson(path: string) {
+  return jsonRecord(await readLocal(path));
+}
+
+function jsonRecord(text: string) {
   try {
-    return record(JSON.parse(await readLocal(path)));
+    return record(JSON.parse(text));
   } catch {
     return {};
   }
@@ -123,14 +131,20 @@ export async function readRuntimeAppearance(
 ): Promise<RuntimeAppearance | undefined> {
   const home = homedir();
   if (id === "command-code") {
-    const { theme } = await readJson(join(home, ".commandcode", "config.json"));
+    const { theme, reducedMotion } = await readJson(join(home, ".commandcode", "config.json"));
     const preferred = mode(theme);
-    return preferred ? { preferred } : undefined;
+    return preferred || reducedMotion === true
+      ? { ...(preferred && { preferred }), ...(reducedMotion === true && { reducedMotion }) }
+      : undefined;
   }
   if (id === "opencode") {
     const directory = join(env.XDG_CONFIG_HOME || join(home, ".config"), "opencode");
     const config = await readJson(join(directory, "cli.json"));
-    const appearance = record(config.theme);
+    const inline = jsonRecord(env.OPENCODE_CLI_CONFIG_CONTENT ?? "");
+    const appearance = { ...record(config.theme), ...record(inline.theme) };
+    const mini = { ...record(config.mini), ...record(inline.mini) };
+    const spinner = openCodeSpinnerSchema.safeParse(mini.work_spinner);
+    const reducedMotion = (inline.animations ?? config.animations) === false;
     const preferred = mode(appearance.mode);
     const theme =
       typeof appearance.name === "string" && safeName.test(appearance.name)
@@ -140,11 +154,13 @@ export async function readRuntimeAppearance(
       appearance.name === "nightowl" && Object.keys(theme).length === 0 ? nightOwl : undefined;
     const light = openCodePalette(theme, "light") ?? builtIn;
     const dark = openCodePalette(theme, "dark") ?? builtIn;
-    return light || dark || preferred
+    return light || dark || preferred || spinner.success || reducedMotion
       ? {
           ...(preferred ? { preferred } : {}),
           ...((light ?? dark) ? { light: light ?? dark } : {}),
           ...((dark ?? light) ? { dark: dark ?? light } : {}),
+          ...(spinner.success && { workSpinner: spinner.data }),
+          ...(reducedMotion && { reducedMotion }),
         }
       : undefined;
   }
@@ -152,9 +168,12 @@ export async function readRuntimeAppearance(
     const directory = env.CODEX_HOME || join(home, ".codex");
     const config = await readLocal(join(directory, "config.toml"));
     const section = /^\s*\[tui\][^\n]*\n([\s\S]*?)(?=^\s*\[|$(?![\s\S]))/m.exec(config)?.[1];
+    const reducedMotion = /^\s*animations\s*=\s*false\s*(?:#.*)?$/m.test(section ?? "");
     const name = /^\s*theme\s*=\s*["']([a-z0-9._-]+)["']/im.exec(section ?? "")?.[1];
-    if (!name || !safeName.test(name)) return;
-    const source = await readLocal(join(directory, "themes", `${name}.tmTheme`));
+    const source =
+      name && safeName.test(name)
+        ? await readLocal(join(directory, "themes", `${name}.tmTheme`))
+        : "";
     const syntax: RuntimePalette = {};
     const scopes =
       /<key>scope<\/key>\s*<string>([^<]+)<\/string>\s*<key>settings<\/key>\s*<dict>([\s\S]*?)<\/dict>/g;
@@ -168,7 +187,13 @@ export async function readRuntimeAppearance(
       if (/\bstring\b/.test(scope)) syntax.syntaxString ??= foreground;
       if (/\bcomment\b/.test(scope)) syntax.syntaxComment ??= foreground;
     }
-    return Object.keys(syntax).length ? { light: syntax, dark: syntax } : undefined;
+    const hasSyntax = Object.keys(syntax).length > 0;
+    return hasSyntax || reducedMotion
+      ? {
+          ...(hasSyntax && { light: syntax, dark: syntax }),
+          ...(reducedMotion && { reducedMotion }),
+        }
+      : undefined;
   }
   return undefined;
 }

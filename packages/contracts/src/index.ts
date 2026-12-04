@@ -146,11 +146,31 @@ const palette = z
   })
   .strict();
 export type RuntimePalette = z.infer<typeof palette>;
+// These are the OpenCode Mini spinner names, not executable theme definitions.
+export const openCodeSpinnerSchema = z.enum([
+  "block-soft-slide",
+  "block-soft-sweep",
+  "block-low-comet",
+  "block-low-duet",
+  "block-shuttle",
+  "block-bridge",
+  "block-squeeze",
+  "small-toggle",
+  "square-toggle",
+  "grow-shrink",
+  "quadrant-orbit",
+  "crosshatch",
+  "density-wave",
+  "seed",
+]);
+export type OpenCodeSpinner = z.infer<typeof openCodeSpinnerSchema>;
 const appearanceSchema = z
   .object({
     preferred: z.enum(["light", "dark"]).optional(),
     light: palette.optional(),
     dark: palette.optional(),
+    reducedMotion: z.boolean().optional(),
+    workSpinner: openCodeSpinnerSchema.optional(),
   })
   .strict();
 export type RuntimeAppearance = z.infer<typeof appearanceSchema>;
@@ -199,13 +219,30 @@ export const sessionCreatedPayloadSchema = z
   .strict();
 export const sessionStatusPayloadSchema = z.object({ status: sessionStatusSchema }).strict();
 export const turnStartedPayloadSchema = z.object({ turnId: nonEmpty }).strict();
-export const messageDeltaPayloadSchema = z.object({ turnId: nonEmpty, text: z.string() }).strict();
+export const messageDeltaPayloadSchema = z
+  .object({ turnId: nonEmpty, text: z.string(), messageId: nonEmpty.max(200).optional() })
+  .strict();
+export const activityPresentationHeader = "x-rac-activity";
+export const eventReplayThroughHeader = "x-rac-replay-through";
+export const toolDetailsSchema = z
+  .object({
+    kind: z
+      .enum(["read", "edit", "delete", "move", "search", "execute", "fetch", "other"])
+      .optional(),
+    fileCount: z.number().int().nonnegative().max(10_000).optional(),
+    changedFileCount: z.number().int().nonnegative().max(10_000).optional(),
+    exitCode: z.number().int().optional(),
+    durationMs: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type ToolDetails = z.infer<typeof toolDetailsSchema>;
 export const toolUpdatedPayloadSchema = z
   .object({
     turnId: nonEmpty,
     toolCallId: nonEmpty,
     title: nonEmpty,
     status: z.enum(["pending", "running", "completed", "failed"]),
+    details: toolDetailsSchema.optional(),
   })
   .strict();
 export const permissionRequestedPayloadSchema = z
