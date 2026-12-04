@@ -116,6 +116,7 @@ describe("general runtime supervisor", () => {
         PATH: "/usr/bin",
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
+        RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),
       },
       adapterFactory: createFakeAcpFactory(received, cancelled),
     });
@@ -130,6 +131,7 @@ describe("general runtime supervisor", () => {
       { id: "fake", installed: true, version: "0.1.0" },
       { id: "command-code", installed: true, version: expectedVersions.commandCode },
       { id: "opencode", installed: true, version: expectedVersions.openCode },
+      { id: "codex", installed: false, version: undefined },
     ]);
 
     const onEvent = vi.fn();
@@ -181,6 +183,7 @@ describe("general runtime supervisor", () => {
         PATH: "/usr/bin",
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
+        RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),
       },
       adapterFactory: createFakeAcpFactory(received),
     });
@@ -191,6 +194,7 @@ describe("general runtime supervisor", () => {
       "fake",
       "command-code",
       "opencode",
+      "codex",
     ]);
     const created = await app.inject({
       method: "POST",

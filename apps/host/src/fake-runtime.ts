@@ -70,9 +70,10 @@ export function createFakeRuntimeSupervisor(
       const runtimePermissionIds = new Map<string, string>();
       const toHostEvent = (event: AcpRuntimeEvent): RuntimeEvent => {
         switch (event.type) {
+          case "message.user":
           case "message.delta":
             return {
-              eventType: "message.delta",
+              eventType: event.type,
               payload: { turnId: hostTurnId ?? event.turnId, text: event.text },
             };
           case "tool.updated":
@@ -96,6 +97,13 @@ export function createFakeRuntimeSupervisor(
                 title: event.title,
                 options: event.options.map((option) => ({ ...option })),
               },
+            };
+          }
+          case "permission.expired": {
+            runtimePermissionIds.delete(event.permissionId);
+            return {
+              eventType: "permission.expired",
+              payload: { permissionId: `${input.sessionId}:${event.permissionId}` },
             };
           }
           case "permission.resolved": {

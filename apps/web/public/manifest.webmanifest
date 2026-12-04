@@ -5,8 +5,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#101712",
-  "theme_color": "#101712",
+  "background_color": "#f5f7f9",
+  "theme_color": "#12171e",
   "icons": [
     {
       "src": "/icons/fieldwork-192.png",
