@@ -1,6 +1,7 @@
 import {
   type AcceptedResponse,
   apiErrorSchema,
+  type ChangeSessionControl,
   type CreateSessionRequest,
   type EventEnvelope,
   eventEnvelopeSchema,
@@ -12,8 +13,12 @@ import {
   type RuntimeSummary,
   runtimeSummarySchema,
   type Session,
+  type SessionControls,
+  sessionControlsSchema,
   sessionSchema,
 } from "@remote-agent-console/contracts";
+
+export type { ChangeSessionControl, SessionControls };
 
 export interface SessionSummary extends Session {
   projectDisplayName?: string;
@@ -122,6 +127,25 @@ export class HostClient {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
     );
     return sessionSchema.parse(value.session);
+  }
+
+  async getSessionControls(sessionId: string, signal?: AbortSignal): Promise<SessionControls> {
+    const value = await this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`,
+      signal ? { signal } : {},
+    );
+    return sessionControlsSchema.parse(value);
+  }
+
+  async setSessionControl(
+    sessionId: string,
+    input: ChangeSessionControl,
+  ): Promise<SessionControls> {
+    const value = await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+    return sessionControlsSchema.parse(value);
   }
 
   async disconnectSession(sessionId: string): Promise<void> {

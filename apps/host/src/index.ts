@@ -7,6 +7,7 @@ import {
   apiErrorSchema,
   cancelAcceptedResponseSchema,
   cancelTurnRequestSchema,
+  changeSessionControlSchema,
   createSessionRequestSchema,
   eventEnvelopeSchema,
   healthResponseSchema,
@@ -18,6 +19,7 @@ import {
   promptRequestSchema,
   runtimeSummarySchema,
   runtimesResponseSchema,
+  sessionControlsSchema,
   sessionResponseSchema,
   sessionSchema,
   sessionsResponseSchema,
@@ -114,6 +116,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     if (options.supervisor.close) await options.supervisor.close();
     store.close?.();
   });
+  const changingControls = new Set<string>();
   const createInFlight = new Map<
     string,
     { fingerprint: string; promise: Promise<IdempotencyResult> }
@@ -610,12 +613,83 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     },
   );
 
+  app.get<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/controls",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId);
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      try {
+        const controls = (await stored.runtimeSession?.getControls?.()) ?? { commands: [] };
+        if (
+          options.pairingAuth &&
+          !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
+        ) {
+          return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+        }
+        return reply.send(sessionControlsSchema.parse(controls));
+      } catch {
+        return reply.code(502).send(emptyError("runtime_error", "Could not load session controls"));
+      }
+    },
+  );
+
+  app.put<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/controls",
+    async (request, reply) => {
+      const { sessionId } = request.params;
+      const input = changeSessionControlSchema.safeParse(request.body);
+      if (!input.success)
+        return reply
+          .code(400)
+          .send(emptyError("validation_error", "Invalid model or effort selection"));
+      const stored = availableSession(sessionId);
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      const runtime = stored.runtimeSession;
+      if (!runtime?.setControl)
+        return reply
+          .code(409)
+          .send(emptyError("runtime_unsupported", "This session does not expose settings"));
+      if (
+        stored.summary.activeTurnId ||
+        activeStatuses.has(stored.summary.status) ||
+        changingControls.has(sessionId)
+      ) {
+        return reply
+          .code(409)
+          .send(emptyError("session_busy", "Wait for the session to finish the current action"));
+      }
+      changingControls.add(sessionId);
+      try {
+        const controls = await runtime.setControl(input.data);
+        if (
+          options.pairingAuth &&
+          !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
+        ) {
+          return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+        }
+        return reply.send(sessionControlsSchema.parse(controls));
+      } catch {
+        return reply
+          .code(502)
+          .send(
+            emptyError(
+              "runtime_error",
+              "The runtime could not apply this setting. Refresh to check the current selection.",
+            ),
+          );
+      } finally {
+        changingControls.delete(sessionId);
+      }
+    },
+  );
+
   app.post<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId/disconnect",
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId);
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       if (
+        changingControls.has(request.params.sessionId) ||
         stored.summary.status === "creating" ||
         stored.summary.activeTurnId ||
         activeStatuses.has(stored.summary.status)
@@ -650,6 +724,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const key = idemKey(`prompt:${request.params.sessionId}`, parsed.data.requestId);
       const fingerprint = JSON.stringify(parsed.data);
       if (replayIdempotency(key, fingerprint, reply)) return;
+      if (changingControls.has(request.params.sessionId)) {
+        return reply
+          .code(409)
+          .send(emptyError("session_busy", "Wait for the session settings to finish updating"));
+      }
       if (stored.summary.activeTurnId || activeStatuses.has(stored.summary.status)) {
         return reply
           .code(409)

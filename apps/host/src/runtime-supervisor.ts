@@ -33,10 +33,10 @@ export class RuntimeCapacityError extends Error {}
 const acpCapabilities: RuntimeCapabilities = {
   sessions: { create: true, resume: true, list: true },
   interaction: { cancel: true, permissions: true, questions: false },
-  models: { selectable: false, effort: false },
+  models: { selectable: true, effort: true },
   modes: false,
   plans: false,
-  commands: false,
+  commands: true,
   images: false,
   files: false,
 };

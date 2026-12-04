@@ -96,6 +96,15 @@ export async function createRuntimeSessionPort(
 
   return {
     nativeSessionId: runtimeSession.id,
+    ...(runtimeSession.getControls && {
+      getControls: () => runtimeSession.getControls?.() ?? { commands: [] },
+    }),
+    ...(runtimeSession.setControl && {
+      async setControl(input) {
+        if (closed || !runtimeSession.setControl) throw new Error("Runtime session is closed");
+        return runtimeSession.setControl(input);
+      },
+    }),
     async prompt(turnId, text) {
       if (closed) throw new Error("Runtime session is closed");
       hostTurnId = turnId;

@@ -8,6 +8,7 @@ import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
 import { type Activity, ActivityItem } from "./conversation";
+import { SessionTools } from "./session-tools";
 import {
   client,
   errorMessage,
@@ -178,6 +179,7 @@ export function SessionWorkspace({
   const transcript = useRef<HTMLElement>(null);
   const transcriptContent = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const permission = permissions[0];
   const showApproval = Boolean(
     permission && permission.permissionId !== hiddenPermissionId && session?.status !== "stopping",
@@ -344,16 +346,6 @@ export function SessionWorkspace({
             )}
           </div>
         </header>
-        {session?.nativeSessionId && !stopped && !activeTurn && connected && (
-          <button
-            type="button"
-            className="text-button disconnect-session"
-            disabled={busy}
-            onClick={() => void disconnect()}
-          >
-            Disconnect session
-          </button>
-        )}
         {(session?.title || session?.nativeOrigin === "resumed") && (
           <p className="session-origin">
             {session.nativeOrigin === "resumed" ? "Resumed CLI session" : "Task"}
@@ -498,6 +490,20 @@ export function SessionWorkspace({
             </section>
           </div>
         )}
+        {session?.nativeSessionId && !stopped && !showApproval && (
+          <SessionTools
+            key={session.id}
+            sessionId={id}
+            disabled={busy || Boolean(activeTurn) || !connected}
+            draft={prompt}
+            onDisconnect={disconnect}
+            onCommand={(command) => {
+              setPrompt(command);
+              saveText(draftKey, command);
+              requestAnimationFrame(() => composer.current?.focus());
+            }}
+          />
+        )}
         <form
           className="composer"
           onSubmit={(event) => {
@@ -510,6 +516,7 @@ export function SessionWorkspace({
           </label>
           <textarea
             id="prompt"
+            ref={composer}
             value={prompt}
             onChange={(event) => {
               setPrompt(event.target.value);

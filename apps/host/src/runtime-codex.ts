@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import type { NativeSessionSummary, RuntimeCapabilities } from "@remote-agent-console/contracts";
+import type {
+  NativeSessionSummary,
+  RuntimeCapabilities,
+  SessionControls,
+} from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
   RuntimeEvent,
@@ -14,10 +18,10 @@ import type { Launch } from "./runtime-launch.js";
 export const codexCapabilities: RuntimeCapabilities = {
   sessions: { create: true, list: true, resume: true },
   interaction: { cancel: true, permissions: true, questions: false },
-  models: { selectable: false, effort: false },
+  models: { selectable: true, effort: true },
   modes: false,
   plans: false,
-  commands: false,
+  commands: true,
   images: false,
   files: false,
 };
@@ -40,6 +44,19 @@ type Thread = {
   status?: { type: string };
   turns?: Turn[];
 };
+type ThreadResult = {
+  thread: Thread;
+  model: string;
+  reasoningEffort?: string | null;
+};
+type CodexModel = {
+  model: string;
+  displayName: string;
+  defaultReasoningEffort?: string;
+  supportedReasoningEfforts: { reasoningEffort: string }[];
+};
+const compact = { name: "compact", description: "Summarize earlier conversation context" };
+
 type Approval = { requestId: string | number; options: readonly RuntimePermissionOption[] };
 type Update = {
   threadId?: string;
@@ -112,8 +129,8 @@ export function createCodexAdapter(
           created = true;
           const security = { cwd, approvalPolicy: "on-request", sandbox: "workspace-write" };
           if (!nativeSessionId) {
-            const { thread } = await rpc.request<{ thread: Thread }>("thread/start", security);
-            return codexSession(rpc, thread);
+            const started = await rpc.request<ThreadResult>("thread/start", security);
+            return codexSession(rpc, started);
           }
           const { thread: existing } = await rpc.request<{ thread: Thread }>("thread/read", {
             threadId: nativeSessionId,
@@ -122,14 +139,14 @@ export function createCodexAdapter(
           if (existing.status?.type === "active" || !(await matchesProject(existing.cwd, cwd))) {
             throw new Error("Codex thread is not available for this project");
           }
-          const { thread } = await rpc.request<{ thread: Thread }>("thread/resume", {
+          const resumed = await rpc.request<ThreadResult>("thread/resume", {
             ...security,
             threadId: nativeSessionId,
             excludeTurns: false,
           });
-          if (!(await matchesProject(thread.cwd, cwd)))
+          if (!(await matchesProject(resumed.thread.cwd, cwd)))
             throw new Error("Codex thread project changed");
-          return codexSession(rpc, thread);
+          return codexSession(rpc, resumed);
         },
         close: () => rpc.close(),
       };
@@ -179,7 +196,49 @@ function toolTitle(item: Item) {
   }
 }
 
-function codexSession(rpc: CodexRpc, thread: Thread): RuntimeSession {
+function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
+  const { thread } = result;
+  let model = result.model;
+  let effort = result.reasoningEffort ?? undefined;
+  let overrides: { model?: string; effort?: string } = {};
+  let catalog: Promise<CodexModel[]> | undefined;
+  async function getControls(): Promise<SessionControls> {
+    catalog ??= rpc
+      .request<{ data: CodexModel[] }>("model/list", { includeHidden: false, limit: 60 })
+      .then(
+        ({ data }) => data,
+        (error) => {
+          catalog = undefined;
+          throw error;
+        },
+      );
+    const models = await catalog;
+    const currentModel = models.find((choice) => choice.model === model);
+    const efforts =
+      currentModel?.supportedReasoningEfforts?.map(({ reasoningEffort }) => ({
+        value: reasoningEffort,
+        label: reasoningEffort.replace(/^./, (character) => character.toUpperCase()),
+      })) ?? [];
+    return {
+      ...(model
+        ? {
+            model: {
+              current: model,
+              choices: models.map((m) => ({ value: m.model, label: m.displayName })),
+            },
+          }
+        : {}),
+      ...(efforts.length && (effort ?? currentModel?.defaultReasoningEffort)
+        ? {
+            effort: {
+              current: effort ?? currentModel?.defaultReasoningEffort ?? "",
+              choices: efforts,
+            },
+          }
+        : {}),
+      commands: [compact],
+    };
+  }
   const listeners = new Set<(event: RuntimeEvent) => void>();
   const approvals = new Map<string, Approval>();
   const seenRequests = new Set<string | number>();
@@ -314,18 +373,40 @@ function codexSession(rpc: CodexRpc, thread: Thread): RuntimeSession {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    getControls,
+    async setControl({ kind, value }) {
+      if (active || lost) throw new Error("Codex is busy or disconnected");
+      const controls = await getControls();
+      if (!controls[kind]?.choices.some((choice) => choice.value === value))
+        throw new Error("Setting is unavailable for this session");
+      if (kind === "model") {
+        if (model === value) return controls;
+        model = value;
+        const next = (await catalog)?.find((entry) => entry.model === value);
+        effort = next?.defaultReasoningEffort;
+        overrides = { model, ...(effort ? { effort } : {}) };
+      } else {
+        effort = value;
+        overrides = { ...overrides, effort };
+      }
+      return getControls();
+    },
     async prompt(text) {
       if (active || lost) throw new Error("Codex is busy or disconnected");
       active = true;
       seenRequests.clear();
-      const request = rpc.request<{ turn: Turn }>("turn/start", {
-        threadId: thread.id,
-        input: [{ type: "text", text, text_elements: [] }],
-      });
+      const request =
+        text === "/compact"
+          ? rpc.request<{ turn?: Turn }>("thread/compact/start", { threadId: thread.id })
+          : rpc.request<{ turn: Turn }>("turn/start", {
+              threadId: thread.id,
+              input: [{ type: "text", text, text_elements: [] }],
+              ...overrides,
+            });
       starting = request;
       void request.then(
         ({ turn }) => {
-          if (starting === request && active) activeId ??= turn.id;
+          if (starting === request && active && turn) activeId ??= turn.id;
         },
         () => {
           if (starting !== request || !active) return;
@@ -342,7 +423,8 @@ function codexSession(rpc: CodexRpc, thread: Thread): RuntimeSession {
     },
     async cancel() {
       await starting?.catch(() => {});
-      if (!active || !activeId) return;
+      if (!active) return;
+      if (!activeId) throw new Error("The Codex turn has not started yet. Retry after it starts.");
       try {
         await rpc.request("turn/interrupt", { threadId: thread.id, turnId: activeId });
       } catch (error) {

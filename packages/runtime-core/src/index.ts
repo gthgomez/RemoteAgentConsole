@@ -1,4 +1,9 @@
-import type { NativeSessionSummary, RuntimeCapabilities } from "@remote-agent-console/contracts";
+import type {
+  ChangeSessionControl,
+  NativeSessionSummary,
+  RuntimeCapabilities,
+  SessionControls,
+} from "@remote-agent-console/contracts";
 
 export type RuntimeEvent =
   | { type: "message.delta"; turnId: string; text: string }
@@ -35,6 +40,8 @@ export interface RuntimeSession {
   readonly capabilities: RuntimeCapabilities;
   readonly history?: readonly RuntimeEvent[];
   subscribe(listener: (event: RuntimeEvent) => void): () => void;
+  getControls?(): SessionControls | Promise<SessionControls>;
+  setControl?(input: ChangeSessionControl): Promise<SessionControls>;
   prompt(text: string): Promise<void>;
   cancel(): Promise<void>;
   resolvePermission(permissionId: string, optionId: string): Promise<void>;

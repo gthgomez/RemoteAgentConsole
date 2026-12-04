@@ -3,7 +3,12 @@ import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
-import type { NativeSessionSummary, RuntimeCapabilities } from "@remote-agent-console/contracts";
+import {
+  type NativeSessionSummary,
+  type RuntimeCapabilities,
+  type SessionControls,
+  sessionControlsSchema,
+} from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
   RuntimeConnection,
@@ -69,6 +74,18 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
       const app = acp.client({ name: "remote-agent-console" });
       const listeners = new Set<(event: RuntimeEvent) => void>();
       const permissions = new Map<string, DeferredPermission>();
+      const toolTitles = new Map<string, string>();
+      const advertised = new Map<string, SessionControls["commands"]>();
+      let config: readonly acp.SessionConfigOption[] = [];
+      function controls(): SessionControls {
+        const model = selector(config, "model");
+        const effort = selector(config, "effort");
+        return {
+          ...(model && { model }),
+          ...(effort && { effort }),
+          commands: sessionId ? (advertised.get(sessionId) ?? []) : [],
+        };
+      }
       let turnId = "turn-1";
       let sessionId: string | undefined;
       let ended = false;
@@ -110,8 +127,32 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
         });
       });
       app.onNotification(acp.methods.client.session.update, ({ params }) => {
-        if (params.sessionId !== sessionId) return;
         const update = params.update;
+        if (
+          update.sessionUpdate === "available_commands_update" &&
+          (!sessionId || params.sessionId === sessionId)
+        ) {
+          const commands = update.availableCommands
+            .slice(0, 500)
+            .flatMap(({ name, description, input }) => {
+              const command = {
+                name,
+                description: description.slice(0, 400),
+                ...(input?.hint ? { hint: input.hint.slice(0, 160) } : {}),
+              };
+              return sessionControlsSchema.shape.commands.element.safeParse(command).success
+                ? [command]
+                : [];
+            });
+          if (advertised.size < 8 || advertised.has(params.sessionId))
+            advertised.set(params.sessionId, commands);
+          return;
+        }
+        if (params.sessionId !== sessionId) return;
+        if (update.sessionUpdate === "config_option_update") {
+          config = update.configOptions;
+          return;
+        }
         if (loadingHistory) {
           if (
             (update.sessionUpdate === "user_message_chunk" ||
@@ -135,6 +176,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
         if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
           emit({ type: "message.delta", turnId, text: update.content.text });
         } else if (update.sessionUpdate === "tool_call") {
+          toolTitles.set(update.toolCallId, update.title);
           emit({
             type: "tool.updated",
             turnId,
@@ -154,7 +196,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
             type: "tool.updated",
             turnId,
             toolCallId: update.toolCallId,
-            title: update.title ?? update.toolCallId,
+            title: update.title ?? toolTitles.get(update.toolCallId) ?? "Tool activity",
             status:
               update.status === "in_progress"
                 ? "running"
@@ -253,7 +295,11 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
         listSessions,
         async createSession(nativeSessionId) {
           if (session) throw new Error("ACP connection already has a session");
-          let created: { sessionId: string; modes?: unknown };
+          let created: {
+            sessionId: string;
+            modes?: unknown;
+            configOptions?: acp.SessionConfigOption[] | null;
+          };
           try {
             if (nativeSessionId) {
               if (
@@ -288,6 +334,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
             throw new Error(SESSION_CREATION_FAILURE_MESSAGE);
           }
           sessionId = created.sessionId;
+          config = created.configOptions ?? config;
           const sessionCapabilities = { ...capabilities, modes: Boolean(created.modes) };
           session = {
             id: created.sessionId,
@@ -303,10 +350,33 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               listeners.add(listener);
               return () => listeners.delete(listener);
             },
+            getControls: controls,
+            async setControl({ kind, value }) {
+              if (ended || promptActive) throw new Error("ACP session is busy or disconnected");
+              const entry = config.find(
+                (item) => item.type === "select" && matchesControl(item, kind),
+              );
+              if (
+                !entry ||
+                !selector(config, kind)?.choices.some((choice) => choice.value === value)
+              ) {
+                throw new Error("Setting is unavailable for this session");
+              }
+              const result = await withDeadline(
+                connection.agent.request(acp.methods.agent.session.setConfigOption, {
+                  sessionId: created.sessionId,
+                  configId: entry.id,
+                  value,
+                }),
+              );
+              config = result.configOptions;
+              return controls();
+            },
             async prompt(text) {
               if (ended) throw new Error("ACP process is not available");
               if (promptActive) throw new Error("ACP session is already working");
               promptActive = true;
+              toolTitles.clear();
               turnId = `turn-${randomUUID()}`;
               const currentTurnId = turnId;
               void connection.agent
@@ -357,6 +427,23 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
     },
   };
   return adapter;
+}
+
+function matchesControl(item: acp.SessionConfigOption, kind: "model" | "effort") {
+  return item.id === kind || item.category === (kind === "model" ? "model" : "thought_level");
+}
+
+function selector(config: readonly acp.SessionConfigOption[], kind: "model" | "effort") {
+  const option = config.find((item) => item.type === "select" && matchesControl(item, kind));
+  if (option?.type !== "select") return undefined;
+  const choices = option.options
+    .flatMap((choice) => ("options" in choice ? choice.options : [choice]))
+    .slice(0, 1500)
+    .map(({ value, name }) => ({ value, label: name }));
+  const parsed = sessionControlsSchema.shape.model
+    .unwrap()
+    .safeParse({ current: option.currentValue, choices });
+  return parsed.success ? parsed.data : undefined;
 }
 
 async function withDeadline<T>(pending: Promise<T>, timeout = 30_000): Promise<T> {

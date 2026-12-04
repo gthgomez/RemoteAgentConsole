@@ -28,6 +28,41 @@ export const createSessionRequestSchema = z
   .strict();
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
 
+const controlValue = nonEmpty.max(256);
+const sessionSelectorSchema = z
+  .object({
+    current: controlValue,
+    choices: z
+      .array(z.object({ value: controlValue, label: nonEmpty.max(256) }).strict())
+      .max(1500),
+  })
+  .strict();
+export const sessionControlsSchema = z
+  .object({
+    model: sessionSelectorSchema.optional(),
+    effort: sessionSelectorSchema.optional(),
+    commands: z
+      .array(
+        z
+          .object({
+            name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:./-]{0,79}$/),
+            description: z.string().max(400),
+            hint: z.string().max(160).optional(),
+          })
+          .strict(),
+      )
+      .max(500),
+  })
+  .strict();
+export type SessionControls = z.infer<typeof sessionControlsSchema>;
+export const changeSessionControlSchema = z
+  .object({
+    kind: z.enum(["model", "effort"]),
+    value: controlValue,
+  })
+  .strict();
+export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
+
 export const promptRequestSchema = z.object({ requestId: nonEmpty, text: nonEmpty }).strict();
 export type PromptRequest = z.infer<typeof promptRequestSchema>;
 export const cancelTurnRequestSchema = z.object({ requestId: nonEmpty, turnId: nonEmpty }).strict();

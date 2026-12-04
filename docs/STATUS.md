@@ -6,7 +6,7 @@ The [Windows runbook](runbooks/fieldwork-windows.md) covers the supported instal
 
 The local Windows qualification used Codex 0.173.0, Command Code 1.92.0 and OpenCode 2.4.4. Each completed a real streaming file-edit task against an isolated project and a follow-up in the same conversation. The resulting files were checked separately from the agents' responses. Interruption was exercised on all three. Native listing and resumption were exercised, including replayed conversation messages for both ACP agents. Command Code exercised a real one-time approval. Live Codex and OpenCode approval prompts remain unexercised.
 
-The PWA shows runtime identity, project and session state, native session selection, persistent drafts and rendered Markdown. Follow CLI maps supported theme settings. Runtime model and reasoning selection and file-level diff inspection remain open. Handheld Chrome installation, Android standalone operation and cellular acceptance require the owner's physical device test.
+The PWA shows runtime identity, project and session state, native session selection, persistent drafts and rendered Markdown. Follow CLI maps supported theme settings. Fieldwork exposes the selected model, supported effort levels, and native slash commands beside the composer. Model and effort changes were applied and restored on the installed Windows versions of all three runtimes. The live command probe completed Codex `/compact`, Command Code `/acp`, and OpenCode `/compact`. The owner exercised all three runtimes in Galaxy Chrome. Structured file diffs, Android standalone installation, and cellular acceptance remain open.
 
 ## Historical maintained-controller integration
 
