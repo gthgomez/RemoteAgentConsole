@@ -237,6 +237,34 @@ test("independent supervisor preserves a concurrent update request and gates own
     state.pending = {
       id: candidate,
       manifestDigest: first.manifestDigest,
+      nonce: "e888c87a-4e8e-4224-bfe4-b71b3427812f",
+      phase: "draining",
+      prior: state.current,
+      validation: "passed",
+      old: { instance: "b381ac16-be86-4944-af20-2f2d6f145a58", pid: process.pid },
+    };
+    write(journal, JSON.stringify(state));
+    const closingOwner = new DatabaseSync(join(data, "host.sqlite.owner.sqlite"));
+    closingOwner.exec("BEGIN IMMEDIATE");
+    const worker = execFile(process.execPath, [installed, "run", releases], { windowsHide: true });
+    const closed = new Promise((resolve) => worker.once("close", resolve));
+    try {
+      const deadline = Date.now() + 10_000;
+      let phase = "idle";
+      while (phase === "idle" && Date.now() < deadline) {
+        phase = (await call("status")).phase;
+        if (phase === "idle") await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(phase, "draining");
+      assert.equal(JSON.parse(readFileSync(journal, "utf8")).pending.phase, "draining");
+    } finally {
+      worker.kill();
+      await closed;
+      closingOwner.close();
+    }
+    state.pending = {
+      id: candidate,
+      manifestDigest: first.manifestDigest,
       nonce: "../outside",
       phase: "backing-up",
       prior: state.current,

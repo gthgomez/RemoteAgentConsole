@@ -481,13 +481,23 @@ async function stop(artifact, data, localPort, expectedRevision = artifact.id) {
   }
 }
 
+class OwnershipBusy extends Error {}
+
 function locked(path, awaitWork) {
   const lease = new DatabaseSync(plainPath(path));
   try {
     lease.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
-  } catch {
+  } catch (error) {
     lease.close();
-    throw new Error("A Fieldwork owner is already active or the ownership lock is unavailable");
+    // The low byte is the primary SQLite result code, including for extended BUSY/LOCKED errors.
+    const code = error.errcode & 0xff;
+    if (code === 5 || code === 6) {
+      throw new OwnershipBusy(
+        "A Fieldwork owner is already active or the ownership lock is unavailable",
+        { cause: error },
+      );
+    }
+    throw error;
   }
   return Promise.resolve()
     .then(awaitWork)
@@ -818,7 +828,14 @@ async function step(layout, config, recovery = false) {
       save();
     }
     if (pending.phase === "draining") {
-      if (!(await quarantineOfflineMarker(data, livePort))) {
+      let offline;
+      try {
+        offline = await quarantineOfflineMarker(data, livePort);
+      } catch (error) {
+        if (error instanceof OwnershipBusy) return state;
+        throw error;
+      }
+      if (!offline) {
         const old = marker(data, livePort, current.id);
         if (
           !old ||
@@ -826,6 +843,7 @@ async function step(layout, config, recovery = false) {
           old.pid !== pending.old.pid ||
           !alive(old.pid)
         ) {
+          if (!(await listening(livePort))) return state;
           throw new Error("The draining host changed");
         }
         durableWrite(join(data, "drain"), old.instance);
