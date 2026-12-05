@@ -553,7 +553,13 @@ it("releases an uncertain bound Cloud follow-up only after explicit review of it
       headers,
       payload: { requestId, text: "Task" },
     });
-  const review = () => app.inject({ method: "POST", url: `${url}/cloud/reviewed`, headers });
+  const review = (expectedSequence = store.nextSequence(id) - 1) =>
+    app.inject({
+      method: "POST",
+      url: `${url}/cloud/reviewed`,
+      headers,
+      payload: { expectedSequence },
+    });
   const refresh = () => app.inject({ method: "POST", url: `${url}/cloud/refresh`, headers });
 
   expect((await send("uncertain-follow-up")).statusCode).toBe(502);
@@ -567,6 +573,7 @@ it("releases an uncertain bound Cloud follow-up only after explicit review of it
     deliveryUnconfirmed: true,
   });
   expect((await send("premature-follow-up")).statusCode).toBe(409);
+  expect((await review(store.nextSequence(id) - 2)).statusCode).toBe(409);
   const confirmed = await review();
   expect(confirmed.statusCode).toBe(200);
   expect(confirmed.json().session.cloud).not.toHaveProperty("deliveryUnconfirmed");
@@ -593,7 +600,13 @@ it("records an accepted fast follow-up as unconfirmed when its native status nev
   expect(result.statusCode).toBe(202);
   const { turnId } = result.json();
   const refresh = () => app.inject({ method: "POST", url: `${url}/cloud/refresh`, headers });
-  const review = () => app.inject({ method: "POST", url: `${url}/cloud/reviewed`, headers });
+  const review = (expectedSequence = store.nextSequence(id) - 1) =>
+    app.inject({
+      method: "POST",
+      url: `${url}/cloud/reviewed`,
+      headers,
+      payload: { expectedSequence },
+    });
   expect((await refresh()).json().session.cloud.state).toBe("submitted");
   expect((await review()).statusCode).toBe(409);
   const awaiting = store.sessions.get(id)?.summary.cloud?.awaitingFollowUp;

@@ -81,7 +81,7 @@ export function SessionWorkspace({
   const [pendingPrompt, setPendingPrompt] = useState(
     () => readPendingPrompt(localRequestKey) ?? readPendingPrompt(cloudRequestKey),
   );
-  const [receiptMissing, setReceiptMissing] = useState(false);
+  const [receiptNeedsReview, setReceiptNeedsReview] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [followStream, setFollowStream] = useState(true);
@@ -90,6 +90,7 @@ export function SessionWorkspace({
   const dialog = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const submittingPrompt = useRef(false);
+  const [cloudHistorySequence, setCloudHistorySequence] = useState(0);
   const cloud = session?.cloud;
   const permission = permissions[0];
   const showApproval = Boolean(
@@ -106,6 +107,7 @@ export function SessionWorkspace({
     let active = true;
     let unsubscribe: (() => void) | undefined;
     let lastSequence = 0;
+    setCloudHistorySequence(0);
     let hasReplayBoundary = false;
     setConnected(false);
     setReplayReady(false);
@@ -120,6 +122,7 @@ export function SessionWorkspace({
           onEvent(event) {
             if (!active || event.sequence <= lastSequence) return;
             lastSequence = event.sequence;
+            if (event.eventType === "cloud.updated") setCloudHistorySequence(event.sequence);
             setConversation((current) => applyEvent(current, event));
           },
           onOpen: (hasBoundary) => {
@@ -132,12 +135,21 @@ export function SessionWorkspace({
             hasReplayBoundary = true;
             if (active) setReplayReady(false);
           },
-          async onHistoryGap() {
+          async onHistoryGap(kind) {
             if (!active) return;
             setConnected(false);
             setReplayReady(false);
             const current = await client.getSession(id);
             if (!active) return;
+            if (kind === "restored") {
+              lastSequence = 0;
+              setCloudHistorySequence(0);
+              setConversation({
+                ...emptyConversation(current),
+                announcement: "Session history was restored. Replaying retained activity.",
+              });
+              return;
+            }
             const marker = {
               id: `gap-${lastSequence}`,
               kind: "notice" as const,
@@ -203,14 +215,15 @@ export function SessionWorkspace({
   const canControlCloud = Boolean(cloud && connected && replayReady && !busy);
   const canCheckPrompt = cloud ? canControlCloud : connected && reachable && replayReady && !busy;
   const canClearLocalCheck =
-    !cloud && pendingPrompt && receiptMissing && canCheckPrompt && !activeTurn;
+    !cloud && pendingPrompt && receiptNeedsReview && canCheckPrompt && !activeTurn;
   const cloudDeliveryUnconfirmed = Boolean(cloud?.deliveryUnconfirmed || pendingPrompt);
   const canClearCloudCheck =
-    receiptMissing &&
+    receiptNeedsReview &&
     pendingPrompt &&
     canControlCloud &&
     !cloudWorking &&
     !cloud?.deliveryUnconfirmed &&
+    cloud?.state !== "unknown" &&
     !activeTurn;
   const runningTools = work?.runningTools.size ?? 0;
   let phase: ActivityPhase | undefined;
@@ -242,12 +255,18 @@ export function SessionWorkspace({
   );
   const showLegacyPrompt = sentPrompt && !activity.some((item) => item.kind === "prompt");
 
-  function savePromptRequest(value: PendingPrompt | null) {
+  function savePromptRequest(value: PendingPrompt | null, expectedRequestId?: string) {
     const key = cloud ? cloudRequestKey : localRequestKey;
+    const saved = readPendingPrompt(key);
+    if (expectedRequestId && saved && saved.requestId !== expectedRequestId) {
+      setPendingPrompt(saved);
+      setReceiptNeedsReview(false);
+      return false;
+    }
     saveText(key, value ? JSON.stringify(value) : "");
     if (value && readPendingPrompt(key)?.requestId !== value.requestId) return false;
     setPendingPrompt(value);
-    setReceiptMissing(false);
+    setReceiptNeedsReview(false);
     return true;
   }
 
@@ -279,7 +298,7 @@ export function SessionWorkspace({
         text,
         ...(pending && { reconcileOnly: true as const }),
       });
-      savePromptRequest(null);
+      savePromptRequest(null, requestId);
       setSentPrompt(text);
       saveText(lastPromptKey, text);
       if (storageText(draftKey).trim() === text) saveText(draftKey, "");
@@ -288,7 +307,9 @@ export function SessionWorkspace({
       const missing =
         reason instanceof HostApiError &&
         (reason.code === "cloud_receipt_missing" || reason.code === "prompt_receipt_missing");
-      if (pending && missing) setReceiptMissing(true);
+      const uncertainCloudReceipt =
+        cloud && reason instanceof HostApiError && reason.code === "cloud_outcome_unknown";
+      if (pending && (missing || uncertainCloudReceipt)) setReceiptNeedsReview(true);
       const declined =
         reason instanceof HostApiError &&
         reason.status > 0 &&
@@ -297,7 +318,8 @@ export function SessionWorkspace({
         reason.code !== "cloud_pending" &&
         reason.code !== "idempotency_conflict" &&
         !missing;
-      if (declined && (!pending || reason.code === "cloud_rejected")) savePromptRequest(null);
+      if (declined && (!pending || reason.code === "cloud_rejected"))
+        savePromptRequest(null, requestId);
       setError(
         declined || missing
           ? reason.message
@@ -366,12 +388,11 @@ export function SessionWorkspace({
   }
 
   async function acknowledgeFollowUp() {
-    if (!canControlCloud) return;
+    if (!canControlCloud || !cloudHistorySequence) return;
     setBusy(true);
     setError("");
     try {
-      applyCloudSnapshot(await client.acknowledgeCloudFollowUp(id));
-      if (cloud?.deliveryUnconfirmed) savePromptRequest(null);
+      applyCloudSnapshot(await client.acknowledgeCloudFollowUp(id, cloudHistorySequence));
     } catch (reason) {
       setError(errorMessage(reason, "Could not confirm a terminal Cloud status."));
     } finally {
@@ -678,7 +699,7 @@ export function SessionWorkspace({
                   <button
                     type="button"
                     className="secondary cloud-button"
-                    disabled={!canControlCloud}
+                    disabled={!canControlCloud || !cloudHistorySequence}
                     onClick={() => void acknowledgeFollowUp()}
                   >
                     I reviewed the native conversation
@@ -689,7 +710,7 @@ export function SessionWorkspace({
                   type="button"
                   className="secondary cloud-button"
                   onClick={() => {
-                    savePromptRequest(null);
+                    savePromptRequest(null, pendingPrompt?.requestId);
                     setError("");
                   }}
                 >
@@ -719,7 +740,7 @@ export function SessionWorkspace({
             type="button"
             className="secondary"
             onClick={() => {
-              savePromptRequest(null);
+              savePromptRequest(null, pendingPrompt?.requestId);
               setError("");
             }}
           >

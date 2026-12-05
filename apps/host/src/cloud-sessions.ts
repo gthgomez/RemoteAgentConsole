@@ -341,12 +341,18 @@ export function createCloudSessions(
       }
       void refresh(stored, true);
     },
-    async acknowledgeFollowUp(stored: StoredSession, authorized: () => boolean) {
+    async acknowledgeFollowUp(
+      stored: StoredSession,
+      expectedSequence: number,
+      authorized: () => boolean,
+    ) {
       const { cloud, project, id, nativeId } = current(stored);
       const overdue =
         cloud.state === "unknown" &&
         cloud.awaitingFollowUp &&
         Date.now() - Date.parse(cloud.awaitingFollowUp.acceptedAt) >= followUpStatusWindowMs;
+      if (expectedSequence !== store.nextSequence(id) - 1)
+        throw new CloudError("Cloud history changed. Review the current native conversation.");
       if (!nativeId || busy.has(id) || (!cloud.deliveryUnconfirmed && !overdue))
         throw new CloudError("This follow-up is still being checked. Refresh status.");
       busy.add(id);

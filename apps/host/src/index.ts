@@ -12,6 +12,7 @@ import {
   cloudDiscoverySchema,
   cloudHeader,
   cloudProjectSchema,
+  cloudReviewSchema,
   cloudSettingsSchema,
   cloudStopSchema,
   createSessionRequestSchema,
@@ -909,7 +910,16 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       if (!cloudSessions || !stored?.summary.cloud)
         return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
       try {
-        await cloudSessions.acknowledgeFollowUp(stored, () => isAuthorized(request));
+        const parsed = cloudReviewSchema.safeParse(request.body);
+        if (!parsed.success)
+          return reply
+            .code(400)
+            .send(
+              emptyError("validation_error", "Review the current Cloud history before continuing"),
+            );
+        await cloudSessions.acknowledgeFollowUp(stored, parsed.data.expectedSequence, () =>
+          isAuthorized(request),
+        );
         return reply.send(sessionResponseSchema.parse({ session: summary(stored) }));
       } catch (error) {
         const failure = cloudFailure(error);
@@ -1352,14 +1362,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const streamSession = availableSession(sessionId, optedIn(request));
       if (!streamSession)
         return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      const oldestSequence = store.oldestEventSequence(sessionId);
-      if (oldestSequence !== null && afterSequence < oldestSequence - 1) {
+      const oldestSequence = store.oldestEventSequence(sessionId) ?? 1;
+      const latestSequence = store.nextSequence(sessionId) - 1;
+      const cursorAhead = afterSequence > latestSequence;
+      if (cursorAhead || afterSequence < oldestSequence - 1) {
         return reply.code(410).send(
           apiErrorSchema.parse({
             error: {
               code: "event_history_expired",
-              message:
-                "This event cursor is older than the retained replay history; reload the session before reconnecting",
+              message: cursorAhead
+                ? "This event cursor is ahead of the stored history. Reconnect from the retained history."
+                : "This event cursor is older than the retained replay history. Reconnect from the retained history.",
               oldestSequence,
             },
           }),
@@ -1415,7 +1428,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           "cache-control": "no-cache, no-transform",
           connection: "keep-alive",
           "x-accel-buffering": "no",
-          [eventReplayThroughHeader]: store.nextSequence(sessionId) - 1,
+          [eventReplayThroughHeader]: latestSequence,
           [eventHeartbeatHeader]: heartbeatIntervalMs,
         });
         reply.raw.flushHeaders();

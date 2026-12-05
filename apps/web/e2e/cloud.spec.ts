@@ -172,6 +172,11 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
           status: 409,
           json: { error: { code: "cloud_receipt_missing", message: "No saved receipt." } },
         });
+      if (promptRequests.length === 5 || promptRequests.length === 6)
+        return route.fulfill({
+          status: 502,
+          json: { error: { code: "cloud_outcome_unknown", message: "Delivery is unconfirmed." } },
+        });
       return route.fulfill({
         status: 202,
         json: { accepted: true, requestId: promptRequests.at(-1)?.requestId, turnId: "turn-1" },
@@ -302,4 +307,40 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   await expect(composer).toHaveValue(laterDraft);
   expect(promptRequests).toHaveLength(4);
   expect(promptRequests[3]).toEqual({ ...promptRequests[2], reconcileOnly: true });
+
+  const dismiss = page.getByRole("button", { name: "I checked Cloud sessions" });
+  await page.getByRole("button", { name: "Send follow-up" }).click();
+  await expect(check).toBeEnabled();
+  cloud = { ...cloud, cloud: { ...cloud.cloud, deliveryUnconfirmed: true } };
+  await emit({
+    eventType: "cloud.updated",
+    payload: {
+      cloud: cloud.cloud,
+      status: cloud.status,
+      activeTurnId: null,
+      nativeSessionId: remoteId,
+    },
+  });
+  await expect(
+    page.getByRole("button", { name: "I reviewed the native conversation" }),
+  ).toBeVisible();
+  await check.click();
+  await expect(dismiss).toHaveCount(0);
+
+  // A second device reviews the receipt while the original phone is still connected.
+  cloud = { ...cloud, cloud: { ...cloud.cloud, deliveryUnconfirmed: false } };
+  await emit({
+    eventType: "cloud.updated",
+    payload: {
+      cloud: cloud.cloud,
+      status: cloud.status,
+      activeTurnId: null,
+      nativeSessionId: remoteId,
+    },
+  });
+  await dismiss.click();
+  await expect(page.getByRole("button", { name: "Send follow-up" })).toBeEnabled();
+  await expect(composer).toHaveValue(laterDraft);
+  expect(promptRequests).toHaveLength(6);
+  expect(promptRequests[5]).toEqual({ ...promptRequests[4], reconcileOnly: true });
 });

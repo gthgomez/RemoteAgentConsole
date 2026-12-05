@@ -164,8 +164,11 @@ export class HostClient {
     return this.cloudSessionAction(sessionId, "refresh", { method: "POST" });
   }
 
-  async acknowledgeCloudFollowUp(sessionId: string): Promise<Session> {
-    return this.cloudSessionAction(sessionId, "reviewed", { method: "POST" });
+  async acknowledgeCloudFollowUp(sessionId: string, expectedSequence: number): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "reviewed", {
+      method: "POST",
+      body: JSON.stringify({ expectedSequence }),
+    });
   }
 
   async stopCloudSession(sessionId: string, requestId: string): Promise<Session> {
@@ -285,7 +288,7 @@ export class HostClient {
       onReconnect(): void;
       onOpen?(hasReplayBoundary: boolean): void;
       onReplay?(): void;
-      onHistoryGap?(): void | Promise<void>;
+      onHistoryGap?(kind: "retention" | "restored"): void | Promise<void>;
     },
   ): () => void {
     const controller = new AbortController();
@@ -340,7 +343,8 @@ export class HostClient {
               handlers.onReconnect();
               return;
             }
-            await handlers.onHistoryGap?.();
+            const kind = Number(lastEventId ?? 0) >= oldestSequence ? "restored" : "retention";
+            await handlers.onHistoryGap?.(kind);
             if (stopped) return;
             lastEventId = String(oldestSequence - 1);
             historyRecoveries += 1;
@@ -530,12 +534,6 @@ async function readEventStream(
       buffer += decoder.decode(value, { stream: true });
       parseLines();
     }
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      buffer += "\n\n";
-      parseLines();
-    }
-    dispatch();
   } finally {
     reader.releaseLock();
   }

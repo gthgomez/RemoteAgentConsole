@@ -89,6 +89,48 @@ describe("HostClient event history recovery", () => {
     }
   });
 
+  it("discards the unfinished frame on EOF and resumes from the last complete event", async () => {
+    vi.useFakeTimers();
+    try {
+      const requests: Array<string | null> = [];
+      const event = {
+        eventId: "event-8",
+        sequence: 8,
+        machineId: "machine-1",
+        sessionId: "session-1",
+        timestamp: "2026-10-07T00:00:00.000Z",
+        eventType: "session.status_changed",
+        payload: { status: "idle" },
+      };
+      const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(new Headers(init?.headers).get("Last-Event-ID"));
+        if (requests.length > 1) return new Response(null, { status: 404 });
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  `id: 8\ndata: ${JSON.stringify(event)}\n\nid: 9\ndata: {"incomplete`,
+                ),
+              );
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      });
+      const onEvent = vi.fn();
+      const client = new HostClient({ fetch: fetcher as typeof fetch });
+      const stop = client.subscribe("session-1", { onEvent, onReconnect: () => {} });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith(event);
+      expect(requests).toEqual([null, "8"]);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("restarts from the oldest retained event after a valid 410", async () => {
     const requests: Array<string | null> = [];
     const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -131,6 +173,50 @@ describe("HostClient event history recovery", () => {
     await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
     expect(requests).toEqual([null, "16"]);
     stop();
+  });
+
+  it("reports restored history and replays events below the previous cursor", async () => {
+    vi.useFakeTimers();
+    try {
+      const cursors: Array<string | null> = [];
+      const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        cursors.push(new Headers(init?.headers).get("Last-Event-ID"));
+        if (cursors.length === 2) {
+          return jsonResponse(410, {
+            error: {
+              code: "event_history_expired",
+              message: "The cursor is ahead of stored history",
+              oldestSequence: 2,
+            },
+          });
+        }
+        if (cursors.length > 3) return new Response(null, { status: 404 });
+        const sequence = cursors.length === 1 ? 9 : 2;
+        const event = {
+          eventId: `event-${sequence}`,
+          sequence,
+          machineId: "machine-1",
+          sessionId: "session-1",
+          timestamp: "2026-10-07T00:00:00.000Z",
+          eventType: "session.status_changed",
+          payload: { status: "idle" },
+        };
+        return new Response(`id: ${sequence}\ndata: ${JSON.stringify(event)}\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      });
+      const onHistoryGap = vi.fn();
+      const onEvent = vi.fn();
+      const client = new HostClient({ fetch: fetcher as typeof fetch });
+      const stop = client.subscribe("session-1", { onEvent, onHistoryGap, onReconnect: () => {} });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(cursors).toEqual([null, "9", "1"]);
+      expect(onHistoryGap).toHaveBeenCalledExactlyOnceWith("restored");
+      expect(onEvent.mock.calls.map(([event]) => event.sequence)).toEqual([9, 2]);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops reconnecting when a 410 response has an invalid recovery cursor", async () => {
