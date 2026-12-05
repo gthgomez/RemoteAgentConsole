@@ -158,7 +158,20 @@ describe("SQLiteHostStore", () => {
     expect(response.json()).toMatchObject({
       error: { code: "event_history_expired", oldestSequence: 3 },
     });
-    await app.close();
+    try {
+      const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+      const restored = await fetch(`${origin}/api/v1/sessions/session-1/events`, {
+        headers: { "last-event-id": "1000" },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (restored.status === 200) await restored.body?.cancel();
+      expect(restored.status).toBe(410);
+      expect(await restored.json()).toMatchObject({
+        error: { code: "event_history_expired", oldestSequence: 3 },
+      });
+    } finally {
+      await app.close();
+    }
   });
 
   it("expires idempotency records after the configured retry window", async () => {

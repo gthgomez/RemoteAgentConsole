@@ -341,15 +341,19 @@ export function createCloudSessions(
       }
       void refresh(stored, true);
     },
-    async acknowledgeFollowUp(stored: StoredSession, authorized: () => boolean) {
+    async acknowledgeFollowUp(
+      stored: StoredSession,
+      expectedSequence: number,
+      authorized: () => boolean,
+    ) {
       const { cloud, project, id, nativeId } = current(stored);
-      if (
-        !nativeId ||
-        busy.has(id) ||
-        cloud.state !== "unknown" ||
-        !cloud.awaitingFollowUp ||
-        Date.now() - Date.parse(cloud.awaitingFollowUp.acceptedAt) < followUpStatusWindowMs
-      )
+      const overdue =
+        cloud.state === "unknown" &&
+        cloud.awaitingFollowUp &&
+        Date.now() - Date.parse(cloud.awaitingFollowUp.acceptedAt) >= followUpStatusWindowMs;
+      if (expectedSequence !== store.nextSequence(id) - 1)
+        throw new CloudError("Cloud history changed. Review the current native conversation.");
+      if (!nativeId || busy.has(id) || (!cloud.deliveryUnconfirmed && !overdue))
         throw new CloudError("This follow-up is still being checked. Refresh status.");
       busy.add(id);
       try {
@@ -359,7 +363,12 @@ export function createCloudSessions(
         if (!authorized()) throw new CloudError("Device access was revoked.", 401);
         if (state === "unknown" || cloudIsWorking(state))
           throw new CloudError("Cloud has not confirmed a terminal session state. Refresh status.");
-        const { awaitingFollowUp: _awaiting, issue: _issue, ...prior } = cloud;
+        const {
+          awaitingFollowUp: _awaiting,
+          deliveryUnconfirmed: _delivery,
+          issue: _issue,
+          ...prior
+        } = cloud;
         publish(
           stored,
           {

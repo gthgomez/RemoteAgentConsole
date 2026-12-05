@@ -113,6 +113,9 @@ export const cloudDiscoverySchema = z
 export type CloudDiscovery = z.infer<typeof cloudDiscoverySchema>;
 
 export const cloudStopSchema = z.object({ requestId: z.string().trim().min(1).max(240) }).strict();
+export const cloudReviewSchema = z
+  .object({ expectedSequence: z.number().int().positive() })
+  .strict();
 export const cloudPromptLimit = 8_000;
 
 export function cloudIsWorking(state: CloudState) {
