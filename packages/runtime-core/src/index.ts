@@ -1,13 +1,21 @@
-import type { RuntimeCapabilities } from "@remote-agent-console/contracts";
+import type {
+  ChangeSessionControl,
+  NativeSessionSummary,
+  RuntimeCapabilities,
+  SessionControls,
+  ToolDetails,
+} from "@remote-agent-console/contracts";
 
 export type RuntimeEvent =
-  | { type: "message.delta"; turnId: string; text: string }
+  | { type: "message.delta"; turnId: string; text: string; messageId?: string }
+  | { type: "message.user"; turnId: string; text: string }
   | {
       type: "tool.updated";
       turnId: string;
       toolCallId: string;
       title: string;
       status: "pending" | "running" | "completed" | "failed";
+      details?: ToolDetails;
     }
   | {
       type: "permission.requested";
@@ -17,6 +25,7 @@ export type RuntimeEvent =
       options: readonly RuntimePermissionOption[];
     }
   | { type: "permission.resolved"; permissionId: string; optionId: string }
+  | { type: "permission.expired"; permissionId: string }
   | { type: "turn.completed"; turnId: string }
   | { type: "turn.failed"; turnId: string; message: string }
   | { type: "session.error"; message: string };
@@ -31,7 +40,10 @@ export interface RuntimePermissionOption {
 export interface RuntimeSession {
   readonly id: string;
   readonly capabilities: RuntimeCapabilities;
+  readonly history?: readonly RuntimeEvent[];
   subscribe(listener: (event: RuntimeEvent) => void): () => void;
+  getControls?(): SessionControls | Promise<SessionControls>;
+  setControl?(input: ChangeSessionControl): Promise<SessionControls>;
   prompt(text: string): Promise<void>;
   cancel(): Promise<void>;
   resolvePermission(permissionId: string, optionId: string): Promise<void>;
@@ -40,12 +52,14 @@ export interface RuntimeSession {
 
 export interface RuntimeConnection {
   readonly capabilities: RuntimeCapabilities;
-  createSession(): Promise<RuntimeSession>;
+  createSession(nativeSessionId?: string): Promise<RuntimeSession>;
+  listSessions?(): Promise<NativeSessionSummary[]>;
   close(): Promise<void>;
 }
 
 export interface RuntimeAdapter {
   readonly id: string;
   readonly displayName: string;
+  listSessions?(input: { projectId: string }): Promise<NativeSessionSummary[]>;
   connect(input: { projectId: string }): Promise<RuntimeConnection>;
 }

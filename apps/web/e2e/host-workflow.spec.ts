@@ -5,9 +5,10 @@ test("real host streams the fake ACP workflow and replays it after reload", asyn
 
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
-  await page.getByLabel("Project").selectOption("e2e-project");
-  await page.getByLabel("Runtime").selectOption("fake");
-  await page.getByRole("button", { name: "Create session" }).click();
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  await dialog.getByLabel("Project").selectOption("e2e-project");
+  await dialog.getByLabel("Runtime").selectOption("fake");
+  await dialog.getByRole("button", { name: "Create session" }).click();
 
   await page.getByLabel("Message the agent").fill("inspect the first request");
   await page.getByRole("button", { name: "Send prompt" }).click();
@@ -37,9 +38,10 @@ test("real host cancels a fake ACP turn while permission is pending", async ({ p
 
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
-  await page.getByLabel("Project").selectOption("e2e-project");
-  await page.getByLabel("Runtime").selectOption("fake");
-  await page.getByRole("button", { name: "Create session" }).click();
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  await dialog.getByLabel("Project").selectOption("e2e-project");
+  await dialog.getByLabel("Runtime").selectOption("fake");
+  await dialog.getByRole("button", { name: "Create session" }).click();
   await page.getByLabel("Message the agent").fill("cancel while permission is pending");
   await page.getByRole("button", { name: "Send prompt" }).click();
 
@@ -57,9 +59,10 @@ test("real host reports a crashed fake ACP process and clears the running turn",
 
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
-  await page.getByLabel("Project").selectOption("e2e-project");
-  await page.getByLabel("Runtime").selectOption("fake");
-  await page.getByRole("button", { name: "Create session" }).click();
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  await dialog.getByLabel("Project").selectOption("e2e-project");
+  await dialog.getByLabel("Runtime").selectOption("fake");
+  await dialog.getByRole("button", { name: "Create session" }).click();
   await page.getByLabel("Message the agent").fill("crash");
   await page.getByRole("button", { name: "Send prompt" }).click();
 

@@ -1,4 +1,10 @@
-import type { EventEnvelope, RuntimeSummary } from "@remote-agent-console/contracts";
+import type {
+  ChangeSessionControl,
+  EventEnvelope,
+  NativeSessionSummary,
+  RuntimeSummary,
+  SessionControls,
+} from "@remote-agent-console/contracts";
 
 /** Runtime-neutral event input emitted by the injected session adapter. */
 export type RuntimeEvent = EventEnvelope extends infer E
@@ -8,6 +14,10 @@ export type RuntimeEvent = EventEnvelope extends infer E
   : never;
 
 export interface RuntimeSessionPort {
+  readonly nativeSessionId?: string;
+  close?(): Promise<void>;
+  getControls?(): SessionControls | Promise<SessionControls>;
+  setControl?(input: ChangeSessionControl): Promise<SessionControls>;
   prompt(turnId: string, text: string): Promise<void>;
   cancel(turnId: string): Promise<void>;
   /** A successful response is reported through the session's onEvent callback. */
@@ -18,11 +28,16 @@ export interface RuntimeSessionPort {
 export interface RuntimeSupervisorPort {
   runtimes(): readonly RuntimeSummary[] | Promise<readonly RuntimeSummary[]>;
   close?(): Promise<void>;
+  listNativeSessions?(input: {
+    projectId: string;
+    runtimeId: string;
+  }): Promise<NativeSessionSummary[]>;
   createSession(input: {
     sessionId: string;
     projectId: string;
     projectPath: string;
     runtimeId: string;
+    nativeSessionId?: string;
     onEvent: (event: RuntimeEvent) => void;
   }): Promise<RuntimeSessionPort>;
 }

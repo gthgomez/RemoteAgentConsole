@@ -1,3 +1,4 @@
+import { activityPresentationHeader, cloudHeader } from "@remote-agent-console/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHostApp,
@@ -8,7 +9,7 @@ import {
 
 const project = { id: "project-1", displayName: "Demo project", path: "/private/demo" };
 
-function harness() {
+function harness(controls?: Pick<RuntimeSessionPort, "getControls" | "setControl">) {
   const callbacks = new Map<string, (event: unknown) => void>();
   const calls = {
     prompts: [] as Array<{ turnId: string; text: string }>,
@@ -41,6 +42,7 @@ function harness() {
       callbacks.set(sessionId, onEvent);
       emitRuntimeEvent = onEvent;
       return {
+        ...controls,
         prompt: async (turnId, text) => {
           calls.prompts.push({ turnId, text });
         },
@@ -79,6 +81,143 @@ function harness() {
 }
 
 describe("host API", () => {
+  it("keeps session and runtime payloads readable by a pre-Fieldwork client", async () => {
+    const { app, store, supervisor } = harness();
+    const original = supervisor.runtimes;
+    supervisor.runtimes = async () =>
+      (await original()).map((runtime) =>
+        runtime.installed
+          ? {
+              ...runtime,
+              authentication: "authenticated",
+              appearance: { preferred: "dark", reducedMotion: true },
+            }
+          : runtime,
+      );
+    try {
+      const modernHeaders = { [cloudHeader]: "1", [activityPresentationHeader]: "1" };
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "legacy-client", projectId: "project-1", runtimeId: "fake" },
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().session.id;
+      const session = store.sessions.get(id);
+      if (!session) throw new Error("Fixture session is missing");
+      Object.assign(session.summary, {
+        title: "Fixture",
+        nativeSessionId: "native-session",
+        nativeOrigin: "created",
+      });
+
+      const legacyRuntimes = await app.inject({ url: "/api/v1/runtimes" });
+      expect(legacyRuntimes.json().runtimes[0]).not.toHaveProperty("authentication");
+      expect(legacyRuntimes.json().runtimes[0]).not.toHaveProperty("appearance");
+      const currentRuntimes = await app.inject({ url: "/api/v1/runtimes", headers: modernHeaders });
+      expect(currentRuntimes.json().runtimes[0]).toMatchObject({
+        authentication: "authenticated",
+        appearance: { preferred: "dark", reducedMotion: true },
+      });
+
+      const legacyList = await app.inject({ url: "/api/v1/sessions" });
+      const legacyDetail = await app.inject({ url: `/api/v1/sessions/${id}` });
+      for (const summary of [legacyList.json().sessions[0], legacyDetail.json().session]) {
+        expect(summary).toMatchObject({ id, projectId: "project-1" });
+        expect(summary).not.toHaveProperty("nativeSessionId");
+        expect(summary).not.toHaveProperty("nativeOrigin");
+        expect(summary).not.toHaveProperty("title");
+      }
+      const currentDetail = await app.inject({
+        url: `/api/v1/sessions/${id}`,
+        headers: modernHeaders,
+      });
+      expect(currentDetail.json().session).toMatchObject({
+        id,
+        nativeSessionId: "native-session",
+        nativeOrigin: "created",
+        title: "Fixture",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("serializes model changes with prompting and exposes confirmed settings", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let model = "first";
+    function readControls() {
+      return {
+        model: {
+          current: model,
+          choices: [
+            { value: "first", label: "First" },
+            { value: "second", label: "Second" },
+          ],
+        },
+        commands: [{ name: "compact", description: "Compact context" }],
+      };
+    }
+    const changed = vi.fn(async ({ value }: { value: string }) => {
+      await pending;
+      model = value;
+      return readControls();
+    });
+    const { app, calls } = harness({ getControls: readControls, setControl: changed });
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "new-model-test", projectId: "project-1", runtimeId: "fake" },
+      });
+      const base = `/api/v1/sessions/${created.json().session.id}`;
+      expect((await app.inject({ url: `${base}/controls` })).json().model.current).toBe("first");
+      const change = app
+        .inject({
+          method: "PUT",
+          url: `${base}/controls`,
+          payload: { kind: "model", value: "second" },
+        })
+        .then((response) => response);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      const prompt = await app.inject({
+        method: "POST",
+        url: `${base}/prompts`,
+        payload: { requestId: "prompt-while-saving", text: "Check" },
+      });
+      expect(prompt.statusCode).toBe(409);
+      expect(calls.prompts).toHaveLength(0);
+      release();
+      const applied = await change;
+      expect(applied.statusCode).toBe(200);
+      expect(applied.json().model.current).toBe("second");
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `${base}/prompts`,
+            payload: { requestId: "prompt-after-saving", text: "Check" },
+          })
+        ).statusCode,
+      ).toBe(202);
+      expect(
+        (
+          await app.inject({
+            method: "PUT",
+            url: `${base}/controls`,
+            payload: { kind: "model", value: "first" },
+          })
+        ).statusCode,
+      ).toBe(409);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
   it("creates sessions from allowlisted IDs and never returns local paths", async () => {
     const { app, supervisor } = harness();
     expect((await app.inject({ method: "GET", url: "/api/v1/health" })).json()).toEqual({
@@ -103,6 +242,11 @@ describe("host API", () => {
       method: "POST" as const,
       url: "/api/v1/sessions",
       payload: { requestId: "create-1", projectId: "project-1", runtimeId: "fake" },
+    };
+    const runtimeCatalog = await supervisor.runtimes();
+    supervisor.runtimes = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return runtimeCatalog;
     };
     const [created, retried] = await Promise.all([
       app.inject(createRequest),

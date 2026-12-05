@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { cloudCreateSchema, cloudSessionSchema } from "./cloud.js";
+
+export * from "./cloud.js";
 
 const nonEmpty = z.string().trim().min(1);
 const exactNonEmpty = z
@@ -23,11 +26,54 @@ export const createSessionRequestSchema = z
     requestId: nonEmpty,
     projectId: nonEmpty,
     runtimeId: nonEmpty,
+    nativeSessionId: nonEmpty.max(256).optional(),
+    execution: cloudCreateSchema.optional(),
   })
   .strict();
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
 
-export const promptRequestSchema = z.object({ requestId: nonEmpty, text: nonEmpty }).strict();
+const controlValue = nonEmpty.max(256);
+const sessionSelectorSchema = z
+  .object({
+    current: controlValue,
+    choices: z
+      .array(z.object({ value: controlValue, label: nonEmpty.max(256) }).strict())
+      .max(1500),
+  })
+  .strict();
+export const sessionControlsSchema = z
+  .object({
+    model: sessionSelectorSchema.optional(),
+    effort: sessionSelectorSchema.optional(),
+    commands: z
+      .array(
+        z
+          .object({
+            name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:./-]{0,79}$/),
+            description: z.string().max(400),
+            hint: z.string().max(160).optional(),
+          })
+          .strict(),
+      )
+      .max(500),
+  })
+  .strict();
+export type SessionControls = z.infer<typeof sessionControlsSchema>;
+export const changeSessionControlSchema = z
+  .object({
+    kind: z.enum(["model", "effort"]),
+    value: controlValue,
+  })
+  .strict();
+export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
+
+export const promptRequestSchema = z
+  .object({
+    requestId: nonEmpty,
+    text: nonEmpty,
+    reconcileOnly: z.literal(true).optional(),
+  })
+  .strict();
 export type PromptRequest = z.infer<typeof promptRequestSchema>;
 export const cancelTurnRequestSchema = z.object({ requestId: nonEmpty, turnId: nonEmpty }).strict();
 export type CancelTurnRequest = z.infer<typeof cancelTurnRequestSchema>;
@@ -46,6 +92,10 @@ export const sessionSchema = z
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
     activeTurnId: nonEmpty.nullable(),
+    title: nonEmpty.max(120).optional(),
+    nativeSessionId: nonEmpty.optional(),
+    nativeOrigin: z.enum(["created", "resumed"]).optional(),
+    cloud: cloudSessionSchema.optional(),
   })
   .strict();
 export type Session = z.infer<typeof sessionSchema>;
@@ -89,6 +139,61 @@ export const runtimeCapabilitiesSchema = z
   .strict();
 export type RuntimeCapabilities = z.infer<typeof runtimeCapabilitiesSchema>;
 
+const color = z.string().regex(/^#[0-9a-f]{6}$/i);
+const palette = z
+  .object({
+    background: color.optional(),
+    surface: color.optional(),
+    border: color.optional(),
+    text: color.optional(),
+    muted: color.optional(),
+    accent: color.optional(),
+    codeBackground: color.optional(),
+    syntaxKeyword: color.optional(),
+    syntaxString: color.optional(),
+    syntaxComment: color.optional(),
+    diffAdded: color.optional(),
+    diffRemoved: color.optional(),
+  })
+  .strict();
+export type RuntimePalette = z.infer<typeof palette>;
+// These are the OpenCode Mini spinner names, not executable theme definitions.
+export const openCodeSpinnerSchema = z.enum([
+  "block-soft-slide",
+  "block-soft-sweep",
+  "block-low-comet",
+  "block-low-duet",
+  "block-shuttle",
+  "block-bridge",
+  "block-squeeze",
+  "small-toggle",
+  "square-toggle",
+  "grow-shrink",
+  "quadrant-orbit",
+  "crosshatch",
+  "density-wave",
+  "seed",
+]);
+export type OpenCodeSpinner = z.infer<typeof openCodeSpinnerSchema>;
+const appearanceSchema = z
+  .object({
+    preferred: z.enum(["light", "dark"]).optional(),
+    light: palette.optional(),
+    dark: palette.optional(),
+    reducedMotion: z.boolean().optional(),
+    workSpinner: openCodeSpinnerSchema.optional(),
+  })
+  .strict();
+export type RuntimeAppearance = z.infer<typeof appearanceSchema>;
+export const nativeSessionSummarySchema = z
+  .object({
+    id: nonEmpty,
+    title: nonEmpty,
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+export type NativeSessionSummary = z.infer<typeof nativeSessionSummarySchema>;
+
 export const runtimeSummarySchema = z.discriminatedUnion("installed", [
   z
     .object({
@@ -97,6 +202,8 @@ export const runtimeSummarySchema = z.discriminatedUnion("installed", [
       installed: z.literal(true),
       version: nonEmpty.optional(),
       capabilities: runtimeCapabilitiesSchema,
+      authentication: z.enum(["authenticated", "required", "unknown"]).optional(),
+      appearance: appearanceSchema.optional(),
     })
     .strict(),
   z
@@ -122,14 +229,46 @@ export const sessionCreatedPayloadSchema = z
   .object({ projectId: nonEmpty, runtimeId: nonEmpty })
   .strict();
 export const sessionStatusPayloadSchema = z.object({ status: sessionStatusSchema }).strict();
+export const cloudUpdatedPayloadSchema = z
+  .object({
+    cloud: cloudSessionSchema,
+    status: sessionStatusSchema,
+    activeTurnId: nonEmpty.nullable(),
+    nativeSessionId: nonEmpty.optional(),
+    settledTurn: z
+      .object({
+        id: nonEmpty,
+        status: z.enum(["completed", "failed", "interrupted", "unconfirmed"]),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 export const turnStartedPayloadSchema = z.object({ turnId: nonEmpty }).strict();
-export const messageDeltaPayloadSchema = z.object({ turnId: nonEmpty, text: z.string() }).strict();
+export const messageDeltaPayloadSchema = z
+  .object({ turnId: nonEmpty, text: z.string(), messageId: nonEmpty.max(200).optional() })
+  .strict();
+export const activityPresentationHeader = "x-rac-activity";
+export const eventReplayThroughHeader = "x-rac-replay-through";
+export const toolDetailsSchema = z
+  .object({
+    kind: z
+      .enum(["read", "edit", "delete", "move", "search", "execute", "fetch", "other"])
+      .optional(),
+    fileCount: z.number().int().nonnegative().max(10_000).optional(),
+    changedFileCount: z.number().int().nonnegative().max(10_000).optional(),
+    exitCode: z.number().int().optional(),
+    durationMs: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type ToolDetails = z.infer<typeof toolDetailsSchema>;
 export const toolUpdatedPayloadSchema = z
   .object({
     turnId: nonEmpty,
     toolCallId: nonEmpty,
     title: nonEmpty,
     status: z.enum(["pending", "running", "completed", "failed"]),
+    details: toolDetailsSchema.optional(),
   })
   .strict();
 export const permissionRequestedPayloadSchema = z
@@ -149,6 +288,7 @@ export const permissionRequestedPayloadSchema = z
 export const permissionResolvedPayloadSchema = z
   .object({ permissionId: nonEmpty, optionId: exactNonEmpty })
   .strict();
+export const permissionExpiredPayloadSchema = z.object({ permissionId: nonEmpty }).strict();
 export const turnCompletedPayloadSchema = z.object({ turnId: nonEmpty }).strict();
 export const turnFailedPayloadSchema = z.object({ turnId: nonEmpty, message: nonEmpty }).strict();
 export const sessionErrorPayloadSchema = z.object({ message: nonEmpty }).strict();
@@ -156,11 +296,14 @@ export const sessionErrorPayloadSchema = z.object({ message: nonEmpty }).strict(
 export const eventTypeSchema = z.enum([
   "session.created",
   "session.status_changed",
+  "cloud.updated",
   "turn.started",
   "message.delta",
+  "message.user",
   "tool.updated",
   "permission.requested",
   "permission.resolved",
+  "permission.expired",
   "turn.completed",
   "turn.failed",
   "session.error",
@@ -169,11 +312,14 @@ export type EventType = z.infer<typeof eventTypeSchema>;
 const eventPayloadSchemas = {
   "session.created": sessionCreatedPayloadSchema,
   "session.status_changed": sessionStatusPayloadSchema,
+  "cloud.updated": cloudUpdatedPayloadSchema,
   "turn.started": turnStartedPayloadSchema,
   "message.delta": messageDeltaPayloadSchema,
+  "message.user": messageDeltaPayloadSchema,
   "tool.updated": toolUpdatedPayloadSchema,
   "permission.requested": permissionRequestedPayloadSchema,
   "permission.resolved": permissionResolvedPayloadSchema,
+  "permission.expired": permissionExpiredPayloadSchema,
   "turn.completed": turnCompletedPayloadSchema,
   "turn.failed": turnFailedPayloadSchema,
   "session.error": sessionErrorPayloadSchema,
@@ -203,6 +349,13 @@ export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
   z
     .object({
       ...commonEventFields,
+      eventType: z.literal("cloud.updated"),
+      payload: cloudUpdatedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...commonEventFields,
       eventType: z.literal("turn.started"),
       payload: turnStartedPayloadSchema,
     })
@@ -211,6 +364,13 @@ export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
     .object({
       ...commonEventFields,
       eventType: z.literal("message.delta"),
+      payload: messageDeltaPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...commonEventFields,
+      eventType: z.literal("message.user"),
       payload: messageDeltaPayloadSchema,
     })
     .strict(),
@@ -233,6 +393,13 @@ export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
       ...commonEventFields,
       eventType: z.literal("permission.resolved"),
       payload: permissionResolvedPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
+      ...commonEventFields,
+      eventType: z.literal("permission.expired"),
+      payload: permissionExpiredPayloadSchema,
     })
     .strict(),
   z

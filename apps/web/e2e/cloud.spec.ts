@@ -1,0 +1,305 @@
+import { expect, test } from "@playwright/test";
+import type {
+  CloudCreate,
+  CloudSession,
+  EventEnvelope,
+  Session,
+} from "@remote-agent-console/contracts";
+
+const repository = "owner/fieldwork-cloud";
+const remoteId = "796e6757-08b3-4017-bb8a-7d9d4523af81";
+const localId = "local-session";
+const cloudId = "cloud-session";
+const date = "2026-12-04T12:00:00Z";
+const task = "Review the contribution guide.";
+const makeSession = (id: string, projectId: string): Session => ({
+  id,
+  projectId,
+  runtimeId: "command-code",
+  machineId: "Windows fixture",
+  status: "idle",
+  activeTurnId: null,
+  createdAt: date,
+  updatedAt: date,
+});
+
+test("uses approved cloud execution and reconciles an ambiguous submission with the same request", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (typeof input !== "string" || !input.endsWith("/sessions/cloud-session/events"))
+        return original(input, init);
+      return Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              const history = sessionStorage.getItem("cloud-fixture-events");
+              const encoder = new TextEncoder();
+              if (history) controller.enqueue(encoder.encode(history));
+              window.addEventListener("cloud-fixture-frame", (event) => {
+                controller.enqueue(encoder.encode((event as CustomEvent<string>).detail));
+              });
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      );
+    };
+  });
+
+  const local = { ...makeSession(localId, "workspace"), title: "Local work" };
+  const hiddenCloud: CloudSession = { location: "cloud", repository, state: "draft", settings: {} };
+  let cloud = { ...makeSession(cloudId, "approved"), cloud: hiddenCloud };
+  const createRequests: CloudCreate[] = [];
+  const promptRequests: { requestId: string; text: string }[] = [];
+  let stopRequests = 0;
+  let sequence = 0;
+  let events = "";
+
+  const emit = async (
+    entry: Omit<EventEnvelope, "eventId" | "machineId" | "sequence" | "sessionId" | "timestamp">,
+  ) => {
+    sequence += 1;
+    const data = {
+      ...entry,
+      eventId: `event-${sequence}`,
+      sequence,
+      machineId: cloud.machineId,
+      sessionId: cloud.id,
+      timestamp: cloud.updatedAt,
+    };
+    const frame = `id: ${sequence}\ndata: ${JSON.stringify(data)}\n\n`;
+    events += frame;
+    await page.evaluate(
+      ({ frame, events }) => {
+        sessionStorage.setItem("cloud-fixture-events", events);
+        window.dispatchEvent(new CustomEvent("cloud-fixture-frame", { detail: frame }));
+      },
+      { frame, events },
+    );
+  };
+
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/v1/projects") {
+      return route.fulfill({
+        json: {
+          projects: [
+            { id: "workspace", displayName: "Workspace" },
+            { id: "approved", displayName: "Approved repo" },
+          ],
+        },
+      });
+    }
+    if (path === "/api/v1/runtimes") {
+      return route.fulfill({
+        json: {
+          runtimes: [
+            {
+              id: "command-code",
+              displayName: "Command Code",
+              installed: true,
+              capabilities: {
+                sessions: { create: true, list: true, resume: true },
+                interaction: { cancel: true, permissions: true, questions: false },
+                models: { selectable: true, effort: true },
+                modes: false,
+                plans: false,
+                commands: true,
+                images: false,
+                files: false,
+              },
+            },
+          ],
+        },
+      });
+    }
+    expect(request.headers()["x-rac-execution"]).toBe("1");
+    if (path === "/api/v1/projects/workspace/cloud") {
+      return route.fulfill({
+        json: { available: false, reason: "This project has no approved cloud repository." },
+      });
+    }
+    if (path === "/api/v1/projects/approved/cloud") {
+      return route.fulfill({
+        json: {
+          available: true,
+          repository,
+          branch: "review",
+          dirty: true,
+          version: "1.94.0",
+          models: [{ id: "provider/coder", label: "Fixture coder" }],
+        },
+      });
+    }
+    if (path === "/api/v1/projects/approved/cloud/sessions") {
+      return route.fulfill({ json: { sessions: [{ id: remoteId, state: "cancelled" }] } });
+    }
+    if (path === "/api/v1/sessions" && request.method() === "GET") {
+      return route.fulfill({
+        json: { sessions: createRequests.length ? [cloud, local] : [local] },
+      });
+    }
+    if (path === "/api/v1/sessions" && request.method() === "POST") {
+      const input = request.postDataJSON();
+      createRequests.push(input.execution);
+      expect(input.nativeSessionId).toBeUndefined();
+      if (!input.execution.sessionId) {
+        cloud = {
+          ...cloud,
+          cloud: {
+            ...cloud.cloud,
+            baseBranch: input.execution.baseBranch,
+            settings: input.execution.settings,
+          },
+        };
+      }
+      return route.fulfill({ status: 201, json: { session: cloud } });
+    }
+    if (path === `/api/v1/sessions/${cloudId}` || path.endsWith("/cloud/refresh")) {
+      return route.fulfill({ json: { session: cloud } });
+    }
+    if (path.endsWith("/prompts")) {
+      promptRequests.push(request.postDataJSON());
+      if (promptRequests.length === 1 || promptRequests.length === 3) return route.abort("failed");
+      if (promptRequests.length === 4)
+        return route.fulfill({
+          status: 409,
+          json: { error: { code: "cloud_receipt_missing", message: "No saved receipt." } },
+        });
+      return route.fulfill({
+        status: 202,
+        json: { accepted: true, requestId: promptRequests.at(-1)?.requestId, turnId: "turn-1" },
+      });
+    }
+    if (path.endsWith("/cloud/stop")) {
+      stopRequests += 1;
+      cloud = {
+        ...cloud,
+        status: "idle",
+        activeTurnId: null,
+        cloud: {
+          ...cloud.cloud,
+          state: "cancelled",
+          prUrl: `https://github.com/${repository}/pull/7`,
+        },
+      };
+      return route.fulfill({ json: { session: cloud } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "New session" }).click();
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  await expect(dialog.getByLabel("Execution")).toHaveValue("local");
+  await dialog.getByLabel("Execution").selectOption("cloud");
+  await expect(dialog.getByText("This project has no approved cloud repository.")).toBeVisible();
+  await dialog.getByLabel("Project").selectOption("approved");
+  await expect(dialog.getByLabel("Base branch")).toHaveValue("review");
+  await expect(dialog.getByText(/may be absent from the selected branch/)).toBeVisible();
+  await dialog.getByLabel("Requested model").selectOption("provider/coder");
+  await dialog.getByLabel("Requested effort").selectOption("medium");
+  await dialog.getByRole("button", { name: "Create cloud draft" }).click();
+  await expect(page.getByRole("heading", { name: repository })).toBeVisible();
+  await expect(page.getByText("Host connected")).toBeVisible();
+  expect(createRequests).toEqual([
+    {
+      location: "cloud",
+      baseBranch: "review",
+      settings: { model: "provider/coder", effort: "medium" },
+    },
+  ]);
+  expect(promptRequests).toHaveLength(0);
+
+  const composer = page.getByRole("textbox", { name: "Cloud task" });
+  const start = page.getByRole("button", { name: "Start cloud task" });
+  await composer.fill(task);
+  await start.click();
+  await expect(page.getByRole("alert")).toContainText("Cloud submission is unconfirmed");
+  await expect(composer).toHaveValue(task);
+  const check = page.getByRole("button", { name: "Check submission" });
+  await expect(check).toBeEnabled();
+  const laterDraft = "A different follow-up draft.";
+  await composer.fill(laterDraft);
+  await page.reload();
+  await expect(composer).toHaveValue(laterDraft);
+  await expect(check).toBeEnabled();
+  await check.click();
+  await expect(page.getByRole("button", { name: "Start cloud task" })).toBeVisible();
+  await expect(composer).toHaveValue(laterDraft);
+  expect(promptRequests).toHaveLength(2);
+  expect(promptRequests[1]).toEqual({ ...promptRequests[0], reconcileOnly: true });
+
+  cloud = {
+    ...cloud,
+    nativeSessionId: remoteId,
+    status: "running",
+    activeTurnId: "turn-1",
+    cloud: { ...cloud.cloud, state: "running", lastSyncAt: date },
+  };
+  await emit({ eventType: "message.user", payload: { turnId: "turn-1", text: task } });
+  await emit({
+    eventType: "cloud.updated",
+    payload: {
+      cloud: cloud.cloud,
+      status: cloud.status,
+      activeTurnId: cloud.activeTurnId,
+      nativeSessionId: remoteId,
+    },
+  });
+  await expect(page.locator(".cloud-state")).toContainText("Running");
+  await expect(page.getByText(task, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  await expect(page.getByText("Agent started working.")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("cloud-375.png") });
+
+  await page.getByRole("button", { name: "Stop cloud run" }).click();
+  await expect(page.locator(".cloud-state")).toContainText("Stopped");
+  await emit({
+    eventType: "cloud.updated",
+    payload: {
+      cloud: cloud.cloud,
+      status: cloud.status,
+      activeTurnId: cloud.activeTurnId,
+      nativeSessionId: remoteId,
+    },
+  });
+  await expect(page.getByRole("link", { name: "Review reported PR #7" })).toHaveAttribute(
+    "href",
+    `https://github.com/${repository}/pull/7`,
+  );
+  expect(stopRequests).toBe(1);
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByLabel("Execution").selectOption("local");
+  await expect(page.getByRole("button", { name: /Local work/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: new RegExp(repository) })).toHaveCount(0);
+  expect(stopRequests).toBe(1);
+
+  await page.getByRole("button", { name: "New session" }).click();
+  await dialog.getByLabel("Execution").selectOption("cloud");
+  await dialog.getByLabel("Project").selectOption("approved");
+  await dialog.getByRole("button", { name: "Browse existing cloud sessions" }).click();
+  await dialog.getByLabel("Cloud session").selectOption(remoteId);
+  await dialog.getByRole("button", { name: "Open cloud session" }).click();
+  await expect(page).toHaveURL(/\/sessions\/cloud-session$/);
+  await expect(page.locator(".cloud-state")).toContainText("Stopped");
+  expect(createRequests[1]).toEqual({ location: "cloud", sessionId: remoteId });
+  expect(promptRequests).toHaveLength(2);
+
+  await expect(composer).toHaveValue(laterDraft);
+  await page.getByRole("button", { name: "Send follow-up" }).click();
+  await expect(page.getByRole("alert")).toContainText("Cloud submission is unconfirmed");
+  await check.click();
+  await expect(page.getByRole("alert")).toContainText("No saved receipt");
+  await page.getByRole("button", { name: "I checked Cloud sessions" }).click();
+  await expect(page.getByRole("button", { name: "Send follow-up" })).toBeEnabled();
+  await expect(composer).toHaveValue(laterDraft);
+  expect(promptRequests).toHaveLength(4);
+  expect(promptRequests[3]).toEqual({ ...promptRequests[2], reconcileOnly: true });
+});

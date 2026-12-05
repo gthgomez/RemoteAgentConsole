@@ -1,8 +1,12 @@
-import { existsSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { cloudRepositorySchema } from "@remote-agent-console/contracts";
 import { PairingAuthService } from "./auth/device-auth.js";
+import { createCommandCloud } from "./command-cloud.js";
+import { acquireHostDatabase } from "./host-database-owner.js";
 import type { HostProject } from "./index.js";
 import { createHostApp } from "./index.js";
 import { canonicalizeConfiguredProjects } from "./projects/canonicalize.js";
@@ -36,14 +40,41 @@ function readProjects(value: string | undefined): HostProject[] {
         `RAC_PROJECTS_JSON entry ${index} requires id, displayName, and an absolute path`,
       );
     }
-    return { id: entry.id, displayName: entry.displayName, path: entry.path };
+    const cloud =
+      "cloudRepository" in entry
+        ? cloudRepositorySchema.safeParse(entry.cloudRepository)
+        : undefined;
+    if (cloud && !cloud.success)
+      throw new Error(`RAC_PROJECTS_JSON entry ${index} has an invalid cloudRepository`);
+    return {
+      id: entry.id,
+      displayName: entry.displayName,
+      path: entry.path,
+      ...(cloud?.success && { cloudRepository: cloud.data.toLowerCase() }),
+    };
   });
 }
 
-const projects = await canonicalizeConfiguredProjects(readProjects(process.env.RAC_PROJECTS_JSON));
 const databasePath =
   process.env.RAC_HOST_DATABASE_PATH ??
   join(process.env.LOCALAPPDATA ?? homedir(), ".remote-agent-console", "host.sqlite");
+if (process.argv.includes("--pair")) {
+  if (!process.stdout.isTTY) throw new Error("Request a pairing code from an interactive terminal");
+  if (!existsSync(databasePath))
+    throw new Error("Start the Fieldwork host before requesting a code");
+  const pairingStore = new SQLiteHostStore({ filename: databasePath });
+  try {
+    const pairing = new PairingAuthService(pairingStore).issuePairingCode();
+    console.info(
+      `Fieldwork pairing code: ${pairing.code} (expires ${new Date(pairing.expiresAt).toISOString()})`,
+    );
+  } finally {
+    pairingStore.close();
+  }
+  process.exit(0);
+}
+
+const projects = await canonicalizeConfiguredProjects(readProjects(process.env.RAC_PROJECTS_JSON));
 function positiveIntegerSetting(name: string, fallback: number): number {
   const value = process.env[name];
   if (value === undefined) return fallback;
@@ -61,6 +92,7 @@ if (!existsSync(webRoot)) {
   console.warn("PWA build not found; run pnpm build to serve the web app from this host");
 }
 mkdirSync(dirname(databasePath), { recursive: true });
+const releaseDatabase = acquireHostDatabase(databasePath);
 const store = new SQLiteHostStore({
   filename: databasePath,
   projects,
@@ -71,15 +103,31 @@ const store = new SQLiteHostStore({
   ),
 });
 const pairingAuth = new PairingAuthService(store);
-const pairing = pairingAuth.issuePairingCode();
-console.info(
-  `Remote Agent Console pairing code: ${pairing.code} (expires ${new Date(pairing.expiresAt).toISOString()})`,
+const controlDirectory = process.env.RAC_CONTROL_DIRECTORY;
+if (controlDirectory && !isAbsolute(controlDirectory))
+  throw new Error("Control directory must be absolute");
+const cloudEntry = join(
+  dirname(databasePath),
+  "cloud-controller",
+  "node_modules",
+  "command-code",
+  "dist",
+  "index.mjs",
 );
 
 const app = createHostApp({
-  machineId: process.env.RAC_MACHINE_ID ?? "local-machine",
+  machineId: process.env.RAC_MACHINE_ID ?? hostname(),
   projects,
-  supervisor: createRuntimeSupervisor({ projects }),
+  supervisor: createRuntimeSupervisor({
+    projects,
+    includeFake: false,
+    verifyProjectIdentity: true,
+  }),
+  cloud: createCommandCloud(
+    process.env,
+    process.env.RAC_COMMAND_CODE_CLOUD_EXECUTABLE ??
+      (existsSync(cloudEntry) ? cloudEntry : undefined),
+  ),
   store,
   pairingAuth,
   ...(existsSync(webRoot) ? { webRoot } : {}),
@@ -89,9 +137,60 @@ const portValue = Number(process.env.RAC_HOST_PORT ?? "4318");
 if (!Number.isInteger(portValue) || portValue < 1 || portValue > 65535) {
   throw new Error("RAC_HOST_PORT must be an integer from 1 to 65535");
 }
+let stopping = false;
+let stopWatcher: ReturnType<typeof setInterval> | undefined;
+let removeControlFile: (() => void) | undefined;
+const stop = async () => {
+  if (stopping) return;
+  stopping = true;
+  clearInterval(stopWatcher);
+  try {
+    await app.close();
+  } finally {
+    try {
+      removeControlFile?.();
+    } finally {
+      releaseDatabase();
+    }
+  }
+};
 await app.listen({ host: "127.0.0.1", port: portValue });
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
-    void app.close().then(() => process.exit(0));
+    void stop();
   });
 }
+if (controlDirectory) {
+  mkdirSync(controlDirectory, { recursive: true });
+  const instance = randomUUID();
+  const readyFile = join(controlDirectory, "host.json");
+  const stopFile = join(controlDirectory, "stop");
+  writeFileSync(readyFile, JSON.stringify({ instance, pid: process.pid, port: portValue }), {
+    mode: 0o600,
+  });
+  removeControlFile = () => {
+    try {
+      const marker = JSON.parse(readFileSync(readyFile, "utf8")) as { instance?: string };
+      if (marker.instance === instance) unlinkSync(readyFile);
+    } catch {
+      // A stale readiness marker must never remove a newer host's marker.
+    }
+  };
+  stopWatcher = setInterval(() => {
+    let target: string;
+    try {
+      target = readFileSync(stopFile, "utf8").trim();
+    } catch {
+      return;
+    }
+    if (target !== instance) return;
+    unlinkSync(stopFile);
+    void stop();
+  }, 500);
+} else if (process.stdout.isTTY) {
+  const pairing = pairingAuth.issuePairingCode();
+  console.info(
+    `Fieldwork pairing code: ${pairing.code} (expires ${new Date(pairing.expiresAt).toISOString()})`,
+  );
+}
+console.info(`Fieldwork listening on http://127.0.0.1:${portValue}`);
