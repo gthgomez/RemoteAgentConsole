@@ -80,3 +80,58 @@ node $controller --no-auto-update --safe-mode --no-skills --cloud=SESSION_ID
 If your PATH version is already 1.94, use `cmdc --no-auto-update --safe-mode --no-skills --cloud=SESSION_ID`. Closing the phone view or stopping the Fieldwork host detaches the controller. Use **Stop cloud run** to explicitly request a remote stop, then check the reported status. Refresh or reopen the session after a network interruption. If task delivery is unconfirmed, check the submission receipt and review the scoped Cloud sessions and native conversation. A missing browser receipt check can be cleared after that review while retaining the draft. When Cloud accepted a follow-up but its next run status is unconfirmed, confirm your native review in Fieldwork after the provider reports a terminal session state. Fieldwork records that run's outcome as unconfirmed.
 
 For a live acceptance test, use an approved disposable GitHub repository or branch and an approved budget. Start a small file-edit task, switch back to a local session while it runs, and return to confirm the remote status. Verify the file and tests on GitHub and check any reported draft PR. Reopen the same Cloud session and submit a follow-up. Start a task you can safely interrupt and use **Stop cloud run**. Compare the local checkout status before and after. Use the laptop for Windows integration, local-only instructions and physical-device tasks. The Cloud worker starts from committed repository files and the submitted prompt.
+
+## Versioned installation and recovery
+
+Use separate local paths for the source checkout, installation, and persistent data. The installation
+contains the independent supervisor and versioned releases. Initialize with a fresh data directory.
+Supervised upgrades then preserve its database and project configuration. Adoption of an existing
+unmanaged database requires a separately qualified migration and recovery path.
+
+Stage a reviewed commit with the pinned package manager and a supported Node version. Run these
+commands from the source checkout with the absolute installation and data paths chosen for this host.
+
+```powershell
+$revision = git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+pwsh -NoProfile -File distribution/stage-fieldwork-release.ps1 -Repository $PWD.Path -Revision $revision -InstallRoot $installation
+```
+
+For a fresh installation, initialize the supervisor from a staged, known-good revision. Start it
+as a separate process under the Windows account that owns this Fieldwork installation.
+
+```powershell
+node distribution/fieldwork-supervisor.mjs initialize $installation $dataDirectory 49318 49319 $revision
+$supervisor = Join-Path $installation 'supervisor/fieldwork-supervisor.mjs'
+node $supervisor run $installation
+```
+
+Authorize the staged candidate once in a local interactive owner terminal. An engineering agent
+can record the request from any local harness using the installation root in its
+`RAC_FIELDWORK_INSTALL_ROOT` environment. The request returns a receipt immediately so the agent can
+finish its active turn.
+
+```powershell
+node $supervisor authorize $installation $candidateRevision
+node $supervisor request $installation $candidateRevision
+node $supervisor status $installation
+```
+
+The worker verifies the candidate with isolated data and the alternate port, closes admission for
+new work, and waits for accepted local turns to finish. It backs up SQLite before opening the
+production database with the candidate. The worker verifies the identified release while the host
+holds API traffic, commits the new revision, and verifies that the host accepts authenticated
+traffic again. Failed activations before the commit restore the previous SQLite backup and release.
+The Appearance page includes **Updates and recovery** with the installed revision and the latest
+candidate status.
+
+If the worker has exited, run the recovery command from Windows using the independent supervisor.
+It reads the same journal and resumes the owned installation.
+
+```powershell
+node $supervisor recover $installation
+```
+
+The install root and authorization files belong to the local Windows owner. A harness with full
+access under that account has the same filesystem rights as the owner. Keep ordinary development
+in separate checkouts and give full access only to work that needs it.

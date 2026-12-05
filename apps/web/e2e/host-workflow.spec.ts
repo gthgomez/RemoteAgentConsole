@@ -72,3 +72,66 @@ test("real host reports a crashed fake ACP process and clears the running turn",
   await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
   await expect(page.getByText("failed", { exact: true })).toBeVisible();
 });
+
+test("a lost local prompt response reconciles the same request after reload", async ({ page }) => {
+  test.setTimeout(60_000);
+  const prompts: object[] = [];
+  await page.route("**/api/v1/sessions/*/prompts", async (route) => {
+    prompts.push(route.request().postDataJSON());
+    if (prompts.length === 1) {
+      const response = await route.fetch();
+      expect(response.status()).toBe(202);
+      await route.abort("failed");
+    } else {
+      await route.continue();
+    }
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "New session" }).click();
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  await dialog.getByLabel("Project").selectOption("e2e-project");
+  await dialog.getByLabel("Runtime").selectOption("fake");
+  await dialog.getByRole("button", { name: "Create session" }).click();
+
+  await page.getByLabel("Message the agent").fill("complete this local task once");
+  await page.getByRole("button", { name: "Send prompt" }).click();
+  await expect(page.getByRole("alert")).toContainText("Prompt delivery is unconfirmed");
+  await page.getByRole("button", { name: "Allow once" }).click();
+  await expect(page.getByText("Turn completed")).toHaveCount(1);
+
+  await page.reload();
+  await expect(page.getByText("Turn completed")).toHaveCount(1);
+  await page.getByRole("button", { name: "Check submission" }).click();
+  await expect(page.getByRole("button", { name: "Send prompt" })).toBeVisible();
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1]).toEqual({ ...prompts[0], reconcileOnly: true });
+  await expect(page.getByText("Turn completed")).toHaveCount(1);
+  await expect(page.getByLabel("Message the agent")).toBeEmpty();
+});
+
+test("a narrow phone shows verified update and rollback status", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/api/v1/updates", (route) =>
+    route.fulfill({
+      json: {
+        schemaVersion: 1,
+        installedRevision: "a".repeat(40),
+        candidateRevision: "b".repeat(40),
+        phase: "rolled-back",
+        validation: "passed",
+        updatedAt: "2026-12-05T17:00:00.000Z",
+      },
+    }),
+  );
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  const section = page.getByRole("region", { name: "Updates and recovery" });
+  await expect(section.getByText("Previous release restored")).toBeVisible();
+  await expect(section.getByText("aaaaaaaaaaaa")).toBeVisible();
+  await expect(section.getByText("bbbbbbbbbbbb")).toBeVisible();
+  await expect(section.getByText("Passed", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});

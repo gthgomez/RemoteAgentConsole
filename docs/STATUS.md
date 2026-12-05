@@ -1,5 +1,18 @@
 # Status
 
+## Autonomy candidate
+
+The host verifies native Codex execution settings on thread start and resume. The composer exposes
+advertised Command Code and OpenCode modes and considers Codex collaboration choices requested until
+the next native turn accepts them. The host rejects stale mode selections while preserving individual
+approval decisions. Local and Cloud prompt retries use saved request identities to check receipts.
+
+The versioned Windows path stages exact Git revisions independently of development. The independent
+supervisor records requests and authorization, validates candidates with isolated state, drains the
+current host, and journals backup, activation, and recovery. The [Windows runbook](runbooks/fieldwork-windows.md#versioned-installation-and-recovery)
+covers operation and the local recovery command. The owner’s currently running installation continues
+to use the previously qualified Fieldwork build until a supervised activation is qualified.
+
 ## Fieldwork Windows candidate
 
 The [Windows runbook](runbooks/fieldwork-windows.md) covers the supported installable PWA, local startup, pairing and recovery. The [architecture decision](decisions/fieldwork-windows.md) records the choice to use the existing Node host with native Codex app-server, Command Code ACP and OpenCode ACP.

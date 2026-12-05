@@ -1,5 +1,6 @@
 import type {
   ChangeSessionControl,
+  CodexExecutionSettings,
   EventEnvelope,
   NativeSessionSummary,
   RuntimeSummary,
@@ -38,6 +39,7 @@ export interface RuntimeSupervisorPort {
     projectPath: string;
     runtimeId: string;
     nativeSessionId?: string;
+    codexExecution?: CodexExecutionSettings;
     onEvent: (event: RuntimeEvent) => void;
   }): Promise<RuntimeSessionPort>;
 }

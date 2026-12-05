@@ -13,6 +13,7 @@ import {
   type EventEnvelope,
   eventEnvelopeSchema,
   eventReplayThroughHeader,
+  executionControlsHeader,
   type NativeSessionSummary,
   nativeSessionSummarySchema,
   type ProjectSummary,
@@ -24,6 +25,8 @@ import {
   type SessionControls,
   sessionControlsSchema,
   sessionSchema,
+  type UpdateStatus,
+  updateStatusSchema,
 } from "@remote-agent-console/contracts";
 
 export type { ChangeSessionControl, SessionControls };
@@ -184,11 +187,16 @@ export class HostClient {
     return session;
   }
 
+  async getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus | null> {
+    const value = await this.request("/api/v1/updates", signal ? { signal } : {});
+    return updateStatusSchema.nullable().parse(value);
+  }
+
   async getSessionControls(sessionId: string, signal?: AbortSignal): Promise<SessionControls> {
-    const value = await this.request(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`,
-      signal ? { signal } : {},
-    );
+    const value = await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`, {
+      headers: { [executionControlsHeader]: "1" },
+      ...(signal ? { signal } : {}),
+    });
     return sessionControlsSchema.parse(value);
   }
 
@@ -198,6 +206,7 @@ export class HostClient {
   ): Promise<SessionControls> {
     const value = await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`, {
       method: "PUT",
+      headers: { [executionControlsHeader]: "1" },
       body: JSON.stringify(input),
     });
     return sessionControlsSchema.parse(value);

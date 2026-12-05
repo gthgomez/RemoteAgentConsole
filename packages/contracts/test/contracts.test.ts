@@ -10,6 +10,23 @@ import {
 } from "../src/index.js";
 
 describe("contracts", () => {
+  it("accepts explicit native Codex launch settings and rejects settings for other runtimes", () => {
+    const input = {
+      requestId: "codex-launch",
+      projectId: "demo",
+      runtimeId: "codex",
+      codexExecution: {
+        sandbox: "workspace-write",
+        approvalPolicy: "on-request",
+        approvalReviewer: "auto_review",
+      },
+    };
+    expect(createSessionRequestSchema.parse(input)).toEqual(input);
+    expect(createSessionRequestSchema.safeParse({ ...input, runtimeId: "opencode" }).success).toBe(
+      false,
+    );
+  });
+
   it("validates strict runtime and project catalogs without exposing paths", () => {
     const project = { id: "project-1", displayName: "My project" };
     expect(projectSummarySchema.parse(project)).toEqual(project);

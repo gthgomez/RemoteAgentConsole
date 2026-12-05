@@ -21,6 +21,15 @@ export const sessionStatusSchema = z.enum([
 ]);
 export type SessionStatus = z.infer<typeof sessionStatusSchema>;
 
+export const codexExecutionSettingsSchema = z
+  .object({
+    sandbox: z.enum(["read-only", "workspace-write", "danger-full-access"]),
+    approvalPolicy: z.enum(["untrusted", "on-request", "never"]),
+    approvalReviewer: z.enum(["user", "auto_review"]),
+  })
+  .strict();
+export type CodexExecutionSettings = z.infer<typeof codexExecutionSettingsSchema>;
+
 export const createSessionRequestSchema = z
   .object({
     requestId: nonEmpty,
@@ -28,8 +37,13 @@ export const createSessionRequestSchema = z
     runtimeId: nonEmpty,
     nativeSessionId: nonEmpty.max(256).optional(),
     execution: cloudCreateSchema.optional(),
+    codexExecution: codexExecutionSettingsSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((input) => !input.codexExecution || (input.runtimeId === "codex" && !input.execution), {
+    message: "Codex execution settings require a local Codex session",
+    path: ["codexExecution"],
+  });
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
 
 const controlValue = nonEmpty.max(256);
@@ -37,14 +51,32 @@ const sessionSelectorSchema = z
   .object({
     current: controlValue,
     choices: z
-      .array(z.object({ value: controlValue, label: nonEmpty.max(256) }).strict())
+      .array(
+        z
+          .object({
+            value: controlValue,
+            label: nonEmpty.max(256),
+            description: nonEmpty.max(400).optional(),
+          })
+          .strict(),
+      )
       .max(1500),
   })
   .strict();
 export const sessionControlsSchema = z
   .object({
     model: sessionSelectorSchema.optional(),
+    codexExecution: codexExecutionSettingsSchema.optional(),
     effort: sessionSelectorSchema.optional(),
+    mode: sessionSelectorSchema.extend({ revision: z.number().int().nonnegative() }).optional(),
+    collaboration: sessionSelectorSchema
+      .omit({ current: true })
+      .extend({
+        revision: z.number().int().nonnegative(),
+        requested: controlValue.optional(),
+        confirmed: controlValue.optional(),
+      })
+      .optional(),
     commands: z
       .array(
         z
@@ -59,12 +91,17 @@ export const sessionControlsSchema = z
   })
   .strict();
 export type SessionControls = z.infer<typeof sessionControlsSchema>;
-export const changeSessionControlSchema = z
-  .object({
-    kind: z.enum(["model", "effort"]),
-    value: controlValue,
-  })
-  .strict();
+export const changeSessionControlSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.enum(["model", "effort"]), value: controlValue }).strict(),
+  z
+    .object({
+      kind: z.enum(["mode", "collaboration"]),
+      value: controlValue,
+      expectedRevision: z.number().int().nonnegative(),
+    })
+    .strict(),
+]);
+export const executionControlsHeader = "x-rac-execution-controls";
 export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
 
 export const promptRequestSchema = z
@@ -118,6 +155,34 @@ export const permissionAcceptedResponseSchema = z
     optionId: exactNonEmpty,
   })
   .strict();
+export const updateStatusSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    installedRevision: z.string().regex(/^[a-f0-9]{40}$/),
+    candidateRevision: z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .nullable(),
+    phase: z.enum([
+      "idle",
+      "requested",
+      "validating",
+      "draining",
+      "backing-up",
+      "activating",
+      "committed",
+      "rolling-back",
+      "restored",
+      "activated",
+      "rolled-back",
+      "recovery-needed",
+    ]),
+    validation: z.enum(["pending", "passed", "failed"]).optional(),
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+export type UpdateStatus = z.infer<typeof updateStatusSchema>;
+
 export const healthResponseSchema = z.object({ status: z.literal("ok") }).strict();
 
 export const projectSummarySchema = z.object({ id: nonEmpty, displayName: nonEmpty }).strict();
@@ -132,6 +197,14 @@ export const runtimeCapabilitiesSchema = z
     models: z.object({ selectable: z.boolean(), effort: z.boolean() }).strict(),
     modes: z.boolean(),
     plans: z.boolean(),
+    collaboration: sessionSelectorSchema
+      .omit({ current: true })
+      .extend({
+        revision: z.number().int().nonnegative(),
+        requested: controlValue.optional(),
+        confirmed: controlValue.optional(),
+      })
+      .optional(),
     commands: z.boolean(),
     images: z.boolean(),
     files: z.boolean(),

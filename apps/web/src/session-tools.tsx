@@ -1,5 +1,6 @@
 import type { ChangeSessionControl, SessionControls } from "@remote-agent-console/client-sdk";
 import { useEffect, useRef, useState } from "react";
+import { codexExecutionLabel } from "./codex-launch-settings";
 import { client, errorMessage, useModalFocus } from "./workspace";
 
 export function SessionTools({
@@ -8,15 +9,17 @@ export function SessionTools({
   draft,
   onCommand,
   onDisconnect,
+  onMode,
 }: {
   sessionId: string;
   disabled: boolean;
   draft: string;
   onCommand(command: string): void;
   onDisconnect(): Promise<void>;
+  onMode(label: string | undefined): void;
 }) {
   const [controls, setControls] = useState<SessionControls>();
-  const [panel, setPanel] = useState<"model" | "commands">();
+  const [panel, setPanel] = useState<"model" | "commands" | "mode">();
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -68,7 +71,10 @@ export function SessionTools({
     setSaving(true);
     setError("");
     try {
-      setControls(await client.setSessionControl(sessionId, input));
+      const result = await client.setSessionControl(sessionId, input);
+      setControls(result);
+      if (input.kind === "mode" && result.mode?.current !== input.value)
+        setError("The runtime retained a different mode.");
       setLoadError("");
     } catch (reason) {
       setError(errorMessage(reason, "Could not apply this setting."));
@@ -78,6 +84,16 @@ export function SessionTools({
     }
   }
 
+  const nativeMode = controls?.mode;
+  const modeLabel =
+    nativeMode?.choices.find(({ value }) => value === nativeMode.current)?.label ??
+    nativeMode?.current;
+  const executionLabel = controls?.codexExecution
+    ? codexExecutionLabel(controls.codexExecution)
+    : modeLabel;
+  useEffect(() => {
+    onMode(executionLabel);
+  }, [executionLabel, onMode]);
   const model = controls?.model;
   const effort = controls?.effort;
   const modelLabel =
@@ -100,7 +116,7 @@ export function SessionTools({
       )
       .slice(0, 40) ?? [];
 
-  function open(mode: "model" | "commands") {
+  function open(mode: "model" | "commands" | "mode") {
     setPanel(mode);
     setQuery("");
   }
@@ -130,12 +146,54 @@ export function SessionTools({
           {effortLabel && <small>{effortLabel}</small>}
           <span aria-hidden="true">⌄</span>
         </button>
+        {controls?.collaboration && (
+          <label className="text-button">
+            <span className="sr-only">Collaboration mode</span>
+            <select
+              aria-label="Collaboration mode"
+              value={controls.collaboration.requested ?? controls.collaboration.confirmed ?? ""}
+              disabled={disabled || saving}
+              onChange={(event) => {
+                if (controls.collaboration)
+                  void update({
+                    kind: "collaboration",
+                    value: event.currentTarget.value,
+                    expectedRevision: controls.collaboration.revision,
+                  });
+              }}
+            >
+              <option value="" disabled>
+                Collaboration
+              </option>
+              {controls.collaboration.choices.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {nativeMode && (
+          <button type="button" className="text-button" onClick={() => open("mode")}>
+            Mode
+          </button>
+        )}
         {commands.length > 0 && (
           <button type="button" className="text-button" onClick={() => open("commands")}>
             Commands
           </button>
         )}
       </div>
+      {controls?.collaboration?.requested && (
+        <p className="controls-current" role="status">
+          Collaboration choice requested for the next prompt.
+        </p>
+      )}
+      {!panel && error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
       {panel && (
         <div className="controls-overlay">
           <section
@@ -148,7 +206,11 @@ export function SessionTools({
           >
             <header>
               <h2 id="session-controls-title">
-                {panel === "model" ? "Model and effort" : "Slash commands"}
+                {panel === "model"
+                  ? "Model and effort"
+                  : panel === "mode"
+                    ? "Execution mode"
+                    : "Slash commands"}
               </h2>
               <button
                 type="button"
@@ -164,7 +226,37 @@ export function SessionTools({
                 {error || loadError}
               </p>
             )}
-            {panel === "model" ? (
+            {panel === "mode" && nativeMode ? (
+              <div className="controls-stack">
+                {modeLabel && (
+                  <p className="controls-current">
+                    Effective mode <strong>{modeLabel}</strong>
+                  </p>
+                )}
+                {saving && <p role="status">Waiting for the runtime to confirm the change.</p>}
+                <ul className="control-results" aria-label="Runtime modes">
+                  {nativeMode.choices.map(({ value, label, description }) => (
+                    <li key={value}>
+                      <button
+                        type="button"
+                        aria-pressed={value === nativeMode.current}
+                        disabled={disabled || saving}
+                        onClick={() =>
+                          void update({
+                            kind: "mode",
+                            value,
+                            expectedRevision: nativeMode.revision,
+                          })
+                        }
+                      >
+                        <strong>{label}</strong>
+                        {description && <span>{description}</span>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : panel === "model" ? (
               <>
                 {model ? (
                   <>

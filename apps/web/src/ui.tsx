@@ -4,11 +4,14 @@ import type {
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
+import type { CodexExecutionSettings } from "@remote-agent-console/contracts";
 import { type CloudCreate, cloudIsWorking } from "@remote-agent-console/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { AppearancePanel, presentation, runtimeName, useAppearance } from "./appearance";
 import { CloudCreation, cloudStateText } from "./cloud-ui";
+import { CodexLaunchSettings } from "./codex-launch-settings";
 import { SessionWorkspace } from "./session-workspace";
+import { UpdatesPanel } from "./updates-panel";
 import {
   authenticationRequiredEvent,
   client,
@@ -134,6 +137,7 @@ export function App() {
     runtimeId: string,
     nativeSessionId?: string,
     execution?: CloudCreate,
+    codexExecution?: CodexExecutionSettings,
   ) {
     if (createPending) return;
     setCreatePending(true);
@@ -145,6 +149,7 @@ export function App() {
         runtimeId,
         ...(nativeSessionId ? { nativeSessionId } : {}),
         ...(execution ? { execution } : {}),
+        ...(codexExecution && { codexExecution }),
       });
       setSessions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
       setCreating(false);
@@ -246,7 +251,10 @@ export function App() {
           )}
           {view === "runtimes" && <RuntimesPanel runtimes={runtimes} />}
           {view === "appearance" && (
-            <AppearancePanel value={settings} onChange={setSettings} runtimes={runtimes} />
+            <>
+              <AppearancePanel value={settings} onChange={setSettings} runtimes={runtimes} />
+              <UpdatesPanel />
+            </>
           )}
           {view === "sessions" && (
             <>
@@ -405,8 +413,8 @@ export function App() {
             setCreating(false);
             setError("");
           }}
-          onCreate={(projectId, runtimeId, nativeSessionId, execution) =>
-            void createSession(projectId, runtimeId, nativeSessionId, execution)
+          onCreate={(projectId, runtimeId, nativeSessionId, execution, codexExecution) =>
+            void createSession(projectId, runtimeId, nativeSessionId, execution, codexExecution)
           }
         />
       )}
@@ -531,6 +539,7 @@ function CreateSessionDialog({
     runtimeId: string,
     nativeSessionId?: string,
     execution?: CloudCreate,
+    codexExecution?: CodexExecutionSettings,
   ): void;
 }) {
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
@@ -542,6 +551,7 @@ function CreateSessionDialog({
     available.find((runtime) => runtime.installed && runtime.capabilities.sessions.create) ??
     available[0];
   const [runtimeId, setRuntimeId] = useState(initialRuntime?.id ?? "");
+  const [codexExecution, setCodexExecution] = useState<CodexExecutionSettings>();
   const [location, setLocation] = useState<"local" | "cloud">(
     initialRuntime?.id === "command-code" && !initialRuntime.installed ? "cloud" : "local",
   );
@@ -676,9 +686,22 @@ function CreateSessionDialog({
             onSubmit={(event) => {
               event.preventDefault();
               if (projectId && runtimeId && canCreateLocal && !pending)
-                onCreate(projectId, runtimeId, browsing && nativeId ? nativeId : undefined);
+                onCreate(
+                  projectId,
+                  runtimeId,
+                  browsing && nativeId ? nativeId : undefined,
+                  undefined,
+                  runtimeId === "codex" ? codexExecution : undefined,
+                );
             }}
           >
+            {runtimeId === "codex" && (
+              <CodexLaunchSettings
+                value={codexExecution}
+                onChange={setCodexExecution}
+                disabled={pending}
+              />
+            )}
             {canResume && (
               <button
                 type="button"

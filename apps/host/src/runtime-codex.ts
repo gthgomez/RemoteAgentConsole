@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import type {
-  NativeSessionSummary,
-  RuntimeCapabilities,
-  SessionControls,
-  ToolDetails,
+import {
+  type CodexExecutionSettings,
+  codexExecutionSettingsSchema,
+  type NativeSessionSummary,
+  type RuntimeCapabilities,
+  type SessionControls,
+  type ToolDetails,
 } from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
@@ -53,6 +55,10 @@ type ThreadResult = {
   thread: Thread;
   model: string;
   reasoningEffort?: string | null;
+  approvalPolicy?: unknown;
+  approvalsReviewer?: unknown;
+  sandbox?: { type?: string };
+  collaborationMode?: { mode?: string } | null;
 };
 type CodexModel = {
   model: string;
@@ -129,13 +135,18 @@ export function createCodexAdapter(
       let created = false;
       return {
         capabilities: codexCapabilities,
-        async createSession(nativeSessionId) {
+        async createSession(nativeSessionId, requested) {
           if (created) throw new Error("Codex connection already has a thread");
           created = true;
-          const security = { cwd, approvalPolicy: "on-request", sandbox: "workspace-write" };
+          const security = {
+            cwd,
+            approvalPolicy: requested?.approvalPolicy ?? "on-request",
+            sandbox: requested?.sandbox ?? "workspace-write",
+            ...(requested && { approvalsReviewer: requested.approvalReviewer }),
+          };
           if (!nativeSessionId) {
             const started = await rpc.request<ThreadResult>("thread/start", security);
-            return codexSession(rpc, started);
+            return codexSession(rpc, started, confirmedCodexExecution(started, requested));
           }
           const { thread: existing } = await rpc.request<{ thread: Thread }>("thread/read", {
             threadId: nativeSessionId,
@@ -151,7 +162,7 @@ export function createCodexAdapter(
           });
           if (!(await matchesProject(resumed.thread.cwd, cwd)))
             throw new Error("Codex thread project changed");
-          return codexSession(rpc, resumed);
+          return codexSession(rpc, resumed, confirmedCodexExecution(resumed, requested));
         },
         close: () => rpc.close(),
       };
@@ -264,12 +275,50 @@ function toolEvent(item: Item, turnId: string, started: boolean): RuntimeEvent |
   };
 }
 
-function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
+function confirmedCodexExecution(
+  result: ThreadResult,
+  requested?: CodexExecutionSettings,
+): CodexExecutionSettings | undefined {
+  const sandbox = {
+    readOnly: "read-only",
+    workspaceWrite: "workspace-write",
+    dangerFullAccess: "danger-full-access",
+  } as const;
+  const type = result.sandbox?.type;
+  const parsed = codexExecutionSettingsSchema.safeParse({
+    sandbox:
+      type && Object.hasOwn(sandbox, type) ? sandbox[type as keyof typeof sandbox] : undefined,
+    approvalPolicy: result.approvalPolicy,
+    approvalReviewer:
+      result.approvalsReviewer === "guardian_subagent" ? "auto_review" : result.approvalsReviewer,
+  });
+  const effective = parsed.success ? parsed.data : undefined;
+  if (
+    requested &&
+    (!effective ||
+      effective.sandbox !== requested.sandbox ||
+      effective.approvalPolicy !== requested.approvalPolicy ||
+      effective.approvalReviewer !== requested.approvalReviewer)
+  ) {
+    throw new Error("Codex did not confirm the requested execution settings");
+  }
+  return effective;
+}
+
+function codexSession(
+  rpc: CodexRpc,
+  result: ThreadResult,
+  codexExecution: CodexExecutionSettings | undefined,
+): RuntimeSession {
   const { thread } = result;
   let model = result.model;
   let effort = result.reasoningEffort ?? undefined;
   let overrides: { model?: string; effort?: string } = {};
   let catalog: Promise<CodexModel[]> | undefined;
+  let requestedCollaboration: string | undefined;
+  let confirmedCollaboration = result.collaborationMode?.mode;
+  let collaborationRevision = 0;
+  let collaborationCatalog: Promise<{ value: string; label: string }[]> | undefined;
   async function getControls(): Promise<SessionControls> {
     catalog ??= rpc
       .request<{ data: CodexModel[] }>("model/list", { includeHidden: false, limit: 60 })
@@ -280,7 +329,17 @@ function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
           throw error;
         },
       );
-    const models = await catalog;
+    collaborationCatalog ??= rpc
+      .request<{ data: { mode?: string | null; name: string }[] }>("collaborationMode/list", {})
+      .then(({ data }) =>
+        data.flatMap(({ mode, name }) =>
+          (mode === "plan" || mode === "default") && typeof name === "string" && name.trim()
+            ? [{ value: mode, label: name.trim().slice(0, 120) }]
+            : [],
+        ),
+      )
+      .catch(() => []);
+    const [models, collaborationChoices] = await Promise.all([catalog, collaborationCatalog]);
     const currentModel = models.find((choice) => choice.model === model);
     const efforts =
       currentModel?.supportedReasoningEfforts?.map(({ reasoningEffort }) => ({
@@ -304,6 +363,15 @@ function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
             },
           }
         : {}),
+      ...(codexExecution && { codexExecution }),
+      ...(collaborationChoices.length > 0 && {
+        collaboration: {
+          choices: collaborationChoices,
+          revision: collaborationRevision,
+          ...(requestedCollaboration && { requested: requestedCollaboration }),
+          ...(confirmedCollaboration && { confirmed: confirmedCollaboration }),
+        },
+      }),
       commands: [compact],
     };
   }
@@ -435,9 +503,22 @@ function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
       return () => listeners.delete(listener);
     },
     getControls,
-    async setControl({ kind, value }) {
+    async setControl(input) {
+      const { kind, value } = input;
       if (active || lost) throw new Error("Codex is busy or disconnected");
       const controls = await getControls();
+      if (input.kind === "collaboration") {
+        if (
+          input.expectedRevision !== collaborationRevision ||
+          !controls.collaboration?.choices.some((choice) => choice.value === value)
+        ) {
+          throw new Error("The collaboration selection is unavailable or stale");
+        }
+        requestedCollaboration = value;
+        collaborationRevision += 1;
+        return getControls();
+      }
+      if (kind === "mode") throw new Error("This runtime does not expose an ACP mode");
       if (!controls[kind]?.choices.some((choice) => choice.value === value))
         throw new Error("Setting is unavailable for this session");
       if (kind === "model") {
@@ -456,6 +537,7 @@ function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
       if (active || lost) throw new Error("Codex is busy or disconnected");
       active = true;
       seenRequests.clear();
+      const collaboration = text === "/compact" ? undefined : requestedCollaboration;
       const request =
         text === "/compact"
           ? rpc.request<{ turn?: Turn }>("thread/compact/start", { threadId: thread.id })
@@ -463,11 +545,26 @@ function codexSession(rpc: CodexRpc, result: ThreadResult): RuntimeSession {
               threadId: thread.id,
               input: [{ type: "text", text, text_elements: [] }],
               ...overrides,
+              ...(collaboration && {
+                collaborationMode: {
+                  mode: collaboration,
+                  settings: {
+                    model,
+                    reasoning_effort: effort ?? null,
+                    developer_instructions: null,
+                  },
+                },
+              }),
             });
       starting = request;
       void request.then(
         ({ turn }) => {
           if (starting === request && active && turn) activeId ??= turn.id;
+          if (starting === request && collaboration) {
+            confirmedCollaboration = collaboration;
+            requestedCollaboration = undefined;
+            collaborationRevision += 1;
+          }
         },
         () => {
           if (starting !== request || !active) return;
