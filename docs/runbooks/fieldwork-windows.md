@@ -85,8 +85,8 @@ For a live acceptance test, use an approved disposable GitHub repository or bran
 
 Use separate local paths for the source checkout, installation, and persistent data. The installation
 contains the independent supervisor and versioned releases. Initialize with a fresh data directory.
-Supervised upgrades then preserve its database and project configuration. Adoption of an existing
-unmanaged database requires a separately qualified migration and recovery path.
+Supervised upgrades then preserve its database and project configuration. The initial bootstrap
+requires fresh managed state, including for the disposable legacy import below.
 
 Stage a reviewed commit with the pinned package manager and a supported Node version. Run these
 commands from the source checkout with the absolute installation and data paths chosen for this host.
@@ -105,6 +105,40 @@ node distribution/fieldwork-supervisor.mjs initialize $installation $dataDirecto
 $supervisor = Join-Path $installation 'supervisor/fieldwork-supervisor.mjs'
 node $supervisor run $installation
 ```
+
+### Disposable legacy adoption
+
+The offline import command is a separate path for an explicitly selected e96361b source. Use it
+with disposable state and alternate ports while first handoff and rollback to the original
+installation remain unqualified. Initialize a fresh managed data directory and leave its worker
+stopped. Stop the disposable legacy host cleanly. Its ready marker and SQLite sidecars must be gone.
+
+    node $supervisor adopt-legacy $installation $legacyDataDirectory $legacyPort e96361bc9c3ee6ec8070556c123ff21f5675a21d
+    node $supervisor recover $installation
+
+Run the first command in a local interactive owner terminal. The revision is the owner's
+attestation of which legacy host was stopped. The supervisor checks the source paths, free ports,
+closed SQLite files, expected schema, and copy integrity. It prepares a SQLite backup and exact
+project allowlist while leaving the original files untouched. Repeat the same owner selection to
+resume interrupted preparation. Recovery installs the prepared copies and keeps API traffic held
+until it verifies the database, project allowlist, and release.
+
+If held startup fails before commit, the supervisor records the blocked import and stops only the
+identified managed host. A later recovery finishes pending cleanup without starting that host again.
+An owner can also explicitly abandon a pre-commit import in the local terminal.
+
+    node $supervisor abort-legacy $installation e96361bc9c3ee6ec8070556c123ff21f5675a21d
+    node $supervisor recover $installation
+
+Wait for local status to show failed validation and a completed rollback. This confirms the
+managed candidate released its listener. Start the untouched disposable legacy installation from
+its original checkout and data path, then verify it is serving and accepts the existing pairing.
+
+    pwsh -NoProfile -File $legacyLauncher Start -DataDirectory $legacyDataDirectory -Port $legacyPort
+
+Restart the original only before a managed commit. The abort command refuses after commit, and the
+unchanged original lacks any work accepted by the managed host after activation. The supervisor does not change network routing or restart the original itself. Use a fresh managed
+target to retry an abandoned import.
 
 Authorize the staged candidate once in a local interactive owner terminal. An engineering agent
 can record the request from any local harness using the installation root in its

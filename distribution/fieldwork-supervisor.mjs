@@ -468,10 +468,15 @@ async function start(artifact, data, localPort, hold, layout) {
   return ready(data, localPort, artifact);
 }
 
-async function stop(artifact, data, localPort, expectedRevision = artifact.id) {
+async function stop(artifact, data, localPort, expectedRevision = artifact.id, expectedOwner) {
   if (await quarantineOfflineMarker(data, localPort)) return;
   const owner = marker(data, localPort, expectedRevision);
-  if (!owner || !alive(owner.pid)) {
+  if (
+    !owner ||
+    !alive(owner.pid) ||
+    (expectedOwner &&
+      (owner.instance !== expectedOwner.instance || owner.pid !== expectedOwner.pid))
+  ) {
     throw new Error("Refusing to stop an unrecognized Fieldwork listener");
   }
   // The packaged launcher independently proves that the listener belongs to the recorded PID.
@@ -519,7 +524,9 @@ function integrity(dbFile) {
 async function makeBackup(dbFile, destination) {
   const database = new DatabaseSync(plainPath(dbFile), { readOnly: true });
   try {
-    const temporary = `${destination}.${randomUUID()}.pending`;
+    // SQLite may append internal suffixes to the pathname on Windows.
+    const temporary = join(dirname(destination), `${randomUUID()}.sqlite`);
+    closeSync(openSync(temporary, "wx"));
     await sqliteBackup(database, temporary);
     integrity(temporary);
     const fd = openSync(temporary, "r+");
@@ -635,6 +642,345 @@ async function initialize(layout, data, productionPort, validationPort, id) {
   });
 }
 
+const legacyRevision = "e96361bc9c3ee6ec8070556c123ff21f5675a21d";
+
+function adoptionInProgress(state) {
+  return state.adoption && state.adoption.phase !== "completed";
+}
+
+async function unchangedLegacy(config, evidence, heldPort) {
+  const { source, sourcePort } = evidence;
+  if (
+    realpathSync.native(plainPath(source)) !== source ||
+    within(source, config.data) ||
+    within(config.data, source) ||
+    within(source, config.root) ||
+    within(config.root, source)
+  ) {
+    throw new Error(
+      "Legacy source, managed data and installation must be separate canonical paths",
+    );
+  }
+  for (const name of [
+    "host.json",
+    "fieldwork-installation.json",
+    "host.sqlite-wal",
+    "host.sqlite-shm",
+    "host.sqlite-journal",
+  ]) {
+    if (existsSync(plainPath(join(source, name)))) {
+      throw new Error("Stop and close the selected legacy Fieldwork database before importing");
+    }
+  }
+  for (const candidate of new Set([sourcePort, config.productionPort, config.validationPort])) {
+    if (candidate !== heldPort && (await listening(candidate))) {
+      throw new Error("Stop the selected legacy host and free the managed ports before importing");
+    }
+  }
+  const database = plainPath(join(source, "host.sqlite"));
+  const projects = plainPath(join(source, "projects.json"));
+  const projectsFile = lstatSync(projects);
+  if (!lstatSync(database).isFile() || !projectsFile.isFile() || projectsFile.size > 1024 * 1024) {
+    throw new Error("Legacy import requires plain host.sqlite and projects.json files");
+  }
+  const databaseDigest = await hash(database);
+  const projectsDigest = await hash(projects);
+  if (
+    evidence.databaseDigest &&
+    (databaseDigest !== evidence.databaseDigest || projectsDigest !== evidence.projectsDigest)
+  ) {
+    throw new Error("The stopped legacy files changed after the owner selected them");
+  }
+  return { ...evidence, databaseDigest, projectsDigest };
+}
+
+function adoptionPaths(layout, transaction) {
+  const folder = plainPath(join(layout.control, "legacy-import", transaction.nonce));
+  return {
+    folder,
+    database: plainPath(join(folder, "validated.sqlite")),
+    projects: plainPath(join(folder, "projects.json")),
+  };
+}
+
+function assertLegacyFormat(snapshot) {
+  integrity(snapshot);
+  const database = new DatabaseSync(snapshot, { readOnly: true });
+  try {
+    for (const [table, columns] of [
+      ["projects", ["id", "display_name", "path"]],
+      ["sessions", ["id", "summary_json"]],
+      ["turns", ["id", "session_id", "status"]],
+      ["events", ["session_id", "sequence", "event_json"]],
+      ["idempotency_keys", ["request_key", "fingerprint", "status_code"]],
+      ["permissions", ["permission_id", "options_json", "resolved"]],
+      ["devices", ["id", "credential_hash", "revoked_at"]],
+      ["pairings", ["code_hash", "expires_at"]],
+    ]) {
+      const schema = database.prepare("SELECT name FROM pragma_table_info(?)").all(table);
+      if (!columns.every((column) => schema.some(({ name }) => column === name))) {
+        throw new Error("The database does not have the expected legacy Fieldwork schema");
+      }
+    }
+  } finally {
+    database.close();
+  }
+}
+
+async function installVerifiedCopy(source, target, expected, exclusive = false) {
+  if (exclusive && existsSync(target)) {
+    if ((await hash(target)) !== expected)
+      throw new Error("The managed import destination changed");
+    return;
+  }
+  const temporary = plainPath(`${target}.${randomUUID()}.pending`);
+  let copied = false;
+  try {
+    copyFileSync(source, temporary, constants.COPYFILE_EXCL);
+    copied = true;
+    if ((await hash(temporary)) !== expected)
+      throw new Error("Legacy import bytes changed while copying");
+    const fd = openSync(temporary, "r+");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (exclusive) linkSync(temporary, plainPath(target));
+    else renameSync(temporary, plainPath(target));
+  } finally {
+    if (copied && existsSync(temporary)) unlinkSync(temporary);
+  }
+}
+
+async function prepareLegacyCopy(layout, config, selectedSource, sourcePort) {
+  const state = requireJournal(layout);
+  const source = realpathSync.native(plainPath(selectedSource));
+  if (state.pending || state.previous || state.lastResult) {
+    throw new Error("Legacy adoption requires a fresh managed installation");
+  }
+  const existing = state.adoption;
+  if (existing && (existing.source !== source || existing.sourcePort !== sourcePort)) {
+    throw new Error("This managed installation already has a different legacy adoption");
+  }
+  if (existing && existing.phase !== "copying") {
+    return { status: existing.phase, revision: state.current.id };
+  }
+  if (hasLegacyDatabase(config.data) || existsSync(join(config.data, "projects.json"))) {
+    throw new Error("The managed adoption destination must be unused");
+  }
+  const transaction = existing ?? {
+    nonce: randomUUID(),
+    phase: "copying",
+    revision: state.current.id,
+    ...(await unchangedLegacy(config, { source, sourcePort })),
+  };
+  state.adoption = transaction;
+  writeJson(layout.journal, state);
+
+  const staged = adoptionPaths(layout, transaction);
+  mkdirSync(staged.folder, { recursive: true });
+  // Freeze the stopped input by byte-copying it before opening SQLite. Even a read-only
+  // SQLite connection to a WAL-mode database can create sidecars in its directory.
+  const frozen = plainPath(join(staged.folder, `source-${randomUUID()}.sqlite`));
+  closeSync(openSync(frozen, "wx"));
+  try {
+    await unchangedLegacy(config, transaction);
+    await installVerifiedCopy(join(source, "host.sqlite"), frozen, transaction.databaseDigest);
+    await installVerifiedCopy(
+      join(source, "projects.json"),
+      staged.projects,
+      transaction.projectsDigest,
+    );
+    await unchangedLegacy(config, transaction);
+    const projectText = readFileSync(staged.projects, "utf8");
+    if (Buffer.byteLength(projectText) > 1024 * 1024) {
+      throw new Error("The selected legacy project allowlist exceeds its size limit");
+    }
+    const projects = JSON.parse(projectText.replace(/^\uFEFF/, ""));
+    if (
+      !Array.isArray(projects) ||
+      projects.some(
+        (project) =>
+          typeof project?.id !== "string" ||
+          typeof project.displayName !== "string" ||
+          typeof project.path !== "string" ||
+          !isAbsolute(project.path),
+      )
+    ) {
+      throw new Error("The selected legacy project allowlist is invalid");
+    }
+    assertLegacyFormat(frozen);
+    transaction.snapshotDigest = await makeBackup(frozen, staged.database);
+    await unchangedLegacy(config, transaction);
+    transaction.phase = "prepared";
+    writeJson(layout.journal, state);
+    publicStatus(layout, state);
+    return { status: "prepared", revision: state.current.id };
+  } finally {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      const file = frozen + suffix;
+      if (existsSync(file)) unlinkSync(file);
+    }
+  }
+}
+
+function legacyFootprint(dbFile, cutoff) {
+  const database = new DatabaseSync(plainPath(dbFile), { readOnly: true });
+  try {
+    // Verify the held migration without returning any device credential or pairing hashes.
+    const counts = database
+      .prepare(
+        "SELECT (SELECT COUNT(*) FROM sessions) AS sessions, " +
+          "(SELECT COUNT(*) FROM devices) AS devices, " +
+          "(SELECT COUNT(*) FROM devices WHERE revoked_at IS NOT NULL) AS revoked, " +
+          "(SELECT COUNT(*) FROM pairings WHERE expires_at > ?) AS active_pairings",
+      )
+      .get(cutoff);
+    return JSON.stringify(counts);
+  } finally {
+    database.close();
+  }
+}
+
+async function finishBlockedLegacy(layout, config, state) {
+  const transaction = state.adoption;
+  const { data, productionPort } = config;
+  if (transaction.cleanup === "complete") {
+    const late = marker(data, productionPort, state.current.id);
+    if (!late || !alive(late.pid)) return state;
+    // A launch attempt owned by an interrupted supervisor may publish a ready
+    // record later. Resume cleanup using the same exact marker and lease checks.
+    transaction.cleanup = "pending";
+    writeJson(layout.journal, state);
+    publicStatus(layout, state);
+  }
+  if (!(await quarantineOfflineMarker(data, productionPort))) {
+    let managedOwner = false;
+    try {
+      await locked(databaseOwnerPath(data), () => {});
+    } catch (error) {
+      if (!(error instanceof OwnershipBusy)) throw error;
+      managedOwner = true;
+    }
+    // A free managed lease means no managed host needs stopping even if the
+    // original or another process has already reclaimed this port.
+    if (managedOwner) {
+      const observed = marker(data, productionPort, state.current.id);
+      if (
+        !transaction.attempted ||
+        !observed ||
+        (transaction.owner &&
+          (observed.instance !== transaction.owner.instance ||
+            observed.pid !== transaction.owner.pid))
+      ) {
+        throw new Error("Waiting for the exact held Fieldwork host before cleanup");
+      }
+      transaction.owner = observed;
+      writeJson(layout.journal, state);
+      // Stop only needs the launcher verified before Start. Candidate asset
+      // verification can have failed, so it cannot gate access to cleanup.
+      const id = revision(state.current.id);
+      const directory = plainPath(join(layout.root, "releases", id));
+      await stop(
+        {
+          id,
+          directory,
+          launcher: plainPath(join(directory, "scripts", "fieldwork.ps1")),
+          launcherDigest: transaction.launcherDigest,
+        },
+        data,
+        productionPort,
+        id,
+        observed,
+      );
+    }
+  }
+  transaction.cleanup = "complete";
+  writeJson(layout.journal, state);
+  publicStatus(layout, state);
+  return state;
+}
+
+async function blockLegacy(layout, config, state, reason) {
+  const transaction = state.adoption;
+  if (["committed", "completed"].includes(transaction.phase)) {
+    throw new Error("Legacy startup is forbidden after the managed import commits");
+  }
+  if (transaction.phase !== "blocked") {
+    transaction.phase = "blocked";
+    transaction.cleanup = "pending";
+    transaction.failure = reason;
+    writeJson(layout.journal, state);
+    publicStatus(layout, state);
+  }
+  return finishBlockedLegacy(layout, config, state);
+}
+
+async function bootstrapLegacy(layout, config, state, current) {
+  const transaction = state.adoption;
+  const staged = adoptionPaths(layout, transaction);
+  const { data, productionPort } = config;
+  const save = () => {
+    writeJson(layout.journal, state);
+    publicStatus(layout, state);
+  };
+  const targetDatabase = plainPath(join(data, "host.sqlite"));
+  const targetProjects = plainPath(join(data, "projects.json"));
+  if (transaction.phase === "blocked") return finishBlockedLegacy(layout, config, state);
+  if (transaction.phase === "copying") {
+    throw new Error("Repeat the owner-selected adopt-legacy action to finish preparing the import");
+  }
+  if (transaction.phase === "prepared") {
+    await locked(databaseOwnerPath(data), async () => {
+      await unchangedLegacy(config, transaction);
+      await installVerifiedCopy(staged.database, targetDatabase, transaction.snapshotDigest, true);
+      await installVerifiedCopy(staged.projects, targetProjects, transaction.projectsDigest, true);
+      transaction.phase = "holding";
+      save();
+    });
+  }
+  if (transaction.phase === "holding") {
+    try {
+      if (await listening(productionPort)) {
+        const existing = await ready(data, productionPort, current);
+        await requireHold(data, productionPort, current, existing);
+        await unchangedLegacy(config, transaction, productionPort);
+      } else {
+        await unchangedLegacy(config, transaction);
+      }
+      transaction.attempted = true;
+      transaction.launcherDigest = current.launcherDigest;
+      save();
+      const owner = await start(current, data, productionPort, true, layout);
+      transaction.owner = owner;
+      save();
+      await requireHold(data, productionPort, current, owner);
+      await unchangedLegacy(config, transaction, productionPort);
+      integrity(targetDatabase);
+      const cutoff = Date.now();
+      if (legacyFootprint(staged.database, cutoff) !== legacyFootprint(targetDatabase, cutoff)) {
+        throw new Error("The held migration changed legacy session, pairing or device counts");
+      }
+      if ((await hash(targetProjects)) !== transaction.projectsDigest) {
+        throw new Error("The imported project allowlist changed during held bootstrap");
+      }
+      transaction.phase = "committed";
+      save();
+    } catch (error) {
+      if (transaction.phase === "committed") throw error;
+      return blockLegacy(layout, config, state, String(error.message).slice(0, 300));
+    }
+  }
+  if (transaction.phase === "committed") {
+    const owner = await start(current, data, productionPort, true, layout);
+    await unlockCommitted(data, productionPort, current, owner);
+    transaction.phase = "completed";
+    save();
+  }
+  return state;
+}
+
 function validReleaseRecord(record) {
   return revisionPattern.test(record?.id) && digestPattern.test(record?.manifestDigest);
 }
@@ -654,6 +1000,27 @@ function requireJournal(layout) {
       !["pending", "passed", "failed"].includes(journal.lastResult.validation))
   ) {
     throw new Error("The last update result is invalid");
+  }
+  const adoption = journal.adoption;
+  if (
+    adoption &&
+    (!instancePattern.test(adoption.nonce) ||
+      !["copying", "prepared", "holding", "committed", "completed", "blocked"].includes(
+        adoption.phase,
+      ) ||
+      typeof adoption.source !== "string" ||
+      adoption.sourcePort !== port(adoption.sourcePort) ||
+      !digestPattern.test(adoption.databaseDigest) ||
+      !digestPattern.test(adoption.projectsDigest) ||
+      (!["copying", "blocked"].includes(adoption.phase) &&
+        !digestPattern.test(adoption.snapshotDigest)) ||
+      (adoption.phase === "blocked" && !["pending", "complete"].includes(adoption.cleanup)) ||
+      (adoption.attempted === true && !digestPattern.test(adoption.launcherDigest)) ||
+      !revisionPattern.test(adoption.revision) ||
+      (adoption.phase !== "completed" &&
+        (adoption.revision !== journal.current.id || journal.pending)))
+  ) {
+    throw new Error("The legacy adoption journal is invalid");
   }
   const pending = journal.pending;
   if (!pending) return journal;
@@ -718,8 +1085,29 @@ async function boundRelease(layout, record, rememberInstalled = false) {
 }
 
 function publicStatus(layout, state, override) {
-  const id = state.pending?.id ?? state.lastResult?.revision ?? null;
-  const phase = override ?? state.pending?.phase ?? state.lastResult?.status ?? "idle";
+  const adoption = adoptionInProgress(state) ? state.adoption : undefined;
+  const completedAdoption = state.adoption?.phase === "completed" ? state.adoption : undefined;
+  const id =
+    adoption?.revision ??
+    state.pending?.id ??
+    state.lastResult?.revision ??
+    completedAdoption?.revision ??
+    null;
+  const adoptionPhase =
+    adoption &&
+    {
+      copying: "validating",
+      prepared: "activating",
+      holding: "activating",
+      committed: "committed",
+      blocked: adoption.cleanup === "complete" ? "rolled-back" : "recovery-needed",
+    }[adoption.phase];
+  const phase =
+    override ??
+    adoptionPhase ??
+    state.pending?.phase ??
+    state.lastResult?.status ??
+    (completedAdoption ? "activated" : "idle");
   const status = {
     schemaVersion: 1,
     installedRevision: state.current.id,
@@ -727,7 +1115,14 @@ function publicStatus(layout, state, override) {
     phase,
   };
   if (id) {
-    status.validation = state.pending?.validation ?? state.lastResult?.validation ?? "pending";
+    status.validation = adoption
+      ? ({
+          committed: "passed",
+          blocked: "failed",
+        }[adoption.phase] ?? "pending")
+      : (state.pending?.validation ??
+        state.lastResult?.validation ??
+        (completedAdoption ? "passed" : "pending"));
   }
   const before = read(layout.status);
   if (before && JSON.stringify({ ...before, updatedAt: undefined }) === JSON.stringify(status)) {
@@ -742,7 +1137,15 @@ async function step(layout, config, recovery = false) {
     writeJson(layout.journal, state);
     publicStatus(layout, state);
   };
-  const current = await boundRelease(layout, state.current, true);
+  if (state.adoption?.phase === "blocked") return finishBlockedLegacy(layout, config, state);
+  let current;
+  try {
+    current = await boundRelease(layout, state.current, true);
+  } catch (error) {
+    if (state.adoption?.phase !== "holding") throw error;
+    return blockLegacy(layout, config, state, String(error.message).slice(0, 300));
+  }
+  if (adoptionInProgress(state)) return bootstrapLegacy(layout, config, state, current);
   const data = config.data;
   const livePort = config.productionPort;
   const database = plainPath(join(data, "host.sqlite"));
@@ -937,6 +1340,15 @@ function submit(layout, config, action, artifact) {
   return { ...record, status: action === "authorize" ? "authorized" : "requested" };
 }
 
+async function prepareLegacy(root, selectedSource, sourcePort) {
+  const layout = dirs(plainPath(root));
+  const config = configuration(layout);
+  checkInstalled(layout);
+  return locked(join(layout.control, "worker.sqlite"), () =>
+    prepareLegacyCopy(layout, config, plainPath(selectedSource), port(sourcePort)),
+  );
+}
+
 async function main([action, root, ...args]) {
   const layout = dirs(plainPath(root));
   if (action === "initialize" && args.length === 4) {
@@ -951,6 +1363,31 @@ async function main([action, root, ...args]) {
     }
     const artifact = await release(layout.root, revision(args[0]));
     return submit(layout, config, action, artifact);
+  }
+  if (action === "adopt-legacy" && args.length === 3) {
+    if (args[2] !== legacyRevision) {
+      throw new Error(
+        "Confirm the explicitly stopped e96361b legacy host by selecting its exact revision",
+      );
+    }
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error("Select the stopped legacy host in an interactive owner terminal");
+    }
+    return prepareLegacy(layout.root, args[0], args[1]);
+  }
+  if (action === "abort-legacy" && args.length === 1) {
+    if (args[0] !== legacyRevision || !process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error("Select the exact legacy revision in an interactive owner terminal");
+    }
+    return locked(join(layout.control, "worker.sqlite"), async () => {
+      const state = requireJournal(layout);
+      if (!state.adoption) throw new Error("This installation has no legacy import");
+      if (["committed", "completed"].includes(state.adoption.phase)) {
+        throw new Error("Legacy startup is forbidden after the managed import commits");
+      }
+      await blockLegacy(layout, config, state, "The owner aborted the legacy import");
+      return read(layout.status);
+    });
   }
   if ((action === "run" || action === "recover") && args.length === 0) {
     return locked(join(layout.control, "worker.sqlite"), async () => {
@@ -982,12 +1419,20 @@ async function main([action, root, ...args]) {
       }
     });
   }
-  throw new Error("Use initialize, status, authorize, request, run, or recover");
+  throw new Error(
+    "Use initialize, adopt-legacy, abort-legacy, status, authorize, request, run, or recover",
+  );
 }
 
-main(process.argv.slice(2))
-  .then((output) => console.log(JSON.stringify(output, null, 2)))
-  .catch((error) => {
-    console.error("Fieldwork supervisor:", error.message);
-    process.exitCode = 1;
-  });
+if (
+  process.argv[1] &&
+  existsSync(process.argv[1]) &&
+  realpathSync.native(process.argv[1]) === realpathSync.native(sourceFile)
+) {
+  main(process.argv.slice(2))
+    .then((output) => console.log(JSON.stringify(output, null, 2)))
+    .catch((error) => {
+      console.error("Fieldwork supervisor:", error.message);
+      process.exitCode = 1;
+    });
+}
