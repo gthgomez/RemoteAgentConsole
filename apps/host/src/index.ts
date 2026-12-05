@@ -458,6 +458,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     const includeActivity = request.headers[activityPresentationHeader] === "1";
     const result = runtimesResponseSchema.parse({
       runtimes: (await options.supervisor.runtimes()).map((runtime) => {
+        if (!includeActivity && !optedIn(request) && runtime.installed) {
+          const { appearance: _appearance, authentication: _authentication, ...legacy } = runtime;
+          return runtimeSummarySchema.parse(legacy);
+        }
         if (!includeActivity && runtime.installed && runtime.appearance) {
           const {
             reducedMotion: _reducedMotion,
@@ -469,7 +473,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return runtimeSummarySchema.parse(runtime);
       }),
     });
-    return reply.header("vary", activityPresentationHeader).send(result);
+    return reply.header("vary", `${activityPresentationHeader}, ${cloudHeader}`).send(result);
   });
 
   app.get<{ Params: { runtimeId: string }; Querystring: { projectId?: string } }>(
@@ -556,12 +560,21 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     cloudSessions?.refreshDashboard(entries);
     return reply.header("vary", cloudHeader).send(
       sessionsResponseSchema.parse({
-        sessions: entries.map(summary),
+        sessions: entries.map((stored) =>
+          optedIn(request) ? summary(stored) : legacySession(summary(stored)),
+        ),
       }),
     );
   });
 
-  app.post("/api/v1/sessions", async (request, reply) => {
+  const createdPayload = async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+    if (reply.statusCode !== 201) return payload;
+    reply.header("vary", cloudHeader);
+    return optedIn(request)
+      ? payload
+      : { session: legacySession(sessionResponseSchema.parse(payload).session) };
+  };
+  app.post("/api/v1/sessions", { preSerialization: createdPayload }, async (request, reply) => {
     const parsed = createSessionRequestSchema.safeParse(request.body);
     if (!parsed.success)
       return reply.code(400).send(emptyError("validation_error", "Invalid session request"));
@@ -804,9 +817,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      return reply
-        .header("vary", cloudHeader)
-        .send(sessionResponseSchema.parse({ session: summary(stored) }));
+      return reply.header("vary", cloudHeader).send(
+        sessionResponseSchema.parse({
+          session: optedIn(request) ? summary(stored) : legacySession(summary(stored)),
+        }),
+      );
     },
   );
 
@@ -1343,6 +1358,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   );
 
   return app;
+}
+
+function legacySession(session: SessionSummary): SessionSummary {
+  const {
+    title: _title,
+    nativeSessionId: _nativeId,
+    nativeOrigin: _nativeOrigin,
+    cloud: _cloud,
+    ...legacy
+  } = session;
+  return legacy;
 }
 
 // An installed PWA can keep its previous bundle open during a host upgrade.

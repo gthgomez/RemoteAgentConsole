@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cloudRepositorySchema } from "@remote-agent-console/contracts";
 import { PairingAuthService } from "./auth/device-auth.js";
 import { createCommandCloud } from "./command-cloud.js";
+import { acquireHostDatabase } from "./host-database-owner.js";
 import type { HostProject } from "./index.js";
 import { createHostApp } from "./index.js";
 import { canonicalizeConfiguredProjects } from "./projects/canonicalize.js";
@@ -91,6 +92,7 @@ if (!existsSync(webRoot)) {
   console.warn("PWA build not found; run pnpm build to serve the web app from this host");
 }
 mkdirSync(dirname(databasePath), { recursive: true });
+const releaseDatabase = acquireHostDatabase(databasePath);
 const store = new SQLiteHostStore({
   filename: databasePath,
   projects,
@@ -145,7 +147,11 @@ const stop = async () => {
   try {
     await app.close();
   } finally {
-    removeControlFile?.();
+    try {
+      removeControlFile?.();
+    } finally {
+      releaseDatabase();
+    }
   }
 };
 await app.listen({ host: "127.0.0.1", port: portValue });

@@ -1,3 +1,4 @@
+import { activityPresentationHeader, cloudHeader } from "@remote-agent-console/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHostApp,
@@ -80,6 +81,68 @@ function harness(controls?: Pick<RuntimeSessionPort, "getControls" | "setControl
 }
 
 describe("host API", () => {
+  it("keeps session and runtime payloads readable by a pre-Fieldwork client", async () => {
+    const { app, store, supervisor } = harness();
+    const original = supervisor.runtimes;
+    supervisor.runtimes = async () =>
+      (await original()).map((runtime) =>
+        runtime.installed
+          ? {
+              ...runtime,
+              authentication: "authenticated",
+              appearance: { preferred: "dark", reducedMotion: true },
+            }
+          : runtime,
+      );
+    try {
+      const modernHeaders = { [cloudHeader]: "1", [activityPresentationHeader]: "1" };
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "legacy-client", projectId: "project-1", runtimeId: "fake" },
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().session.id;
+      const session = store.sessions.get(id);
+      if (!session) throw new Error("Fixture session is missing");
+      Object.assign(session.summary, {
+        title: "Fixture",
+        nativeSessionId: "native-session",
+        nativeOrigin: "created",
+      });
+
+      const legacyRuntimes = await app.inject({ url: "/api/v1/runtimes" });
+      expect(legacyRuntimes.json().runtimes[0]).not.toHaveProperty("authentication");
+      expect(legacyRuntimes.json().runtimes[0]).not.toHaveProperty("appearance");
+      const currentRuntimes = await app.inject({ url: "/api/v1/runtimes", headers: modernHeaders });
+      expect(currentRuntimes.json().runtimes[0]).toMatchObject({
+        authentication: "authenticated",
+        appearance: { preferred: "dark", reducedMotion: true },
+      });
+
+      const legacyList = await app.inject({ url: "/api/v1/sessions" });
+      const legacyDetail = await app.inject({ url: `/api/v1/sessions/${id}` });
+      for (const summary of [legacyList.json().sessions[0], legacyDetail.json().session]) {
+        expect(summary).toMatchObject({ id, projectId: "project-1" });
+        expect(summary).not.toHaveProperty("nativeSessionId");
+        expect(summary).not.toHaveProperty("nativeOrigin");
+        expect(summary).not.toHaveProperty("title");
+      }
+      const currentDetail = await app.inject({
+        url: `/api/v1/sessions/${id}`,
+        headers: modernHeaders,
+      });
+      expect(currentDetail.json().session).toMatchObject({
+        id,
+        nativeSessionId: "native-session",
+        nativeOrigin: "created",
+        title: "Fixture",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
   it("serializes model changes with prompting and exposes confirmed settings", async () => {
     let release = () => {};
     const pending = new Promise<void>((resolve) => {
