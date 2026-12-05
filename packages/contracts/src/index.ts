@@ -323,6 +323,7 @@ export const messageDeltaPayloadSchema = z
   .strict();
 export const activityPresentationHeader = "x-rac-activity";
 export const eventReplayThroughHeader = "x-rac-replay-through";
+export const eventHeartbeatHeader = "x-rac-heartbeat-ms";
 export const toolDetailsSchema = z
   .object({
     kind: z

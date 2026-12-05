@@ -538,6 +538,45 @@ it("retains Cloud acceptance received during host shutdown", async () => {
   ).toMatchObject({ nativeSessionId: taskId });
 });
 
+it("releases an uncertain bound Cloud follow-up only after explicit review of its terminal state", async () => {
+  const remote = provider();
+  remote.setState("completed");
+  remote.submit.mockRejectedValueOnce(new CloudError("The outcome is unconfirmed.", 502, true));
+  const store = new InMemoryHostStore();
+  const app = host(remote.port, store);
+  const { id } = await draft(app, { sessionId: cloudId });
+  const url = `/api/v1/sessions/${id}`;
+  const send = (requestId: string) =>
+    app.inject({
+      method: "POST",
+      url: `${url}/prompts`,
+      headers,
+      payload: { requestId, text: "Task" },
+    });
+  const review = () => app.inject({ method: "POST", url: `${url}/cloud/reviewed`, headers });
+  const refresh = () => app.inject({ method: "POST", url: `${url}/cloud/refresh`, headers });
+
+  expect((await send("uncertain-follow-up")).statusCode).toBe(502);
+  const turn = [...store.turns.values()].find((entry) => entry.status === "unconfirmed");
+  expect(turn).toBeDefined();
+  remote.setState("running");
+  expect((await review()).statusCode).toBe(409);
+  remote.setState("completed");
+  expect((await refresh()).json().session.cloud).toMatchObject({
+    state: "completed",
+    deliveryUnconfirmed: true,
+  });
+  expect((await send("premature-follow-up")).statusCode).toBe(409);
+  const confirmed = await review();
+  expect(confirmed.statusCode).toBe(200);
+  expect(confirmed.json().session.cloud).not.toHaveProperty("deliveryUnconfirmed");
+  expect((await send("uncertain-follow-up")).statusCode).toBe(502);
+  expect(turn?.status).toBe("unconfirmed");
+  expect(remote.submit).toHaveBeenCalledOnce();
+  expect((await send("new-follow-up")).statusCode).toBe(202);
+  expect(remote.submit).toHaveBeenCalledTimes(2);
+});
+
 it("records an accepted fast follow-up as unconfirmed when its native status never changes", async () => {
   const remote = provider();
   remote.setState("completed");

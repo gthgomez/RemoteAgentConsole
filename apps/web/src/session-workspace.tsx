@@ -371,6 +371,7 @@ export function SessionWorkspace({
     setError("");
     try {
       applyCloudSnapshot(await client.acknowledgeCloudFollowUp(id));
+      if (cloud?.deliveryUnconfirmed) savePromptRequest(null);
     } catch (reason) {
       setError(errorMessage(reason, "Could not confirm a terminal Cloud status."));
     } finally {
@@ -671,9 +672,9 @@ export function SessionWorkspace({
                   Stop cloud run
                 </button>
               )}
-              {cloud.state === "unknown" &&
-                cloud.awaitingFollowUp &&
-                !cloud.deliveryUnconfirmed && (
+              {session.nativeSessionId &&
+                ((cloud.deliveryUnconfirmed && !cloudWorking) ||
+                  (cloud.state === "unknown" && cloud.awaitingFollowUp)) && (
                   <button
                     type="button"
                     className="secondary cloud-button"

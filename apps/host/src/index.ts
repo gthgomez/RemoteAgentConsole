@@ -16,6 +16,7 @@ import {
   cloudStopSchema,
   createSessionRequestSchema,
   eventEnvelopeSchema,
+  eventHeartbeatHeader,
   eventReplayThroughHeader,
   executionControlsHeader,
   healthResponseSchema,
@@ -87,6 +88,7 @@ export interface HostAppOptions {
 
 const emptyError = (code: string, message: string) =>
   apiErrorSchema.parse({ error: { code, message } });
+const heartbeatIntervalMs = 15_000;
 const activeStatuses = new Set(["running", "waiting_permission", "waiting_input", "stopping"]);
 
 export function createHostApp(options: HostAppOptions): FastifyInstance {
@@ -1380,12 +1382,14 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
 
       let subscription: ReturnType<HostStore["subscribe"]> | undefined;
       let releaseCloud: (() => void) | undefined;
+      let heartbeat: ReturnType<typeof setInterval> | undefined;
       let released = false;
       const release = () => {
         if (released) return;
         released = true;
         subscription?.close();
         releaseCloud?.();
+        clearInterval(heartbeat);
         activeSseCount -= 1;
         const currentDeviceCount = sseCountByDevice.get(deviceId) ?? 0;
         if (currentDeviceCount <= 1) sseCountByDevice.delete(deviceId);
@@ -1412,11 +1416,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           connection: "keep-alive",
           "x-accel-buffering": "no",
           [eventReplayThroughHeader]: store.nextSequence(sessionId) - 1,
+          [eventHeartbeatHeader]: heartbeatIntervalMs,
         });
         reply.raw.flushHeaders();
-        const writeEvent = (event: EventEnvelope) => {
-          const projected = includeActivity ? event : withoutActivityDetails(event);
-          const frame = `id: ${event.sequence}\ndata: ${JSON.stringify(projected)}\n\n`;
+        const writeFrame = (frame: string) => {
+          if (released || reply.raw.writableEnded) return false;
           const accepted = options.sseWrite
             ? options.sseWrite(reply.raw, frame)
             : reply.raw.write(frame);
@@ -1430,12 +1434,25 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           reply.raw.end();
           return false;
         };
+        const writeEvent = (event: EventEnvelope) => {
+          const projected = includeActivity ? event : withoutActivityDetails(event);
+          return writeFrame(`id: ${event.sequence}\ndata: ${JSON.stringify(projected)}\n\n`);
+        };
         subscription = store.subscribe(sessionId, afterSequence, writeEvent);
         for (const event of subscription.replay) {
           if (!writeEvent(event)) break;
         }
-        if (streamSession.summary.cloud && !released && !reply.raw.writableEnded)
-          releaseCloud = cloudSessions?.watch(streamSession);
+        if (!released && !reply.raw.writableEnded) {
+          heartbeat = setInterval(() => {
+            try {
+              writeFrame(": heartbeat\n\n");
+            } catch {
+              disconnect();
+            }
+          }, heartbeatIntervalMs);
+          heartbeat.unref();
+          if (streamSession.summary.cloud) releaseCloud = cloudSessions?.watch(streamSession);
+        }
       } catch (error) {
         release();
         reply.raw.destroy(error instanceof Error ? error : undefined);

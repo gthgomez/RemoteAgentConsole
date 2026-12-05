@@ -9,6 +9,33 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe("HostClient event history recovery", () => {
+  it("reopens a heartbeat-enabled stream that stays silently open", async () => {
+    vi.useFakeTimers();
+    const cancelled = vi.fn();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(new ReadableStream({ cancel: cancelled }), {
+          headers: { "content-type": "text/event-stream", "x-rac-heartbeat-ms": "1000" },
+        }),
+      )
+      .mockResolvedValue(new Response(null, { status: 404 }));
+    const client = new HostClient({ fetch: fetcher as typeof fetch });
+    const stop = client.subscribe("session-1", { onEvent: () => {}, onReconnect: () => {} });
+    try {
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(cancelled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cancelled).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(750);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
   it("stops reconnecting on permanent client errors", async () => {
     vi.useFakeTimers();
     try {

@@ -12,6 +12,7 @@ import {
   cloudProjectSchema,
   type EventEnvelope,
   eventEnvelopeSchema,
+  eventHeartbeatHeader,
   eventReplayThroughHeader,
   executionControlsHeader,
   type NativeSessionSummary,
@@ -360,20 +361,30 @@ export class HostClient {
             let replayed = Number(lastEventId ?? 0) >= replayThrough;
             if (replayed) handlers.onOpen?.(boundary !== null);
             else handlers.onReplay?.();
-            await readEventStream(response.body, controller.signal, (id, data) => {
-              if (id) lastEventId = id;
-              try {
-                const event = eventEnvelopeSchema.parse(JSON.parse(data));
-                historyRecoveries = 0;
-                handlers.onEvent(event);
-                if (!replayed && event.sequence >= replayThrough) {
-                  replayed = true;
-                  handlers.onOpen?.(true);
+            const heartbeatMs = Number(response.headers.get(eventHeartbeatHeader));
+            const idleTimeout =
+              Number.isSafeInteger(heartbeatMs) && heartbeatMs >= 1_000 && heartbeatMs <= 60_000
+                ? heartbeatMs * 3
+                : undefined;
+            await readEventStream(
+              response.body,
+              controller.signal,
+              (id, data) => {
+                if (id) lastEventId = id;
+                try {
+                  const event = eventEnvelopeSchema.parse(JSON.parse(data));
+                  historyRecoveries = 0;
+                  handlers.onEvent(event);
+                  if (!replayed && event.sequence >= replayThrough) {
+                    replayed = true;
+                    handlers.onOpen?.(true);
+                  }
+                } catch {
+                  // Ignore malformed frames and keep the connection alive for later events.
                 }
-              } catch {
-                // Ignore malformed frames and keep the connection alive for later events.
-              }
-            });
+              },
+              idleTimeout,
+            );
           }
           if (!stopped) handlers.onReconnect();
         } catch {
@@ -471,6 +482,7 @@ async function readEventStream(
   stream: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   onFrame: (id: string, data: string) => void,
+  idleTimeout?: number,
 ): Promise<void> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
@@ -503,7 +515,17 @@ async function readEventStream(
 
   try {
     while (!signal.aborted) {
-      const { value, done } = await reader.read();
+      let timedOut = false;
+      const watchdog =
+        idleTimeout === undefined
+          ? undefined
+          : setTimeout(() => {
+              timedOut = true;
+              void reader.cancel().catch(() => {});
+            }, idleTimeout);
+      const { value, done } = await reader.read().finally(() => clearTimeout(watchdog));
+      // Preserve the last complete frame when the transport stops mid-event.
+      if (timedOut) return;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       parseLines();
