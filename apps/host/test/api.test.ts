@@ -2,6 +2,7 @@ import {
   activityPresentationHeader,
   cloudHeader,
   executionControlsHeader,
+  expectedModeRevisionHeader,
 } from "@remote-agent-console/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -158,7 +159,7 @@ describe("host API", () => {
       mode = { current: value, revision: mode.revision + 1, choices };
       return { mode, commands: [] };
     });
-    const { app } = harness({ getControls: () => ({ mode, commands: [] }), setControl });
+    const { app, calls } = harness({ getControls: () => ({ mode, commands: [] }), setControl });
     try {
       const created = await app.inject({
         method: "POST",
@@ -176,6 +177,16 @@ describe("host API", () => {
         })
         .then((response) => response);
       await entered;
+      const submit = (modeRevision?: string) =>
+        app.inject({
+          method: "POST",
+          url: url.replace(/controls$/, "prompts"),
+          ...(modeRevision !== undefined && {
+            headers: { [expectedModeRevisionHeader]: modeRevision },
+          }),
+          payload: { requestId: "phone-2-prompt", text: "Run after reviewing the current mode" },
+        });
+      expect((await submit("0")).json().error.code).toBe("session_busy");
       const stale = {
         method: "PUT" as const,
         url,
@@ -188,6 +199,13 @@ describe("host API", () => {
       expect((await app.inject(stale)).statusCode).toBe(409);
       expect(setControl).toHaveBeenCalledOnce();
       expect((await app.inject({ url })).json()).not.toHaveProperty("mode");
+      expect((await submit("0")).json().error.code).toBe("settings_changed");
+      expect((await submit()).json().error.code).toBe("settings_changed");
+      expect(calls.prompts).toHaveLength(0);
+      const accepted = await submit("1");
+      expect(accepted.statusCode).toBe(202);
+      expect((await submit("0")).json()).toEqual(accepted.json());
+      expect(calls.prompts).toHaveLength(1);
     } finally {
       release();
       await app.close();

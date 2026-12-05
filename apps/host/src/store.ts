@@ -13,6 +13,7 @@ export interface HostProject {
 export interface StoredSession {
   summary: SessionSummary;
   runtimeSession: RuntimeSessionPort | null;
+  modeRevisionRequired?: boolean;
 }
 
 export interface StoredTurn {

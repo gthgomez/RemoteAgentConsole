@@ -14,7 +14,7 @@ import { ActivityIndicator, type ActivityPhase } from "./activity-motion";
 import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
 import { CloudExecutionStatus, CloudSessionDetails, CloudSettingsButton } from "./cloud-ui";
 import { ActivityItem } from "./conversation";
-import { SessionTools } from "./session-tools";
+import { type ObservedExecutionMode, SessionTools } from "./session-tools";
 import {
   applyEvent,
   changeStatus,
@@ -77,7 +77,8 @@ export function SessionWorkspace({
   const [replayReady, setReplayReady] = useState(false);
   const [reachable, setReachable] = useState(Boolean(initial));
   const [error, setError] = useState("");
-  const [modeLabel, setModeLabel] = useState<string>();
+  const [observedMode, setObservedMode] = useState<ObservedExecutionMode>();
+  const modeLabel = observedMode?.label;
   const [pendingPrompt, setPendingPrompt] = useState(
     () => readPendingPrompt(localRequestKey) ?? readPendingPrompt(cloudRequestKey),
   );
@@ -293,11 +294,15 @@ export function SessionWorkspace({
     setBusy(true);
     setError("");
     try {
-      await client.sendPrompt(id, {
-        requestId,
-        text,
-        ...(pending && { reconcileOnly: true as const }),
-      });
+      await client.sendPrompt(
+        id,
+        {
+          requestId,
+          text,
+          ...(pending && { reconcileOnly: true as const }),
+        },
+        observedMode?.revision,
+      );
       savePromptRequest(null, requestId);
       setSentPrompt(text);
       saveText(lastPromptKey, text);
@@ -658,7 +663,7 @@ export function SessionWorkspace({
             disabled={busy || Boolean(activeTurn) || !connected}
             draft={prompt}
             onDisconnect={disconnect}
-            onMode={setModeLabel}
+            onMode={setObservedMode}
             onCommand={(command) => {
               setPrompt(command);
               saveText(draftKey, command);

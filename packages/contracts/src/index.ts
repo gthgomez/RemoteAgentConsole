@@ -157,6 +157,7 @@ export const changeSessionControlSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export const executionControlsHeader = "x-rac-execution-controls";
+export const expectedModeRevisionHeader = "x-rac-mode-revision";
 export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
 
 export const promptRequestSchema = z

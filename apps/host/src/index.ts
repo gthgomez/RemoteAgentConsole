@@ -20,6 +20,7 @@ import {
   eventHeartbeatHeader,
   eventReplayThroughHeader,
   executionControlsHeader,
+  expectedModeRevisionHeader,
   healthResponseSchema,
   nativeSessionSummarySchema,
   permissionAcceptedResponseSchema,
@@ -1035,6 +1036,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
               );
           if (!isAuthorized(request))
             return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+          stored.modeRevisionRequired = true;
         }
         const controls = await runtime.setControl(input.data);
         if (
@@ -1140,6 +1142,45 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply
           .code(409)
           .send(emptyError("session_unavailable", "Session runtime is unavailable"));
+      const expectedModeRevision = request.headers[expectedModeRevisionHeader];
+      if (
+        stored.runtimeSession &&
+        (stored.modeRevisionRequired || expectedModeRevision !== undefined)
+      ) {
+        const modeChanged = () =>
+          reply
+            .code(409)
+            .send(
+              emptyError(
+                "settings_changed",
+                "Execution mode changed. Review the current mode before sending.",
+              ),
+            );
+        if (expectedModeRevision === undefined) return modeChanged();
+        if (
+          typeof expectedModeRevision !== "string" ||
+          !/^\d+$/.test(expectedModeRevision) ||
+          !Number.isSafeInteger(Number(expectedModeRevision))
+        ) {
+          return reply
+            .code(400)
+            .send(emptyError("validation_error", "Invalid execution mode revision"));
+        }
+        const runtime = stored.runtimeSession;
+        changingControls.add(request.params.sessionId);
+        try {
+          const mode = (await runtime.getControls?.())?.mode;
+          if (!isAuthorized(request))
+            return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+          if (options.admission?.draining) return drainResponse(reply);
+          if (runtime !== stored.runtimeSession || mode?.revision !== Number(expectedModeRevision))
+            return modeChanged();
+        } catch {
+          return modeChanged();
+        } finally {
+          changingControls.delete(request.params.sessionId);
+        }
+      }
       if (cloudPrompt) {
         try {
           cloudSessions.checkPrompt(stored, parsed.data.text);

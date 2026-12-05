@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { codexExecutionLabel } from "./codex-launch-settings";
 import { client, errorMessage, useModalFocus } from "./workspace";
 
+export type ObservedExecutionMode = { label: string | undefined; revision: number | undefined };
+
 export function SessionTools({
   sessionId,
   disabled,
@@ -16,7 +18,7 @@ export function SessionTools({
   draft: string;
   onCommand(command: string): void;
   onDisconnect(): Promise<void>;
-  onMode(label: string | undefined): void;
+  onMode(mode: ObservedExecutionMode | undefined): void;
 }) {
   const [controls, setControls] = useState<SessionControls>();
   const [panel, setPanel] = useState<"model" | "commands" | "mode">();
@@ -39,17 +41,27 @@ export function SessionTools({
 
   useEffect(() => {
     const controller = new AbortController();
+    let latestRefresh = 0;
     async function refresh() {
       if (changing.current) return;
       const version = revision.current;
+      const request = ++latestRefresh;
       try {
         const value = await client.getSessionControls(sessionId, controller.signal);
-        if (!controller.signal.aborted && revision.current === version) {
+        if (
+          !controller.signal.aborted &&
+          revision.current === version &&
+          request === latestRefresh
+        ) {
           setControls(value);
           setLoadError("");
         }
       } catch (reason) {
-        if (!controller.signal.aborted && revision.current === version) {
+        if (
+          !controller.signal.aborted &&
+          revision.current === version &&
+          request === latestRefresh
+        ) {
           setLoadError(errorMessage(reason, "Could not load session controls."));
         }
       }
@@ -101,8 +113,8 @@ export function SessionTools({
     ? codexExecutionLabel(controls.codexExecution)
     : modeLabel;
   useEffect(() => {
-    onMode(executionLabel);
-  }, [executionLabel, onMode]);
+    onMode(executionLabel ? { label: executionLabel, revision: nativeMode?.revision } : undefined);
+  }, [executionLabel, nativeMode?.revision, onMode]);
   const model = controls?.model;
   const effort = controls?.effort;
   const modelLabel =
