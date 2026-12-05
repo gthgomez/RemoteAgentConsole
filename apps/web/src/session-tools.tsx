@@ -78,6 +78,15 @@ export function SessionTools({
       setLoadError("");
     } catch (reason) {
       setError(errorMessage(reason, "Could not apply this setting."));
+      if (input.kind === "mode") {
+        try {
+          setControls(await client.getSessionControls(sessionId));
+        } catch {
+          setControls((current) =>
+            current ? { ...current, mode: undefined, codexExecution: undefined } : undefined,
+          );
+        }
+      }
     } finally {
       changing.current = false;
       setSaving(false);
@@ -230,7 +239,7 @@ export function SessionTools({
               <div className="controls-stack">
                 {modeLabel && (
                   <p className="controls-current">
-                    Effective mode <strong>{modeLabel}</strong>
+                    Effective mode <strong>{executionLabel}</strong>
                   </p>
                 )}
                 {saving && <p role="status">Waiting for the runtime to confirm the change.</p>}

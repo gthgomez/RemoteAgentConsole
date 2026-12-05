@@ -30,6 +30,61 @@ export const codexExecutionSettingsSchema = z
   .strict();
 export type CodexExecutionSettings = z.infer<typeof codexExecutionSettingsSchema>;
 
+export const defaultCodexExecution: CodexExecutionSettings = {
+  sandbox: "workspace-write",
+  approvalPolicy: "on-request",
+  approvalReviewer: "user",
+};
+
+export const codexExecutionPresets = [
+  {
+    id: "read-only",
+    label: "Read-only",
+    description: "Read project files. Codex cannot write through the sandbox.",
+    settings: { ...defaultCodexExecution, sandbox: "read-only", approvalPolicy: "never" },
+  },
+  {
+    id: "workspace",
+    label: "Workspace with approvals",
+    description: "Edit project files. You review requests to run outside the sandbox.",
+    settings: defaultCodexExecution,
+  },
+  {
+    id: "review",
+    label: "Automatic review",
+    description: "Edit project files. Codex reviews approval requests under the native policy.",
+    settings: { ...defaultCodexExecution, approvalReviewer: "auto_review" },
+  },
+  {
+    id: "unattended",
+    label: "Restricted unattended",
+    description: "Edit project files. Operations that require approval cannot run.",
+    settings: { ...defaultCodexExecution, approvalPolicy: "never" },
+  },
+  {
+    id: "full",
+    label: "Full access",
+    description: "Run commands and write files with your Windows account’s permissions.",
+    settings: { ...defaultCodexExecution, sandbox: "danger-full-access", approvalPolicy: "never" },
+  },
+] as const satisfies readonly {
+  id: string;
+  label: string;
+  description: string;
+  settings: CodexExecutionSettings;
+}[];
+
+export function sameCodexExecution(
+  a: CodexExecutionSettings | undefined,
+  b: CodexExecutionSettings | undefined,
+): boolean {
+  return (
+    a?.sandbox === b?.sandbox &&
+    a?.approvalPolicy === b?.approvalPolicy &&
+    a?.approvalReviewer === b?.approvalReviewer
+  );
+}
+
 export const createSessionRequestSchema = z
   .object({
     requestId: nonEmpty,

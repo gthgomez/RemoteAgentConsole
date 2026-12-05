@@ -1,44 +1,13 @@
 import {
   type CodexExecutionSettings,
   codexExecutionSettingsSchema,
+  codexExecutionPresets as profiles,
+  sameCodexExecution,
+  defaultCodexExecution as workspace,
 } from "@remote-agent-console/contracts";
 
-const workspace: CodexExecutionSettings = {
-  sandbox: "workspace-write",
-  approvalPolicy: "on-request",
-  approvalReviewer: "user",
-};
-const profiles = [
-  {
-    id: "read-only",
-    label: "Read-only",
-    settings: { ...workspace, sandbox: "read-only", approvalPolicy: "never" },
-  },
-  { id: "workspace", label: "Workspace with approvals", settings: workspace },
-  {
-    id: "review",
-    label: "Automatic review",
-    settings: { ...workspace, approvalReviewer: "auto_review" },
-  },
-  {
-    id: "unattended",
-    label: "Restricted unattended",
-    settings: { ...workspace, approvalPolicy: "never" },
-  },
-  {
-    id: "full",
-    label: "Full access",
-    settings: { ...workspace, sandbox: "danger-full-access", approvalPolicy: "never" },
-  },
-] satisfies { id: string; label: string; settings: CodexExecutionSettings }[];
-
 export function codexExecutionLabel(value: CodexExecutionSettings) {
-  const preset = profiles.find(
-    ({ settings }) =>
-      settings.sandbox === value.sandbox &&
-      settings.approvalPolicy === value.approvalPolicy &&
-      settings.approvalReviewer === value.approvalReviewer,
-  );
+  const preset = profiles.find(({ settings }) => sameCodexExecution(settings, value));
   return preset?.label ?? `${value.sandbox} · ${value.approvalPolicy}`;
 }
 
