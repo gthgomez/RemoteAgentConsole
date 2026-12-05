@@ -159,7 +159,14 @@ describe("host API", () => {
       mode = { current: value, revision: mode.revision + 1, choices };
       return { mode, commands: [] };
     });
-    const { app, calls } = harness({ getControls: () => ({ mode, commands: [] }), setControl });
+    let onPromptCheck: (() => Promise<void>) | undefined;
+    const { app, calls } = harness({
+      async getControls() {
+        await onPromptCheck?.();
+        return { mode, commands: [] };
+      },
+      setControl,
+    });
     try {
       const created = await app.inject({
         method: "POST",
@@ -202,8 +209,39 @@ describe("host API", () => {
       expect((await submit("0")).json().error.code).toBe("settings_changed");
       expect((await submit()).json().error.code).toBe("settings_changed");
       expect(calls.prompts).toHaveLength(0);
-      const accepted = await submit("1");
+      let checking = () => {};
+      let finishCheck = () => {};
+      const checkEntered = new Promise<void>((resolve) => {
+        checking = resolve;
+      });
+      const allowCheck = new Promise<void>((resolve) => {
+        finishCheck = resolve;
+      });
+      onPromptCheck = async () => {
+        checking();
+        await allowCheck;
+      };
+      const dispatch = submit("1").then((response) => response);
+      const reconcile = () =>
+        app.inject({
+          method: "POST",
+          url: url.replace(/controls$/, "prompts"),
+          payload: {
+            requestId: "phone-2-prompt",
+            text: "Run after reviewing the current mode",
+            reconcileOnly: true,
+          },
+        });
+      try {
+        await checkEntered;
+        expect((await reconcile()).json().error.code).toBe("session_busy");
+        expect(calls.prompts).toHaveLength(0);
+      } finally {
+        finishCheck();
+      }
+      const accepted = await dispatch;
       expect(accepted.statusCode).toBe(202);
+      expect((await reconcile()).json()).toEqual(accepted.json());
       expect((await submit("0")).json()).toEqual(accepted.json());
       expect(calls.prompts).toHaveLength(1);
     } finally {

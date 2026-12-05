@@ -1112,6 +1112,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const { reconcileOnly, ...submission } = parsed.data;
       const fingerprint = JSON.stringify(submission);
       if (replayIdempotency(key, fingerprint, reply)) return;
+      if (changingControls.has(request.params.sessionId)) {
+        return reply
+          .code(409)
+          .send(emptyError("session_busy", "Wait for the session settings to finish updating"));
+      }
       if (reconcileOnly)
         return reply
           .code(409)
@@ -1127,11 +1132,6 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
                 ),
           );
       if (options.admission?.draining) return drainResponse(reply);
-      if (changingControls.has(request.params.sessionId)) {
-        return reply
-          .code(409)
-          .send(emptyError("session_busy", "Wait for the session settings to finish updating"));
-      }
       if (stored.summary.activeTurnId || activeStatuses.has(stored.summary.status)) {
         return reply
           .code(409)
