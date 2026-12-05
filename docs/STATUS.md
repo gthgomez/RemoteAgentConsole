@@ -2,7 +2,7 @@
 
 ## Autonomy candidate
 
-The host verifies native Codex execution settings on thread start and resume. The composer exposes
+The host verifies native Codex execution settings on thread start and resume. For sessions that support native settings updates, the execution-mode menu can change Codex presets while the thread is idle. The host waits for a matching settings notification before displaying the change or accepting a prompt under an uncertain policy. The composer exposes
 advertised Command Code and OpenCode modes and considers Codex collaboration choices requested until
 the next native turn accepts them. The host rejects stale mode selections while preserving individual
 approval decisions. Local and Cloud prompt retries use saved request identities to check receipts.

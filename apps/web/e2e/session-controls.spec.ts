@@ -39,7 +39,20 @@ test("shows confirmed model and effort and inserts an advertised slash command",
     nativeSessionId: "fixture-native",
     nativeOrigin: "created",
   };
+  let rejectMode: (() => void) | undefined;
+  let modeAttempts = 0;
+  const modeRequest = new Promise<void>((resolve) => {
+    rejectMode = resolve;
+  });
   const controls = {
+    mode: {
+      current: "build",
+      choices: [
+        { value: "build", label: "Build" },
+        { value: "plan", label: "Plan" },
+      ],
+      revision: 0,
+    },
     model: {
       current: "provider/fast",
       choices: [
@@ -66,7 +79,23 @@ test("shows confirmed model and effort and inserts an advertised slash command",
     if (path.endsWith("/controls-fixture")) return route.fulfill({ json: { session } });
     if (path.endsWith("/controls")) {
       if (request.method() === "PUT") {
-        const input = request.postDataJSON() as { kind: "model" | "effort"; value: string };
+        const input = request.postDataJSON() as {
+          kind: "model" | "effort" | "mode";
+          value: string;
+          expectedRevision?: number;
+        };
+        if (input.kind === "mode") {
+          expect(input.expectedRevision).toBe(controls.mode.revision);
+          modeAttempts += 1;
+          if (modeAttempts === 1) {
+            await modeRequest;
+            return route.fulfill({
+              status: 502,
+              json: { error: { code: "runtime_error", message: "Could not apply the mode." } },
+            });
+          }
+          controls.mode.revision += 1;
+        }
         controls[input.kind].current = input.value;
       }
       return route.fulfill({ json: controls });
@@ -85,6 +114,21 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   await page.keyboard.press("Escape");
   await expect(settings).toBeHidden();
   await expect(page.getByRole("button", { name: /Deep model.*High/i })).toBeVisible();
+
+  await page.getByRole("button", { name: "Mode", exact: true }).click();
+  const modePanel = page.getByRole("dialog", { name: "Execution mode" });
+  const plan = modePanel.getByRole("button", { name: "Plan" });
+  await plan.click();
+  await expect(modePanel.getByRole("status")).toContainText("Waiting for the runtime");
+  await expect(plan).toHaveAttribute("aria-pressed", "false");
+  await expect(modePanel.getByText("Effective mode")).toContainText("Build");
+  rejectMode?.();
+  await expect(modePanel.getByRole("alert")).toContainText("Could not apply the mode");
+  await expect(modePanel.getByText("Effective mode")).toContainText("Build");
+  await plan.click();
+  await expect(modePanel.getByText("Effective mode")).toContainText("Plan");
+  await expect(plan).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
 
   const composer = page.getByLabel("Message the agent");
   await composer.fill("/co");

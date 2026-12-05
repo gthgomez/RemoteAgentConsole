@@ -3,10 +3,13 @@ import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
   type CodexExecutionSettings,
+  codexExecutionPresets,
   codexExecutionSettingsSchema,
+  defaultCodexExecution,
   type NativeSessionSummary,
   type RuntimeCapabilities,
   type SessionControls,
+  sameCodexExecution,
   type ToolDetails,
 } from "@remote-agent-console/contracts";
 import type {
@@ -140,8 +143,8 @@ export function createCodexAdapter(
           created = true;
           const security = {
             cwd,
-            approvalPolicy: requested?.approvalPolicy ?? "on-request",
-            sandbox: requested?.sandbox ?? "workspace-write",
+            approvalPolicy: requested?.approvalPolicy ?? defaultCodexExecution.approvalPolicy,
+            sandbox: requested?.sandbox ?? defaultCodexExecution.sandbox,
             ...(requested && { approvalsReviewer: requested.approvalReviewer }),
           };
           if (!nativeSessionId) {
@@ -275,31 +278,29 @@ function toolEvent(item: Item, turnId: string, started: boolean): RuntimeEvent |
   };
 }
 
+const sandboxModes = {
+  readOnly: "read-only",
+  workspaceWrite: "workspace-write",
+  dangerFullAccess: "danger-full-access",
+} as const;
+type NativeCodexExecution = Pick<ThreadResult, "approvalPolicy" | "approvalsReviewer" | "sandbox">;
+
 function confirmedCodexExecution(
-  result: ThreadResult,
+  result: NativeCodexExecution,
   requested?: CodexExecutionSettings,
 ): CodexExecutionSettings | undefined {
-  const sandbox = {
-    readOnly: "read-only",
-    workspaceWrite: "workspace-write",
-    dangerFullAccess: "danger-full-access",
-  } as const;
   const type = result.sandbox?.type;
   const parsed = codexExecutionSettingsSchema.safeParse({
     sandbox:
-      type && Object.hasOwn(sandbox, type) ? sandbox[type as keyof typeof sandbox] : undefined,
+      type && Object.hasOwn(sandboxModes, type)
+        ? sandboxModes[type as keyof typeof sandboxModes]
+        : undefined,
     approvalPolicy: result.approvalPolicy,
     approvalReviewer:
       result.approvalsReviewer === "guardian_subagent" ? "auto_review" : result.approvalsReviewer,
   });
   const effective = parsed.success ? parsed.data : undefined;
-  if (
-    requested &&
-    (!effective ||
-      effective.sandbox !== requested.sandbox ||
-      effective.approvalPolicy !== requested.approvalPolicy ||
-      effective.approvalReviewer !== requested.approvalReviewer)
-  ) {
+  if (requested && !sameCodexExecution(effective, requested)) {
     throw new Error("Codex did not confirm the requested execution settings");
   }
   return effective;
@@ -319,7 +320,34 @@ function codexSession(
   let confirmedCollaboration = result.collaborationMode?.mode;
   let collaborationRevision = 0;
   let collaborationCatalog: Promise<{ value: string; label: string }[]> | undefined;
+  let executionCatalog: Promise<(typeof codexExecutionPresets)[number][]> | undefined;
+  let executionRevision = 0;
+  let updatingExecution = false;
+  let unconfirmedExecution = false;
+  let onExecutionConfirmation: ((current: CodexExecutionSettings) => void) | undefined;
   async function getControls(): Promise<SessionControls> {
+    if (!active)
+      executionCatalog ??= rpc
+        .request("thread/settings/update", { threadId: thread.id })
+        .then(async () => {
+          const result = await rpc
+            .request<{
+              requirements?: {
+                allowedApprovalPolicies?: unknown[];
+                allowedApprovalsReviewers?: unknown[];
+                allowedSandboxModes?: unknown[];
+              } | null;
+            }>("configRequirements/read", {})
+            .catch(() => null);
+          const allowed = result?.requirements;
+          return codexExecutionPresets.filter(
+            ({ settings }) =>
+              (allowed?.allowedSandboxModes?.includes(settings.sandbox) ?? true) &&
+              (allowed?.allowedApprovalPolicies?.includes(settings.approvalPolicy) ?? true) &&
+              (allowed?.allowedApprovalsReviewers?.includes(settings.approvalReviewer) ?? true),
+          );
+        })
+        .catch(() => []);
     catalog ??= rpc
       .request<{ data: CodexModel[] }>("model/list", { includeHidden: false, limit: 60 })
       .then(
@@ -339,7 +367,14 @@ function codexSession(
         ),
       )
       .catch(() => []);
-    const [models, collaborationChoices] = await Promise.all([catalog, collaborationCatalog]);
+    const [models, collaborationChoices, executionChoices] = await Promise.all([
+      catalog,
+      collaborationCatalog,
+      executionCatalog ?? [],
+    ]);
+    const confirmedPreset = codexExecutionPresets.find(({ settings }) =>
+      sameCodexExecution(codexExecution, settings),
+    );
     const currentModel = models.find((choice) => choice.model === model);
     const efforts =
       currentModel?.supportedReasoningEfforts?.map(({ reasoningEffort }) => ({
@@ -364,6 +399,17 @@ function codexSession(
           }
         : {}),
       ...(codexExecution && { codexExecution }),
+      ...(executionChoices.length > 0 && {
+        mode: {
+          current: confirmedPreset?.id ?? (codexExecution ? "Custom" : "Unconfirmed"),
+          choices: executionChoices.map(({ id, label, description }) => ({
+            value: id,
+            label,
+            description,
+          })),
+          revision: executionRevision,
+        },
+      }),
       ...(collaborationChoices.length > 0 && {
         collaboration: {
           choices: collaborationChoices,
@@ -452,7 +498,30 @@ function codexSession(
       void handleRequest(message, update).catch(() => rpc.onFailure());
       return;
     }
-    if (!active || update.threadId !== thread.id) return;
+    if (update.threadId !== thread.id) return;
+    if (message.method === "thread/settings/updated") {
+      const settings = (
+        message.params as {
+          threadSettings?: {
+            approvalPolicy?: unknown;
+            approvalsReviewer?: unknown;
+            sandboxPolicy?: { type?: string };
+          };
+        }
+      ).threadSettings;
+      if (!settings?.sandboxPolicy) return;
+      const confirmed = confirmedCodexExecution({ ...settings, sandbox: settings.sandboxPolicy });
+      if (!sameCodexExecution(confirmed, codexExecution)) {
+        codexExecution = confirmed;
+        executionRevision += 1;
+      }
+      if (confirmed) {
+        unconfirmedExecution = false;
+        onExecutionConfirmation?.(confirmed);
+      }
+      return;
+    }
+    if (!active) return;
     if (message.method === "serverRequest/resolved") {
       for (const [permissionId, approved] of approvals) {
         if (approved.requestId !== update.requestId) continue;
@@ -518,7 +587,47 @@ function codexSession(
         collaborationRevision += 1;
         return getControls();
       }
-      if (kind === "mode") throw new Error("This runtime does not expose an ACP mode");
+      if (input.kind === "mode") {
+        const preset = (await executionCatalog)?.find(({ id }) => id === input.value);
+        if (!preset || active || updatingExecution || input.expectedRevision !== executionRevision)
+          throw new Error("The execution preset is unavailable or stale");
+        const settings = preset.settings;
+        if (sameCodexExecution(codexExecution, settings)) return controls;
+        const nativeType = Object.entries(sandboxModes).find(
+          ([, mode]) => mode === settings.sandbox,
+        )?.[0];
+        let deadline: ReturnType<typeof setTimeout> | undefined;
+        let resolveConfirmation: ((confirmed: boolean) => void) | undefined;
+        const confirmation = new Promise<boolean>((resolve) => {
+          resolveConfirmation = resolve;
+        });
+        onExecutionConfirmation = (current) => {
+          if (sameCodexExecution(current, settings)) resolveConfirmation?.(true);
+        };
+        updatingExecution = true;
+        try {
+          await rpc.request("thread/settings/update", {
+            threadId: thread.id,
+            ...(codexExecution?.sandbox !== settings.sandbox && {
+              sandboxPolicy: { type: nativeType },
+            }),
+            approvalPolicy: settings.approvalPolicy,
+            approvalsReviewer: settings.approvalReviewer,
+          });
+          deadline = setTimeout(() => resolveConfirmation?.(false), 4_000);
+          if (!(await confirmation)) {
+            codexExecution = undefined;
+            unconfirmedExecution = true;
+            executionRevision += 1;
+            throw new Error("Codex did not confirm the changed execution preset");
+          }
+        } finally {
+          clearTimeout(deadline);
+          onExecutionConfirmation = undefined;
+          updatingExecution = false;
+        }
+        return getControls();
+      }
       if (!controls[kind]?.choices.some((choice) => choice.value === value))
         throw new Error("Setting is unavailable for this session");
       if (kind === "model") {
@@ -534,7 +643,8 @@ function codexSession(
       return getControls();
     },
     async prompt(text) {
-      if (active || lost) throw new Error("Codex is busy or disconnected");
+      if (active || lost || updatingExecution || unconfirmedExecution)
+        throw new Error("Codex is busy, disconnected, or awaiting confirmed permissions");
       active = true;
       seenRequests.clear();
       const collaboration = text === "/compact" ? undefined : requestedCollaboration;

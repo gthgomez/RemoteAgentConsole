@@ -15,6 +15,7 @@ import {
   eventHeartbeatHeader,
   eventReplayThroughHeader,
   executionControlsHeader,
+  expectedModeRevisionHeader,
   type NativeSessionSummary,
   nativeSessionSummarySchema,
   type ProjectSummary,
@@ -225,10 +226,14 @@ export class HostClient {
   async sendPrompt(
     sessionId: string,
     input: PromptRequest,
+    expectedModeRevision?: number,
   ): Promise<AcceptedResponse & { turnId: string }> {
     return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompts`, {
       method: "POST",
       body: JSON.stringify(input),
+      ...(expectedModeRevision !== undefined && {
+        headers: { [expectedModeRevisionHeader]: String(expectedModeRevision) },
+      }),
     });
   }
 
