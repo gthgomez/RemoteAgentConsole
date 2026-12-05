@@ -13,11 +13,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -300,8 +302,19 @@ test("offline legacy import preserves the source and resumes a partial managed c
     const source = join(workspace, "legacy-data");
     const fixtureLauncher = [
       "param($Action, $DataDirectory, $Port)",
-      "[IO.File]::WriteAllText((Join-Path $DataDirectory 'observed-hold'), $env:RAC_FIELDWORK_ACTIVATION_HOLD)",
-      "throw 'Fixture interruption before a host can listen.'",
+      "$ErrorActionPreference = 'Stop'",
+      "$deadline = [DateTime]::UtcNow.AddSeconds(30)",
+      "if ($Action -eq 'Start') {",
+      "  [IO.File]::AppendAllText((Join-Path $DataDirectory 'observed-hold'), $env:RAC_FIELDWORK_ACTIVATION_HOLD)",
+      "  $barrier = Join-Path $DataDirectory 'fixture-owner-ready'",
+      "} elseif ($Action -eq 'Stop') {",
+      "  [IO.File]::AppendAllText((Join-Path $DataDirectory 'fixture-stop-request'), 'stop')",
+      "  $barrier = Join-Path $DataDirectory 'fixture-owner-stopped'",
+      "} else { throw 'Unexpected fixture action' }",
+      "while (!(Test-Path -LiteralPath $barrier)) {",
+      "  if ([DateTime]::UtcNow -ge $deadline) { throw 'Fixture barrier timed out' }",
+      "  Start-Sleep -Milliseconds 25",
+      "}",
     ].join("\n");
     await fixtureRelease(root, baseline, fixtureLauncher);
     mkdirSync(source);
@@ -351,14 +364,24 @@ test("offline legacy import preserves the source and resumes a partial managed c
       const result = await run(process.execPath, [installed, action, root, ...args]);
       return JSON.parse(result.stdout);
     };
-    const implementation = await import(pathToFileURL(installed).href);
-    const adopt = () => implementation.prepareLegacy(root, source, legacyPort);
+    const installedUrl = pathToFileURL(installed);
+    assert.equal(Object.hasOwn(await import(installedUrl.href), "prepareLegacy"), false);
     await assert.rejects(call("adopt-legacy", source, legacyPort, legacyRevision), {
       stderr: /interactive owner terminal/,
     });
     await assert.rejects(call("adopt-legacy", source, legacyPort, baseline), {
       stderr: /explicitly stopped e96361b/,
     });
+    await assert.rejects(call("abort-legacy", legacyRevision), {
+      stderr: /interactive owner terminal/,
+    });
+    write(
+      installed,
+      Buffer.concat([readFileSync(installed), Buffer.from("\nexport { prepareLegacy };\n")]),
+    );
+    installedUrl.search = "?disposable-fixture";
+    const implementation = await import(installedUrl.href);
+    const adopt = () => implementation.prepareLegacy(root, source, legacyPort);
     await assert.rejects(adopt(), { message: /free the managed ports/ });
     await close(ports[2]);
 
@@ -372,6 +395,7 @@ test("offline legacy import preserves the source and resumes a partial managed c
 
     const prepared = await adopt();
     assert.deepEqual(prepared, { status: "prepared", revision: baseline });
+    assert.equal((await call("status")).validation, "pending");
     assert.deepEqual(await adopt(), prepared);
     assert.equal(existsSync(join(data, "host.sqlite")), false);
     assert.deepEqual(readFileSync(sourceDatabase), original);
@@ -388,10 +412,93 @@ test("offline legacy import preserves the source and resumes a partial managed c
     const staged = join(root, "supervisor", "legacy-import", transaction.nonce, "validated.sqlite");
     copyFileSync(staged, join(data, "host.sqlite"));
     const targetBefore = readFileSync(join(data, "host.sqlite"));
-    for (let i = 0; i < 2; i += 1) {
-      await assert.rejects(call("recover"), { stderr: /launcher could not finish Start/ });
-      assert.equal(readFileSync(join(data, "observed-hold"), "utf8"), "1");
-      assert.equal(JSON.parse(readFileSync(journal, "utf8")).adoption.phase, "holding");
+
+    const markerPath = join(data, "host.json");
+    const startWitness = join(data, "observed-hold");
+    const stopWitness = join(data, "fixture-stop-request");
+    const owner = {
+      instance: "b381ac16-be86-4944-af20-2f2d6f145a58",
+      pid: process.pid,
+      port: Number(production),
+      revision: baseline,
+    };
+    const fixtureApp = createHttpServer((request, response) => {
+      if (request.url === "/api/v1/health") return response.end('{"status":"ok"}');
+      if (request.url === "/api/v1/projects") {
+        response.statusCode = 401; // A held host must return 503 before authentication.
+        return response.end();
+      }
+      const file = request.url === "/assets/index-test.js" ? "assets/index-test.js" : "index.html";
+      return response.end(readFileSync(join(root, "releases", baseline, "apps/web/dist", file)));
+    });
+    const bound = async (listener) =>
+      new Promise((done, fail) => {
+        listener.once("error", fail);
+        listener.listen(owner.port, "127.0.0.1", done);
+      });
+    const waitFile = async (file) => {
+      const expires = Date.now() + 25_000;
+      while (!existsSync(file)) {
+        assert.ok(Date.now() < expires, "Expected fixture barrier did not arrive");
+        await sleep(25);
+      }
+    };
+    const managed = async () => {
+      await waitFile(startWitness);
+      assert.equal((await call("status")).validation, "pending");
+      const lease = new DatabaseSync(join(data, "host.sqlite.owner.sqlite"));
+      try {
+        lease.exec("BEGIN IMMEDIATE");
+        await bound(fixtureApp);
+        write(markerPath, JSON.stringify(owner));
+        write(join(data, "fixture-owner-ready"), "yes");
+        await waitFile(stopWitness);
+        const failed = JSON.parse(readFileSync(journal, "utf8")).adoption;
+        assert.equal(failed.phase, "blocked");
+        assert.equal(failed.cleanup, "pending");
+        assert.equal((await call("status")).validation, "failed");
+        fixtureApp.closeAllConnections();
+        await close(fixtureApp);
+        unlinkSync(markerPath);
+      } finally {
+        if (fixtureApp.listening) {
+          fixtureApp.closeAllConnections();
+          await close(fixtureApp);
+        }
+        lease.close();
+        write(join(data, "fixture-owner-stopped"), "yes");
+      }
+    };
+    const [recovered, managedResult] = await Promise.allSettled([call("recover"), managed()]);
+    if (managedResult.status === "rejected") throw managedResult.reason;
+    if (recovered.status === "rejected") throw recovered.reason;
+    const blocked = recovered.value;
+    assert.equal(blocked.phase, "rolled-back");
+    assert.equal(blocked.validation, "failed");
+    assert.equal(readFileSync(startWitness, "utf8"), "1");
+    assert.equal(readFileSync(stopWitness, "utf8"), "stop");
+    const recorded = JSON.parse(readFileSync(journal, "utf8"));
+    assert.equal(recorded.adoption.phase, "blocked");
+    assert.equal(recorded.adoption.cleanup, "complete");
+
+    // Simulate interruption after managed stop but before cleanup publication. An
+    // original process has since reclaimed the port, with no managed ownership.
+    recorded.adoption.cleanup = "pending";
+    write(
+      join(root, "releases", baseline, "apps/web/dist/assets/index-test.js"),
+      "unusable candidate",
+    );
+    write(journal, JSON.stringify(recorded));
+    const originalListener = createServer((socket) => socket.destroy());
+    await bound(originalListener);
+    try {
+      assert.equal((await call("recover")).phase, "rolled-back");
+      assert.equal((await call("recover")).validation, "failed");
+      assert.equal(originalListener.listening, true);
+      assert.equal(readFileSync(startWitness, "utf8"), "1");
+      assert.equal(readFileSync(stopWitness, "utf8"), "stop");
+    } finally {
+      await close(originalListener);
     }
     assert.deepEqual(readFileSync(join(data, "host.sqlite")), targetBefore);
     assert.deepEqual(readFileSync(join(data, "projects.json")), allowlist);

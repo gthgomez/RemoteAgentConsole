@@ -468,10 +468,15 @@ async function start(artifact, data, localPort, hold, layout) {
   return ready(data, localPort, artifact);
 }
 
-async function stop(artifact, data, localPort, expectedRevision = artifact.id) {
+async function stop(artifact, data, localPort, expectedRevision = artifact.id, expectedOwner) {
   if (await quarantineOfflineMarker(data, localPort)) return;
   const owner = marker(data, localPort, expectedRevision);
-  if (!owner || !alive(owner.pid)) {
+  if (
+    !owner ||
+    !alive(owner.pid) ||
+    (expectedOwner &&
+      (owner.instance !== expectedOwner.instance || owner.pid !== expectedOwner.pid))
+  ) {
     throw new Error("Refusing to stop an unrecognized Fieldwork listener");
   }
   // The packaged launcher independently proves that the listener belongs to the recorded PID.
@@ -838,6 +843,72 @@ function legacyFootprint(dbFile, cutoff) {
   }
 }
 
+async function finishBlockedLegacy(layout, config, state) {
+  const transaction = state.adoption;
+  if (transaction.cleanup === "complete") return state;
+  const { data, productionPort } = config;
+  if (!(await quarantineOfflineMarker(data, productionPort))) {
+    let managedOwner = false;
+    try {
+      await locked(databaseOwnerPath(data), () => {});
+    } catch (error) {
+      if (!(error instanceof OwnershipBusy)) throw error;
+      managedOwner = true;
+    }
+    // A free managed lease means no managed host needs stopping even if the
+    // original or another process has already reclaimed this port.
+    if (managedOwner) {
+      const observed = marker(data, productionPort, state.current.id);
+      if (
+        !transaction.attempted ||
+        !observed ||
+        (transaction.owner &&
+          (observed.instance !== transaction.owner.instance ||
+            observed.pid !== transaction.owner.pid))
+      ) {
+        throw new Error("Waiting for the exact held Fieldwork host before cleanup");
+      }
+      transaction.owner = observed;
+      writeJson(layout.journal, state);
+      // Stop only needs the launcher verified before Start. Candidate asset
+      // verification can have failed, so it cannot gate access to cleanup.
+      const id = revision(state.current.id);
+      const directory = plainPath(join(layout.root, "releases", id));
+      await stop(
+        {
+          id,
+          directory,
+          launcher: plainPath(join(directory, "scripts", "fieldwork.ps1")),
+          launcherDigest: transaction.launcherDigest,
+        },
+        data,
+        productionPort,
+        id,
+        observed,
+      );
+    }
+  }
+  transaction.cleanup = "complete";
+  writeJson(layout.journal, state);
+  publicStatus(layout, state);
+  return state;
+}
+
+async function blockLegacy(layout, config, state, reason) {
+  const transaction = state.adoption;
+  if (["committed", "completed"].includes(transaction.phase)) {
+    throw new Error("Legacy startup is forbidden after the managed import commits");
+  }
+  if (transaction.phase !== "blocked") {
+    transaction.phase = "blocked";
+    transaction.cleanup = "pending";
+    transaction.failure = reason;
+    writeJson(layout.journal, state);
+    publicStatus(layout, state);
+  }
+  return finishBlockedLegacy(layout, config, state);
+}
+
 async function bootstrapLegacy(layout, config, state, current) {
   const transaction = state.adoption;
   const staged = adoptionPaths(layout, transaction);
@@ -848,6 +919,7 @@ async function bootstrapLegacy(layout, config, state, current) {
   };
   const targetDatabase = plainPath(join(data, "host.sqlite"));
   const targetProjects = plainPath(join(data, "projects.json"));
+  if (transaction.phase === "blocked") return finishBlockedLegacy(layout, config, state);
   if (transaction.phase === "copying") {
     throw new Error("Repeat the owner-selected adopt-legacy action to finish preparing the import");
   }
@@ -861,26 +933,36 @@ async function bootstrapLegacy(layout, config, state, current) {
     });
   }
   if (transaction.phase === "holding") {
-    if (await listening(productionPort)) {
-      const existing = await ready(data, productionPort, current);
-      await requireHold(data, productionPort, current, existing);
+    try {
+      if (await listening(productionPort)) {
+        const existing = await ready(data, productionPort, current);
+        await requireHold(data, productionPort, current, existing);
+        await unchangedLegacy(config, transaction, productionPort);
+      } else {
+        await unchangedLegacy(config, transaction);
+      }
+      transaction.attempted = true;
+      transaction.launcherDigest = current.launcherDigest;
+      save();
+      const owner = await start(current, data, productionPort, true, layout);
+      transaction.owner = owner;
+      save();
+      await requireHold(data, productionPort, current, owner);
       await unchangedLegacy(config, transaction, productionPort);
-    } else {
-      await unchangedLegacy(config, transaction);
+      integrity(targetDatabase);
+      const cutoff = Date.now();
+      if (legacyFootprint(staged.database, cutoff) !== legacyFootprint(targetDatabase, cutoff)) {
+        throw new Error("The held migration changed legacy session, pairing or device counts");
+      }
+      if ((await hash(targetProjects)) !== transaction.projectsDigest) {
+        throw new Error("The imported project allowlist changed during held bootstrap");
+      }
+      transaction.phase = "committed";
+      save();
+    } catch (error) {
+      if (transaction.phase === "committed") throw error;
+      return blockLegacy(layout, config, state, String(error.message).slice(0, 300));
     }
-    const owner = await start(current, data, productionPort, true, layout);
-    await requireHold(data, productionPort, current, owner);
-    await unchangedLegacy(config, transaction, productionPort);
-    integrity(targetDatabase);
-    const cutoff = Date.now();
-    if (legacyFootprint(staged.database, cutoff) !== legacyFootprint(targetDatabase, cutoff)) {
-      throw new Error("The held migration changed legacy session, pairing or device counts");
-    }
-    if ((await hash(targetProjects)) !== transaction.projectsDigest) {
-      throw new Error("The imported project allowlist changed during held bootstrap");
-    }
-    transaction.phase = "committed";
-    save();
   }
   if (transaction.phase === "committed") {
     const owner = await start(current, data, productionPort, true, layout);
@@ -915,12 +997,17 @@ function requireJournal(layout) {
   if (
     adoption &&
     (!instancePattern.test(adoption.nonce) ||
-      !["copying", "prepared", "holding", "committed", "completed"].includes(adoption.phase) ||
+      !["copying", "prepared", "holding", "committed", "completed", "blocked"].includes(
+        adoption.phase,
+      ) ||
       typeof adoption.source !== "string" ||
       adoption.sourcePort !== port(adoption.sourcePort) ||
       !digestPattern.test(adoption.databaseDigest) ||
       !digestPattern.test(adoption.projectsDigest) ||
-      (adoption.phase !== "copying" && !digestPattern.test(adoption.snapshotDigest)) ||
+      (!["copying", "blocked"].includes(adoption.phase) &&
+        !digestPattern.test(adoption.snapshotDigest)) ||
+      (adoption.phase === "blocked" && !["pending", "complete"].includes(adoption.cleanup)) ||
+      (adoption.attempted === true && !digestPattern.test(adoption.launcherDigest)) ||
       !revisionPattern.test(adoption.revision) ||
       (adoption.phase !== "completed" &&
         (adoption.revision !== journal.current.id || journal.pending)))
@@ -990,10 +1077,14 @@ async function boundRelease(layout, record, rememberInstalled = false) {
 }
 
 function publicStatus(layout, state, override) {
-  const adoption = adoptionInProgress(state);
-  const id = adoption
-    ? state.current.id
-    : (state.pending?.id ?? state.lastResult?.revision ?? null);
+  const adoption = adoptionInProgress(state) ? state.adoption : undefined;
+  const completedAdoption = state.adoption?.phase === "completed" ? state.adoption : undefined;
+  const id =
+    adoption?.revision ??
+    state.pending?.id ??
+    state.lastResult?.revision ??
+    completedAdoption?.revision ??
+    null;
   const adoptionPhase =
     adoption &&
     {
@@ -1001,13 +1092,14 @@ function publicStatus(layout, state, override) {
       prepared: "activating",
       holding: "activating",
       committed: "committed",
+      blocked: adoption.cleanup === "complete" ? "rolled-back" : "recovery-needed",
     }[adoption.phase];
   const phase =
     override ??
-    (adoptionPhase || undefined) ??
+    adoptionPhase ??
     state.pending?.phase ??
     state.lastResult?.status ??
-    (state.adoption?.phase === "completed" ? "activated" : "idle");
+    (completedAdoption ? "activated" : "idle");
   const status = {
     schemaVersion: 1,
     installedRevision: state.current.id,
@@ -1016,10 +1108,13 @@ function publicStatus(layout, state, override) {
   };
   if (id) {
     status.validation = adoption
-      ? adoption.phase === "copying"
-        ? "pending"
-        : "passed"
-      : (state.pending?.validation ?? state.lastResult?.validation ?? "pending");
+      ? ({
+          committed: "passed",
+          blocked: "failed",
+        }[adoption.phase] ?? "pending")
+      : (state.pending?.validation ??
+        state.lastResult?.validation ??
+        (completedAdoption ? "passed" : "pending"));
   }
   const before = read(layout.status);
   if (before && JSON.stringify({ ...before, updatedAt: undefined }) === JSON.stringify(status)) {
@@ -1034,7 +1129,14 @@ async function step(layout, config, recovery = false) {
     writeJson(layout.journal, state);
     publicStatus(layout, state);
   };
-  const current = await boundRelease(layout, state.current, true);
+  if (state.adoption?.phase === "blocked") return finishBlockedLegacy(layout, config, state);
+  let current;
+  try {
+    current = await boundRelease(layout, state.current, true);
+  } catch (error) {
+    if (state.adoption?.phase !== "holding") throw error;
+    return blockLegacy(layout, config, state, String(error.message).slice(0, 300));
+  }
   if (adoptionInProgress(state)) return bootstrapLegacy(layout, config, state, current);
   const data = config.data;
   const livePort = config.productionPort;
@@ -1230,7 +1332,7 @@ function submit(layout, config, action, artifact) {
   return { ...record, status: action === "authorize" ? "authorized" : "requested" };
 }
 
-export async function prepareLegacy(root, selectedSource, sourcePort) {
+async function prepareLegacy(root, selectedSource, sourcePort) {
   const layout = dirs(plainPath(root));
   const config = configuration(layout);
   checkInstalled(layout);
@@ -1265,6 +1367,20 @@ async function main([action, root, ...args]) {
     }
     return prepareLegacy(layout.root, args[0], args[1]);
   }
+  if (action === "abort-legacy" && args.length === 1) {
+    if (args[0] !== legacyRevision || !process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error("Select the exact legacy revision in an interactive owner terminal");
+    }
+    return locked(join(layout.control, "worker.sqlite"), async () => {
+      const state = requireJournal(layout);
+      if (!state.adoption) throw new Error("This installation has no legacy import");
+      if (["committed", "completed"].includes(state.adoption.phase)) {
+        throw new Error("Legacy startup is forbidden after the managed import commits");
+      }
+      await blockLegacy(layout, config, state, "The owner aborted the legacy import");
+      return read(layout.status);
+    });
+  }
   if ((action === "run" || action === "recover") && args.length === 0) {
     return locked(join(layout.control, "worker.sqlite"), async () => {
       if (action === "recover") {
@@ -1295,7 +1411,9 @@ async function main([action, root, ...args]) {
       }
     });
   }
-  throw new Error("Use initialize, adopt-legacy, status, authorize, request, run, or recover");
+  throw new Error(
+    "Use initialize, adopt-legacy, abort-legacy, status, authorize, request, run, or recover",
+  );
 }
 
 if (

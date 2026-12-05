@@ -116,15 +116,28 @@ stopped. Stop the disposable legacy host cleanly. Its ready marker and SQLite si
     node $supervisor adopt-legacy $installation $legacyDataDirectory $legacyPort e96361bc9c3ee6ec8070556c123ff21f5675a21d
     node $supervisor recover $installation
 
-Run the first command in a local interactive owner terminal. It verifies the stopped source and prepares a SQLite backup and exact project
-allowlist copy. It neither opens the original database with SQLite nor starts the managed host.
-Repeat the same owner selection to resume interrupted preparation. The recovery command installs
-the prepared copies, records an initial hold, and opens the managed host with API traffic held
+Run the first command in a local interactive owner terminal. The revision is the owner's
+attestation of which legacy host was stopped. The supervisor checks the source paths, free ports,
+closed SQLite files, expected schema, and copy integrity. It prepares a SQLite backup and exact
+project allowlist while leaving the original files untouched. Repeat the same owner selection to
+resume interrupted preparation. Recovery installs the prepared copies and keeps API traffic held
 until it verifies the database, project allowlist, and release.
 
-The source remains available as an untouched offline copy. This procedure does not switch a
-production route or automatically restart an original legacy host. Once the imported host admits
-writes, starting from the unchanged original again would omit newer state.
+If held startup fails before commit, the supervisor records the blocked import and stops only the
+identified managed host. A later recovery finishes pending cleanup without starting that host again.
+An owner can also explicitly abandon a pre-commit import in the local terminal.
+
+    node $supervisor abort-legacy $installation e96361bc9c3ee6ec8070556c123ff21f5675a21d
+    node $supervisor recover $installation
+
+Wait for local status to show failed validation and a completed rollback. Then explicitly start the
+untouched disposable legacy installation from its original checkout and data path.
+
+    pwsh -NoProfile -File $legacyLauncher Start -DataDirectory $legacyDataDirectory -Port $legacyPort
+
+Restart the original only before a managed commit. The abort command refuses after commit, and the
+unchanged original lacks any work accepted by the managed host after activation. The supervisor does not change network routing or restart the original itself. Use a fresh managed
+target to retry an abandoned import.
 
 Authorize the staged candidate once in a local interactive owner terminal. An engineering agent
 can record the request from any local harness using the installation root in its
