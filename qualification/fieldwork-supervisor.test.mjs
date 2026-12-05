@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -32,14 +33,17 @@ function write(path, content) {
   writeFileSync(path, content);
 }
 
-async function fixtureRelease(root, id) {
+async function fixtureRelease(root, id, launcherContent) {
   const directory = join(root, "releases", id);
   const launcher = "scripts/fieldwork.ps1";
   const hostEntry = "apps/host/src/server.ts";
   const webIndex = "apps/web/dist/index.html";
   const webAsset = "apps/web/dist/assets/index-test.js";
   const archive = ".fieldwork-source.tar";
-  write(join(directory, launcher), "throw 'The receipt fixture must never start a host.'\n");
+  write(
+    join(directory, launcher),
+    launcherContent ?? "throw 'The receipt fixture must never start a host.'\n",
+  );
   write(join(directory, hostEntry), "// Structural release fixture.\n");
   write(
     join(directory, webIndex),
@@ -274,6 +278,147 @@ test("independent supervisor preserves a concurrent update request and gates own
     await assert.rejects(call("recover"), { stderr: /pending update journal is invalid/ });
     assert.equal(existsSync(join(data, "host.sqlite")), false);
   } finally {
+    const owned = realpathSync(workspace);
+    assert.equal(owned, workspace);
+    assert.equal(dirname(owned), parent);
+    rmSync(owned, { recursive: true });
+  }
+});
+
+const legacyRevision = "e96361bc9c3ee6ec8070556c123ff21f5675a21d";
+
+test("offline legacy import preserves the source and resumes a partial managed copy behind hold", {
+  skip: process.platform !== "win32",
+  timeout: 60_000,
+}, async () => {
+  const parent = realpathSync(resolve(process.env.RAC_SUPERVISOR_FIXTURE_ROOT ?? tmpdir()));
+  const workspace = mkdtempSync(join(parent, "fieldwork-legacy-import-fixture-"));
+  const ports = [];
+  try {
+    const root = join(workspace, "installation");
+    const data = join(workspace, "managed-data");
+    const source = join(workspace, "legacy-data");
+    const fixtureLauncher = [
+      "param($Action, $DataDirectory, $Port)",
+      "[IO.File]::WriteAllText((Join-Path $DataDirectory 'observed-hold'), $env:RAC_FIELDWORK_ACTIVATION_HOLD)",
+      "throw 'Fixture interruption before a host can listen.'",
+    ].join("\n");
+    await fixtureRelease(root, baseline, fixtureLauncher);
+    mkdirSync(source);
+    const sourceDatabase = join(source, "host.sqlite");
+    const sourceProjects = join(source, "projects.json");
+    write(
+      sourceProjects,
+      JSON.stringify([{ id: "fixture", displayName: "Fixture", path: workspace }]),
+    );
+    const legacy = new DatabaseSync(sourceDatabase);
+    try {
+      legacy.exec(
+        "PRAGMA journal_mode=WAL;" +
+          "CREATE TABLE projects(id TEXT PRIMARY KEY,display_name TEXT,path TEXT);" +
+          "CREATE TABLE sessions(id TEXT PRIMARY KEY,summary_json TEXT);" +
+          "CREATE TABLE turns(id TEXT PRIMARY KEY,session_id TEXT,status TEXT);" +
+          "CREATE TABLE events(session_id TEXT,sequence INTEGER,event_json TEXT);" +
+          "CREATE TABLE idempotency_keys(request_key TEXT,fingerprint TEXT,status_code INTEGER);" +
+          "CREATE TABLE permissions(permission_id TEXT,options_json TEXT,resolved INTEGER);" +
+          "CREATE TABLE devices(id TEXT PRIMARY KEY,credential_hash TEXT,revoked_at INTEGER);" +
+          "CREATE TABLE pairings(code_hash TEXT,expires_at INTEGER);" +
+          "INSERT INTO sessions VALUES('native-history','{}');" +
+          "INSERT INTO devices VALUES('fixture-active','hash-active',NULL);" +
+          "INSERT INTO devices VALUES('fixture-revoked','hash-revoked',7);" +
+          "INSERT INTO pairings VALUES('fixture-pairing-hash',99);",
+      );
+    } finally {
+      legacy.close();
+    }
+    const original = readFileSync(sourceDatabase);
+    const allowlist = readFileSync(sourceProjects);
+    for (let i = 0; i < 3; i += 1) ports.push(await reservePort());
+    const [production, validation, legacyPort] = ports.map((lease) => String(lease.address().port));
+    await close(ports[0]);
+    await close(ports[1]);
+    await run(process.execPath, [
+      supervisor,
+      "initialize",
+      root,
+      data,
+      production,
+      validation,
+      baseline,
+    ]);
+    const installed = join(root, "supervisor", "fieldwork-supervisor.mjs");
+    const call = async (action, ...args) => {
+      const result = await run(process.execPath, [installed, action, root, ...args]);
+      return JSON.parse(result.stdout);
+    };
+    const implementation = await import(pathToFileURL(installed).href);
+    const adopt = () => implementation.prepareLegacy(root, source, legacyPort);
+    await assert.rejects(call("adopt-legacy", source, legacyPort, legacyRevision), {
+      stderr: /interactive owner terminal/,
+    });
+    await assert.rejects(call("adopt-legacy", source, legacyPort, baseline), {
+      stderr: /explicitly stopped e96361b/,
+    });
+    await assert.rejects(adopt(), { message: /free the managed ports/ });
+    await close(ports[2]);
+
+    const marker = join(source, "host.json");
+    write(marker, "{}");
+    await assert.rejects(adopt(), { message: /Stop and close the selected legacy/ });
+    unlinkSync(marker);
+    write(`${sourceDatabase}-wal`, "fixture-sidecar");
+    await assert.rejects(adopt(), { message: /Stop and close the selected legacy/ });
+    unlinkSync(`${sourceDatabase}-wal`);
+
+    const prepared = await adopt();
+    assert.deepEqual(prepared, { status: "prepared", revision: baseline });
+    assert.deepEqual(await adopt(), prepared);
+    assert.equal(existsSync(join(data, "host.sqlite")), false);
+    assert.deepEqual(readFileSync(sourceDatabase), original);
+    assert.deepEqual(readdirSync(source).sort(), ["host.sqlite", "projects.json"]);
+    const journal = join(root, "supervisor", "journal.json");
+    const transaction = JSON.parse(readFileSync(journal, "utf8")).adoption;
+
+    write(sourceProjects, Buffer.concat([allowlist, Buffer.from("\n")]));
+    await assert.rejects(call("recover"), { stderr: /changed after the owner selected/ });
+    assert.equal(existsSync(join(data, "host.sqlite")), false);
+    write(sourceProjects, allowlist);
+
+    // Simulate worker interruption between publishing the database and the project allowlist.
+    const staged = join(root, "supervisor", "legacy-import", transaction.nonce, "validated.sqlite");
+    copyFileSync(staged, join(data, "host.sqlite"));
+    const targetBefore = readFileSync(join(data, "host.sqlite"));
+    for (let i = 0; i < 2; i += 1) {
+      await assert.rejects(call("recover"), { stderr: /launcher could not finish Start/ });
+      assert.equal(readFileSync(join(data, "observed-hold"), "utf8"), "1");
+      assert.equal(JSON.parse(readFileSync(journal, "utf8")).adoption.phase, "holding");
+    }
+    assert.deepEqual(readFileSync(join(data, "host.sqlite")), targetBefore);
+    assert.deepEqual(readFileSync(join(data, "projects.json")), allowlist);
+    const imported = new DatabaseSync(join(data, "host.sqlite"), { readOnly: true });
+    try {
+      const devices = imported
+        .prepare("SELECT id, credential_hash, revoked_at FROM devices ORDER BY id")
+        .all();
+      assert.deepEqual(
+        devices.map((row) => Array.from(Object.values(row))),
+        [
+          ["fixture-active", "hash-active", null],
+          ["fixture-revoked", "hash-revoked", 7],
+        ],
+      );
+      assert.equal(imported.prepare("SELECT count(*) AS count FROM pairings").get().count, 1);
+      assert.equal(imported.prepare("SELECT count(*) AS count FROM sessions").get().count, 1);
+    } finally {
+      imported.close();
+    }
+    assert.deepEqual(readFileSync(sourceDatabase), original);
+    assert.deepEqual(readFileSync(sourceProjects), allowlist);
+    assert.deepEqual(readdirSync(source).sort(), ["host.sqlite", "projects.json"]);
+  } finally {
+    for (const listener of ports) {
+      if (listener.listening) await close(listener);
+    }
     const owned = realpathSync(workspace);
     assert.equal(owned, workspace);
     assert.equal(dirname(owned), parent);

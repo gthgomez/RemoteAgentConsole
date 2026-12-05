@@ -13,6 +13,12 @@ current host, and journals backup, activation, and recovery. The [Windows runboo
 covers operation and the local recovery command. The owner’s currently running installation continues
 to use the previously qualified Fieldwork build until a supervised activation is qualified.
 
+The separate offline adoption command preserves the selected e96361b database and project allowlist
+in a SQLite backup before any managed startup. A Windows disposable fixture exercised rejection
+of live source evidence, exact source-file preservation, retained session and device records, and
+recovery of a partially installed copy behind activation hold. Actual migration of the owner's
+legacy state and handoff of the live route remain unqualified.
+
 ## Fieldwork Windows candidate
 
 The [Windows runbook](runbooks/fieldwork-windows.md) covers the supported installable PWA, local startup, pairing and recovery. The [architecture decision](decisions/fieldwork-windows.md) records the choice to use the existing Node host with native Codex app-server, Command Code ACP and OpenCode ACP.
