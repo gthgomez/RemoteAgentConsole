@@ -34,11 +34,11 @@ import {
   useModalFocus,
 } from "./workspace";
 
-type PendingCloudPrompt = { requestId: string; text: string };
+type PendingPrompt = { requestId: string; text: string };
 
-function readCloudPrompt(key: string): PendingCloudPrompt | null {
+function readPendingPrompt(key: string): PendingPrompt | null {
   try {
-    const value = JSON.parse(storageText(key)) as Partial<PendingCloudPrompt> | null;
+    const value = JSON.parse(storageText(key)) as Partial<PendingPrompt> | null;
     if (typeof value?.requestId === "string" && typeof value.text === "string")
       return { requestId: value.requestId, text: value.text };
   } catch {}
@@ -65,6 +65,7 @@ export function SessionWorkspace({
   const draftKey = `rac-draft:${id}`;
   const lastPromptKey = `rac-last-prompt:${id}`;
   const cloudRequestKey = `rac-cloud-request:${id}`;
+  const localRequestKey = `rac-local-request:${id}`;
   const [{ session, activity, permissions, announcement, work, outcome }, setConversation] =
     useState(() => emptyConversation(initial));
   const [hiddenPermissionId, setHiddenPermissionId] = useState("");
@@ -76,8 +77,11 @@ export function SessionWorkspace({
   const [replayReady, setReplayReady] = useState(false);
   const [reachable, setReachable] = useState(Boolean(initial));
   const [error, setError] = useState("");
-  const [cloudRequest, setCloudRequest] = useState(() => readCloudPrompt(cloudRequestKey));
-  const [cloudReceiptMissing, setCloudReceiptMissing] = useState(false);
+  const [modeLabel, setModeLabel] = useState<string>();
+  const [pendingPrompt, setPendingPrompt] = useState(
+    () => readPendingPrompt(localRequestKey) ?? readPendingPrompt(cloudRequestKey),
+  );
+  const [receiptMissing, setReceiptMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [followStream, setFollowStream] = useState(true);
@@ -85,6 +89,7 @@ export function SessionWorkspace({
   const transcriptContent = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const submittingPrompt = useRef(false);
   const cloud = session?.cloud;
   const permission = permissions[0];
   const showApproval = Boolean(
@@ -196,10 +201,13 @@ export function SessionWorkspace({
   const interrupted = session?.status === "failed" && outcome === "interrupted";
   const cloudWorking = cloud && cloudIsWorking(cloud.state);
   const canControlCloud = Boolean(cloud && connected && replayReady && !busy);
-  const cloudDeliveryUnconfirmed = Boolean(cloud?.deliveryUnconfirmed || cloudRequest);
+  const canCheckPrompt = cloud ? canControlCloud : connected && reachable && replayReady && !busy;
+  const canClearLocalCheck =
+    !cloud && pendingPrompt && receiptMissing && canCheckPrompt && !activeTurn;
+  const cloudDeliveryUnconfirmed = Boolean(cloud?.deliveryUnconfirmed || pendingPrompt);
   const canClearCloudCheck =
-    cloudReceiptMissing &&
-    cloudRequest &&
+    receiptMissing &&
+    pendingPrompt &&
     canControlCloud &&
     !cloudWorking &&
     !cloud?.deliveryUnconfirmed &&
@@ -234,10 +242,13 @@ export function SessionWorkspace({
   );
   const showLegacyPrompt = sentPrompt && !activity.some((item) => item.kind === "prompt");
 
-  function saveCloudRequest(value: PendingCloudPrompt | null) {
-    saveText(cloudRequestKey, value ? JSON.stringify(value) : "");
-    setCloudRequest(value);
-    setCloudReceiptMissing(false);
+  function savePromptRequest(value: PendingPrompt | null) {
+    const key = cloud ? cloudRequestKey : localRequestKey;
+    saveText(key, value ? JSON.stringify(value) : "");
+    if (value && readPendingPrompt(key)?.requestId !== value.requestId) return false;
+    setPendingPrompt(value);
+    setReceiptMissing(false);
+    return true;
   }
 
   function applyCloudSnapshot(snapshot: SessionSummary) {
@@ -251,11 +262,15 @@ export function SessionWorkspace({
   }
 
   async function send() {
-    const pending = cloud ? cloudRequest : null;
+    const pending = pendingPrompt;
     const text = pending?.text ?? prompt.trim();
-    if (!text || busy || (pending ? !canControlCloud : !canSend)) return;
+    if (!text || submittingPrompt.current || busy || (pending ? !canCheckPrompt : !canSend)) return;
     const requestId = pending?.requestId ?? makeRequestId();
-    if (cloud && !pending) saveCloudRequest({ requestId, text });
+    if (!pending && !savePromptRequest({ requestId, text })) {
+      setError("Fieldwork could not save this submission in the browser. Check browser storage.");
+      return;
+    }
+    submittingPrompt.current = true;
     setBusy(true);
     setError("");
     try {
@@ -264,31 +279,34 @@ export function SessionWorkspace({
         text,
         ...(pending && { reconcileOnly: true as const }),
       });
-      if (cloud) saveCloudRequest(null);
+      savePromptRequest(null);
       setSentPrompt(text);
       saveText(lastPromptKey, text);
       if (storageText(draftKey).trim() === text) saveText(draftKey, "");
       setPrompt((value) => (value.trim() === text ? "" : value));
     } catch (reason) {
-      if (pending && reason instanceof HostApiError && reason.code === "cloud_receipt_missing")
-        setCloudReceiptMissing(true);
+      const missing =
+        reason instanceof HostApiError &&
+        (reason.code === "cloud_receipt_missing" || reason.code === "prompt_receipt_missing");
+      if (pending && missing) setReceiptMissing(true);
       const declined =
         reason instanceof HostApiError &&
         reason.status > 0 &&
-        (reason.status < 500 || reason.code === "cloud_rejected") &&
+        (reason.status < 500 ||
+          ["cloud_rejected", "host_draining", "activation_pending"].includes(reason.code ?? "")) &&
         reason.code !== "cloud_pending" &&
-        reason.code !== "cloud_receipt_missing" &&
-        reason.code !== "idempotency_conflict";
-      if (cloud && declined && (!pending || reason.code === "cloud_rejected"))
-        saveCloudRequest(null);
+        reason.code !== "idempotency_conflict" &&
+        !missing;
+      if (declined && (!pending || reason.code === "cloud_rejected")) savePromptRequest(null);
       setError(
-        declined || (reason instanceof HostApiError && reason.code === "cloud_receipt_missing")
+        declined || missing
           ? reason.message
           : cloud
             ? "Cloud submission is unconfirmed. Check the receipt before sending again."
-            : "Prompt delivery is unconfirmed. Check the conversation before sending again.",
+            : "Prompt delivery is unconfirmed. Check the receipt before sending again.",
       );
     } finally {
+      submittingPrompt.current = false;
       setBusy(false);
     }
   }
@@ -394,6 +412,7 @@ export function SessionWorkspace({
           <div className="session-context">
             <div className="session-runtime">
               <span className="runtime-name">{agent}</span>
+              {!cloud && modeLabel && <span className="execution-location">{modeLabel}</span>}
               {session && (
                 <span className="execution-location">
                   {cloud ? "Cloud" : `Local · ${session.machineId}`}
@@ -617,6 +636,7 @@ export function SessionWorkspace({
             disabled={busy || Boolean(activeTurn) || !connected}
             draft={prompt}
             onDisconnect={disconnect}
+            onMode={setModeLabel}
             onCommand={(command) => {
               setPrompt(command);
               saveText(draftKey, command);
@@ -638,7 +658,7 @@ export function SessionWorkspace({
               <CloudSettingsButton
                 projectId={session.projectId}
                 cloud={cloud}
-                disabled={!canControlCloud || Boolean(activeTurn || cloudWorking || cloudRequest)}
+                disabled={!canControlCloud || Boolean(activeTurn || cloudWorking || pendingPrompt)}
                 save={saveCloudSettings}
               />
               {session.nativeSessionId && cloudWorking && !cloud.awaitingFollowUp && (
@@ -668,7 +688,7 @@ export function SessionWorkspace({
                   type="button"
                   className="secondary cloud-button"
                   onClick={() => {
-                    saveCloudRequest(null);
+                    savePromptRequest(null);
                     setError("");
                   }}
                 >
@@ -692,6 +712,18 @@ export function SessionWorkspace({
                     : "Each submission uses Command Code Cloud credits."}
             </p>
           </>
+        )}
+        {canClearLocalCheck && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              savePromptRequest(null);
+              setError("");
+            }}
+          >
+            I checked the session history
+          </button>
         )}
         <form
           className="composer"
@@ -741,9 +773,9 @@ export function SessionWorkspace({
             <button
               className="primary cloud-send"
               type="submit"
-              disabled={cloudRequest ? !canControlCloud : !prompt.trim() || !canSend || busy}
+              disabled={pendingPrompt ? !canControlCloud : !prompt.trim() || !canSend || busy}
             >
-              {cloudRequest
+              {pendingPrompt
                 ? "Check submission"
                 : session?.nativeSessionId
                   ? "Send follow-up"
@@ -753,8 +785,8 @@ export function SessionWorkspace({
             <button
               className="send-button"
               type="submit"
-              aria-label="Send prompt"
-              disabled={!prompt.trim() || !canSend || busy}
+              aria-label={pendingPrompt ? "Check submission" : "Send prompt"}
+              disabled={pendingPrompt ? !canCheckPrompt : !prompt.trim() || !canSend || busy}
             >
               ↑
             </button>

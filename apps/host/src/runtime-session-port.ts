@@ -1,3 +1,4 @@
+import type { CodexExecutionSettings } from "@remote-agent-console/contracts";
 import type {
   RuntimeEvent as AcpRuntimeEvent,
   RuntimeAdapter,
@@ -11,13 +12,14 @@ export async function createRuntimeSessionPort(
     sessionId: string;
     projectId: string;
     nativeSessionId?: string;
+    codexExecution?: CodexExecutionSettings;
     onEvent: (event: RuntimeEvent) => void;
   },
 ): Promise<RuntimeSessionPort & { close(): Promise<void> }> {
   const connection = await adapter.connect({ projectId: input.projectId });
   let runtimeSession: RuntimeSession;
   try {
-    runtimeSession = await connection.createSession(input.nativeSessionId);
+    runtimeSession = await connection.createSession(input.nativeSessionId, input.codexExecution);
   } catch (error) {
     await connection.close();
     throw error;

@@ -21,6 +21,18 @@ function adapter(script = fakeAgent, extraArgs: string[] = []) {
 }
 
 describe("ACP runtime adapter", () => {
+  it("exposes the native legacy mode and its advertised choices", async () => {
+    const connection = await adapter().connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+    expect(await session.getControls?.()).toMatchObject({
+      mode: {
+        current: "normal",
+        choices: [{ value: "normal", label: "Normal" }],
+      },
+    });
+  });
+
   it("normalizes streamed text and tool updates and continues after the chosen permission option", async () => {
     const connection = await adapter().connect({ projectId: "demo" });
     const session = await connection.createSession();

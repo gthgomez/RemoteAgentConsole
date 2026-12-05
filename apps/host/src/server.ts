@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,11 +14,12 @@ import { cloudRepositorySchema } from "@remote-agent-console/contracts";
 import { PairingAuthService } from "./auth/device-auth.js";
 import { createCommandCloud } from "./command-cloud.js";
 import { acquireHostDatabase } from "./host-database-owner.js";
-import type { HostProject } from "./index.js";
+import type { HostAdmission, HostProject } from "./index.js";
 import { createHostApp } from "./index.js";
 import { canonicalizeConfiguredProjects } from "./projects/canonicalize.js";
 import { createRuntimeSupervisor } from "./runtime-supervisor.js";
 import { SQLiteHostStore } from "./store.js";
+import { readUpdateStatus } from "./update-status.js";
 
 function readProjects(value: string | undefined): HostProject[] {
   if (!value) return [];
@@ -115,7 +123,19 @@ const cloudEntry = join(
   "index.mjs",
 );
 
+const revision = process.env.RAC_FIELDWORK_REVISION;
+if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid Fieldwork revision");
+const admission: HostAdmission = {
+  draining: false,
+  activationHold: process.env.RAC_FIELDWORK_ACTIVATION_HOLD === "1",
+  isQuiescent: () => false,
+};
+if (admission.activationHold && (!revision || !controlDirectory))
+  throw new Error("Activation hold requires a managed revision and control directory");
+const updateStatusPath = process.env.RAC_FIELDWORK_UPDATE_STATUS_FILE;
 const app = createHostApp({
+  admission,
+  ...(updateStatusPath && { updateStatus: () => readUpdateStatus(updateStatusPath) }),
   machineId: process.env.RAC_MACHINE_ID ?? hostname(),
   projects,
   supervisor: createRuntimeSupervisor({
@@ -164,10 +184,10 @@ if (controlDirectory) {
   mkdirSync(controlDirectory, { recursive: true });
   const instance = randomUUID();
   const readyFile = join(controlDirectory, "host.json");
-  const stopFile = join(controlDirectory, "stop");
-  writeFileSync(readyFile, JSON.stringify({ instance, pid: process.pid, port: portValue }), {
-    mode: 0o600,
-  });
+  const marker = JSON.stringify({ instance, pid: process.pid, port: portValue, revision });
+  const pendingReadyFile = join(controlDirectory, `host.${instance}.pending`);
+  writeFileSync(pendingReadyFile, marker, { mode: 0o600, flag: "wx", flush: true });
+  renameSync(pendingReadyFile, readyFile);
   removeControlFile = () => {
     try {
       const marker = JSON.parse(readFileSync(readyFile, "utf8")) as { instance?: string };
@@ -176,16 +196,20 @@ if (controlDirectory) {
       // A stale readiness marker must never remove a newer host's marker.
     }
   };
-  stopWatcher = setInterval(() => {
-    let target: string;
+  function consumeRequest(name: "stop" | "drain" | "activate"): boolean {
+    const path = join(controlDirectory as string, name);
     try {
-      target = readFileSync(stopFile, "utf8").trim();
+      if (readFileSync(path, "utf8").trim() !== instance) return false;
+      unlinkSync(path);
+      return true;
     } catch {
-      return;
+      return false;
     }
-    if (target !== instance) return;
-    unlinkSync(stopFile);
-    void stop();
+  }
+  stopWatcher = setInterval(() => {
+    if (admission.activationHold && consumeRequest("activate")) admission.activationHold = false;
+    if (!admission.draining && consumeRequest("drain")) admission.draining = true;
+    if (consumeRequest("stop") || (admission.draining && admission.isQuiescent())) void stop();
   }, 500);
 } else if (process.stdout.isTTY) {
   const pairing = pairingAuth.issuePairingCode();

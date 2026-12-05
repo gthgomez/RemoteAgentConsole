@@ -1,7 +1,12 @@
-import { activityPresentationHeader, cloudHeader } from "@remote-agent-console/contracts";
+import {
+  activityPresentationHeader,
+  cloudHeader,
+  executionControlsHeader,
+} from "@remote-agent-console/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHostApp,
+  type HostAdmission,
   InMemoryHostStore,
   type RuntimeSessionPort,
   type RuntimeSupervisorPort,
@@ -9,7 +14,10 @@ import {
 
 const project = { id: "project-1", displayName: "Demo project", path: "/private/demo" };
 
-function harness(controls?: Pick<RuntimeSessionPort, "getControls" | "setControl">) {
+function harness(
+  controls?: Pick<RuntimeSessionPort, "getControls" | "setControl">,
+  admission?: HostAdmission,
+) {
   const callbacks = new Map<string, (event: unknown) => void>();
   const calls = {
     prompts: [] as Array<{ turnId: string; text: string }>,
@@ -65,6 +73,7 @@ function harness(controls?: Pick<RuntimeSessionPort, "getControls" | "setControl
   };
   const app = createHostApp({
     machineId: "machine-1",
+    ...(admission && { admission }),
     projects: [project],
     supervisor,
     store,
@@ -81,6 +90,110 @@ function harness(controls?: Pick<RuntimeSessionPort, "getControls" | "setControl
 }
 
 describe("host API", () => {
+  it("blocks new work during a planned drain and permits an accepted turn to finish", async () => {
+    const admission = { draining: false, activationHold: false, isQuiescent: () => false };
+    const { app, calls, emitRuntimeEvent } = harness(undefined, admission);
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "before-drain", projectId: "project-1", runtimeId: "fake" },
+      });
+      const prompt = {
+        method: "POST" as const,
+        url: `/api/v1/sessions/${created.json().session.id}/prompts`,
+        payload: { requestId: "accepted-once", text: "finish before updating" },
+      };
+      const accepted = await app.inject(prompt);
+      expect(accepted.statusCode).toBe(202);
+
+      admission.draining = true;
+      expect(admission.isQuiescent()).toBe(false);
+      expect((await app.inject(prompt)).json()).toEqual(accepted.json());
+      expect(calls.prompts).toHaveLength(1);
+      const denied = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "during-drain", projectId: "project-1", runtimeId: "fake" },
+      });
+      expect(denied.statusCode).toBe(503);
+
+      emitRuntimeEvent({
+        eventType: "turn.completed",
+        payload: { turnId: accepted.json().turnId },
+      });
+      expect(admission.isQuiescent()).toBe(true);
+      expect(
+        (await app.inject({ ...prompt, payload: { ...prompt.payload, requestId: "after-drain" } }))
+          .statusCode,
+      ).toBe(503);
+      expect(calls.prompts).toHaveLength(1);
+
+      admission.activationHold = true;
+      expect((await app.inject({ url: "/api/v1/health" })).statusCode).toBe(200);
+      expect((await app.inject({ url: "/api/v1/projects" })).statusCode).toBe(503);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps a stale mode change from replacing a newer confirmed selection", async () => {
+    const choices = [
+      { value: "default", label: "Default" },
+      { value: "plan", label: "Plan" },
+      { value: "review", label: "Review" },
+    ];
+    let mode = { current: "default", revision: 0, choices };
+    let begin = () => {};
+    let release = () => {};
+    const entered = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const setControl = vi.fn(async ({ value }: { value: string }) => {
+      begin();
+      await blocked;
+      mode = { current: value, revision: mode.revision + 1, choices };
+      return { mode, commands: [] };
+    });
+    const { app } = harness({ getControls: () => ({ mode, commands: [] }), setControl });
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "mode-test", projectId: "project-1", runtimeId: "fake" },
+      });
+      const url = `/api/v1/sessions/${created.json().session.id}/controls`;
+      const headers = { [executionControlsHeader]: "1" };
+      const pending = app
+        .inject({
+          method: "PUT",
+          url,
+          headers,
+          payload: { kind: "mode", value: "plan", expectedRevision: 0 },
+        })
+        .then((response) => response);
+      await entered;
+      const stale = {
+        method: "PUT" as const,
+        url,
+        headers,
+        payload: { kind: "mode", value: "review", expectedRevision: 0 },
+      };
+      expect((await app.inject(stale)).statusCode).toBe(409);
+      release();
+      expect((await pending).json().mode).toMatchObject({ current: "plan", revision: 1 });
+      expect((await app.inject(stale)).statusCode).toBe(409);
+      expect(setControl).toHaveBeenCalledOnce();
+      expect((await app.inject({ url })).json()).not.toHaveProperty("mode");
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
   it("keeps session and runtime payloads readable by a pre-Fieldwork client", async () => {
     const { app, store, supervisor } = harness();
     const original = supervisor.runtimes;

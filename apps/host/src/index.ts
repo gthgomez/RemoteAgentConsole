@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { extname } from "node:path";
 import fastifyStatic from "@fastify/static";
-import type { EventEnvelope, SessionSummary } from "@remote-agent-console/contracts";
+import type { EventEnvelope, SessionSummary, UpdateStatus } from "@remote-agent-console/contracts";
 import {
   activityPresentationHeader,
   apiErrorSchema,
@@ -17,6 +17,7 @@ import {
   createSessionRequestSchema,
   eventEnvelopeSchema,
   eventReplayThroughHeader,
+  executionControlsHeader,
   healthResponseSchema,
   nativeSessionSummarySchema,
   permissionAcceptedResponseSchema,
@@ -58,7 +59,15 @@ declare module "fastify" {
 
 export type { HostProject } from "./store.js";
 
+export interface HostAdmission {
+  draining: boolean;
+  activationHold: boolean;
+  isQuiescent(): boolean;
+}
+
 export interface HostAppOptions {
+  admission?: HostAdmission;
+  updateStatus?: () => Promise<UpdateStatus>;
   machineId: string;
   projects: readonly HostProject[];
   supervisor: RuntimeSupervisorPort;
@@ -136,6 +145,21 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     { fingerprint: string; promise: Promise<IdempotencyResult> }
   >();
 
+  const drainResponse = (reply: FastifyReply) =>
+    reply
+      .code(503)
+      .send(emptyError("host_draining", "Fieldwork is finishing active work before an update."));
+  if (options.admission) {
+    options.admission.isQuiescent = () =>
+      createInFlight.size === 0 &&
+      changingControls.size === 0 &&
+      cloudSubmissions.size === 0 &&
+      ![...store.sessions.values()].some(
+        ({ summary }) =>
+          !summary.cloud && (summary.activeTurnId || activeStatuses.has(summary.status)),
+      );
+  }
+
   app.setErrorHandler((error, _request, reply) => {
     if (typeof error === "object" && error !== null && "validation" in error) {
       return reply
@@ -156,8 +180,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   };
 
   app.addHook("onRequest", async (request, reply) => {
-    if (!options.pairingAuth) return;
     const path = request.url.split("?", 1)[0];
+    if (options.admission?.activationHold && path?.startsWith("/api/") && path !== "/api/v1/health")
+      return reply
+        .code(503)
+        .send(emptyError("activation_pending", "Fieldwork is verifying this release."));
+    if (!options.pairingAuth) return;
     if (
       options.webRoot &&
       (request.method === "GET" || request.method === "HEAD") &&
@@ -409,6 +437,19 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
 
   app.get("/api/v1/health", async () => healthResponseSchema.parse({ status: "ok" }));
 
+  app.get("/api/v1/updates", async (request, reply) => {
+    try {
+      const status = (await options.updateStatus?.()) ?? null;
+      if (!isAuthorized(request))
+        return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+      return reply.header("cache-control", "no-store").send(status);
+    } catch {
+      return reply
+        .code(503)
+        .send(emptyError("update_status_unavailable", "Update status is unavailable"));
+    }
+  });
+
   app.post<{ Body: { code?: unknown; displayName?: unknown } }>(
     "/api/v1/devices/pair",
     async (request, reply) => {
@@ -613,6 +654,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
       return reply.code(result.statusCode).send(result.body);
     }
+    if (options.admission?.draining) return drainResponse(reply);
     const promise = Promise.resolve().then(async (): Promise<IdempotencyResult> => {
       const execution = parsed.data.execution;
       if (execution) {
@@ -747,6 +789,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           projectPath: project.path,
           runtimeId: runtime.id,
           ...(parsed.data.nativeSessionId ? { nativeSessionId: parsed.data.nativeSessionId } : {}),
+          ...(parsed.data.codexExecution && { codexExecution: parsed.data.codexExecution }),
           onEvent(event) {
             if (event.eventType === "session.error" && stored.runtimeSession?.nativeSessionId) {
               stored.runtimeSession = null;
@@ -919,7 +962,16 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         ) {
           return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
         }
-        return reply.send(sessionControlsSchema.parse(controls));
+        const { mode, codexExecution, collaboration, ...legacy } =
+          sessionControlsSchema.parse(controls);
+        return reply.header("vary", executionControlsHeader).send({
+          ...legacy,
+          ...(mode && request.headers[executionControlsHeader] === "1" && { mode }),
+          ...(codexExecution &&
+            request.headers[executionControlsHeader] === "1" && { codexExecution }),
+          ...(collaboration &&
+            request.headers[executionControlsHeader] === "1" && { collaboration }),
+        });
       } catch {
         return reply.code(502).send(emptyError("runtime_error", "Could not load session controls"));
       }
@@ -932,9 +984,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const { sessionId } = request.params;
       const input = changeSessionControlSchema.safeParse(request.body);
       if (!input.success)
-        return reply
-          .code(400)
-          .send(emptyError("validation_error", "Invalid model or effort selection"));
+        return reply.code(400).send(emptyError("validation_error", "Invalid session setting"));
       const stored = availableSession(sessionId);
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const runtime = stored.runtimeSession;
@@ -951,8 +1001,29 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           .code(409)
           .send(emptyError("session_busy", "Wait for the session to finish the current action"));
       }
+      if (options.admission?.draining) return drainResponse(reply);
       changingControls.add(sessionId);
       try {
+        if (input.data.kind === "mode") {
+          const mode = (await runtime.getControls?.())?.mode;
+          if (!mode)
+            return reply
+              .code(409)
+              .send(
+                emptyError("runtime_unsupported", "This session does not expose a native mode"),
+              );
+          if (mode.revision !== input.data.expectedRevision)
+            return reply
+              .code(409)
+              .send(
+                emptyError(
+                  "settings_changed",
+                  "The native mode changed. Review the current setting and try again.",
+                ),
+              );
+          if (!isAuthorized(request))
+            return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+        }
         const controls = await runtime.setControl(input.data);
         if (
           options.pairingAuth &&
@@ -960,7 +1031,16 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         ) {
           return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
         }
-        return reply.send(sessionControlsSchema.parse(controls));
+        const { mode, codexExecution, collaboration, ...legacy } =
+          sessionControlsSchema.parse(controls);
+        return reply.header("vary", executionControlsHeader).send({
+          ...legacy,
+          ...(mode && request.headers[executionControlsHeader] === "1" && { mode }),
+          ...(codexExecution &&
+            request.headers[executionControlsHeader] === "1" && { codexExecution }),
+          ...(collaboration &&
+            request.headers[executionControlsHeader] === "1" && { collaboration }),
+        });
       } catch {
         return reply
           .code(502)
@@ -1022,11 +1102,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply
           .code(409)
           .send(
-            emptyError(
-              "cloud_receipt_missing",
-              "Fieldwork has no saved receipt for this submission. Check the existing cloud sessions before sending any new task.",
-            ),
+            stored.summary.cloud
+              ? emptyError(
+                  "cloud_receipt_missing",
+                  "Fieldwork has no saved receipt for this submission. Check the existing cloud sessions before sending any new task.",
+                )
+              : emptyError(
+                  "prompt_receipt_missing",
+                  "Fieldwork has no saved receipt for this prompt. Check the session history before sending any new task.",
+                ),
           );
+      if (options.admission?.draining) return drainResponse(reply);
       if (changingControls.has(request.params.sessionId)) {
         return reply
           .code(409)

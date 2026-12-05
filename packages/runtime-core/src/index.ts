@@ -1,5 +1,6 @@
 import type {
   ChangeSessionControl,
+  CodexExecutionSettings,
   NativeSessionSummary,
   RuntimeCapabilities,
   SessionControls,
@@ -52,7 +53,10 @@ export interface RuntimeSession {
 
 export interface RuntimeConnection {
   readonly capabilities: RuntimeCapabilities;
-  createSession(nativeSessionId?: string): Promise<RuntimeSession>;
+  createSession(
+    nativeSessionId?: string,
+    codexExecution?: CodexExecutionSettings,
+  ): Promise<RuntimeSession>;
   listSessions?(): Promise<NativeSessionSummary[]>;
   close(): Promise<void>;
 }

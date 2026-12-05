@@ -102,6 +102,7 @@ export class CodexRpc {
   async initialize() {
     await this.request("initialize", {
       clientInfo: { name: "remote_agent_console", version: "0.1.0" },
+      capabilities: { experimentalApi: true },
     });
     await this.write({ method: "initialized" });
   }

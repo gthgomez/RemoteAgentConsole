@@ -151,12 +151,16 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
       }
       const advertised = new Map<string, SessionControls["commands"]>();
       let config: readonly acp.SessionConfigOption[] = [];
+      let modes: acp.SessionModeState | null | undefined;
+      let modeRevision = 0;
       function controls(): SessionControls {
         const model = selector(config, "model");
         const effort = selector(config, "effort");
+        const mode = selector(config, "mode") ?? legacyModeSelector(modes);
         return {
           ...(model && { model }),
           ...(effort && { effort }),
+          ...(mode && { mode: { ...mode, revision: modeRevision } }),
           commands: sessionId ? (advertised.get(sessionId) ?? []) : [],
         };
       }
@@ -227,8 +231,15 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           return;
         }
         if (params.sessionId !== sessionId) return;
+        if (update.sessionUpdate === "current_mode_update" && modes) {
+          modes = { ...modes, currentModeId: update.currentModeId };
+          modeRevision += 1;
+          return;
+        }
         if (update.sessionUpdate === "config_option_update") {
+          const oldMode = selector(config, "mode")?.current;
           config = update.configOptions;
+          if (selector(config, "mode")?.current !== oldMode) modeRevision += 1;
           return;
         }
         if (loadingHistory) {
@@ -311,6 +322,10 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
         fail();
         throw new Error(INITIALIZATION_FAILURE_MESSAGE);
       }
+      if (initialized.protocolVersion !== acp.PROTOCOL_VERSION) {
+        fail();
+        throw new Error(INITIALIZATION_FAILURE_MESSAGE);
+      }
       const capabilities = projectCapabilities(initialized.agentCapabilities);
       let session: RuntimeSession | undefined;
       async function listSessions(): Promise<NativeSessionSummary[]> {
@@ -376,7 +391,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           if (session) throw new Error("ACP connection already has a session");
           let created: {
             sessionId: string;
-            modes?: unknown;
+            modes?: acp.SessionModeState | null;
             configOptions?: acp.SessionConfigOption[] | null;
           };
           try {
@@ -414,7 +429,8 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           }
           sessionId = created.sessionId;
           config = created.configOptions ?? config;
-          const sessionCapabilities = { ...capabilities, modes: Boolean(created.modes) };
+          modes = created.modes;
+          const sessionCapabilities = { ...capabilities, modes: Boolean(controls().mode) };
           session = {
             id: created.sessionId,
             capabilities: sessionCapabilities,
@@ -430,25 +446,41 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               return () => listeners.delete(listener);
             },
             getControls: controls,
-            async setControl({ kind, value }) {
+            async setControl(change) {
               if (ended || promptActive) throw new Error("ACP session is busy or disconnected");
+              const { kind, value } = change;
+              if (kind === "collaboration")
+                throw new Error("This runtime has no Codex collaboration mode");
+              const selection = controls()[kind];
+              if (kind === "mode" && change.expectedRevision !== modeRevision)
+                throw new Error("The native session mode changed");
+              if (!selection?.choices.some((choice) => choice.value === value))
+                throw new Error("Setting is unavailable for this session");
               const entry = config.find(
                 (item) => item.type === "select" && matchesControl(item, kind),
               );
-              if (
-                !entry ||
-                !selector(config, kind)?.choices.some((choice) => choice.value === value)
-              ) {
+              if (entry) {
+                const result = await withDeadline(
+                  connection.agent.request(acp.methods.agent.session.setConfigOption, {
+                    sessionId: created.sessionId,
+                    configId: entry.id,
+                    value,
+                  }),
+                );
+                config = result.configOptions;
+              } else if (kind === "mode" && modes) {
+                const previous = modes;
+                await withDeadline(
+                  connection.agent.request(acp.methods.agent.session.setMode, {
+                    sessionId: created.sessionId,
+                    modeId: value,
+                  }),
+                );
+                if (modes === previous) modes = { ...previous, currentModeId: value };
+              } else {
                 throw new Error("Setting is unavailable for this session");
               }
-              const result = await withDeadline(
-                connection.agent.request(acp.methods.agent.session.setConfigOption, {
-                  sessionId: created.sessionId,
-                  configId: entry.id,
-                  value,
-                }),
-              );
-              config = result.configOptions;
+              if (kind === "mode") modeRevision += 1;
               return controls();
             },
             async prompt(text) {
@@ -507,11 +539,24 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
   return adapter;
 }
 
-function matchesControl(item: acp.SessionConfigOption, kind: "model" | "effort") {
-  return item.id === kind || item.category === (kind === "model" ? "model" : "thought_level");
+function legacyModeSelector(modes: acp.SessionModeState | null | undefined) {
+  if (!modes) return undefined;
+  const parsed = sessionControlsSchema.shape.model.unwrap().safeParse({
+    current: modes.currentModeId,
+    choices: modes.availableModes.slice(0, 100).map(({ id, name, description }) => ({
+      value: id,
+      label: name,
+      ...(description && { description: description.slice(0, 400) }),
+    })),
+  });
+  return parsed.success ? parsed.data : undefined;
 }
 
-function selector(config: readonly acp.SessionConfigOption[], kind: "model" | "effort") {
+function matchesControl(item: acp.SessionConfigOption, kind: "model" | "effort" | "mode") {
+  return item.id === kind || item.category === (kind === "effort" ? "thought_level" : kind);
+}
+
+function selector(config: readonly acp.SessionConfigOption[], kind: "model" | "effort" | "mode") {
   const option = config.find((item) => item.type === "select" && matchesControl(item, kind));
   if (option?.type !== "select") return undefined;
   const choices = option.options
