@@ -130,8 +130,9 @@ An owner can also explicitly abandon a pre-commit import in the local terminal.
     node $supervisor abort-legacy $installation e96361bc9c3ee6ec8070556c123ff21f5675a21d
     node $supervisor recover $installation
 
-Wait for local status to show failed validation and a completed rollback. Then explicitly start the
-untouched disposable legacy installation from its original checkout and data path.
+Wait for local status to show failed validation and a completed rollback. This confirms the
+managed candidate released its listener. Start the untouched disposable legacy installation from
+its original checkout and data path, then verify it is serving and accepts the existing pairing.
 
     pwsh -NoProfile -File $legacyLauncher Start -DataDirectory $legacyDataDirectory -Port $legacyPort
 

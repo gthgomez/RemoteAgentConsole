@@ -91,15 +91,33 @@ switch ($Action) {
                 [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')
             }
         }
-        $deadline = [DateTime]::UtcNow.AddSeconds(75)
-        while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
-            $instance = Get-FieldworkHost
-            if ($instance -and $instance.pid -eq $process.Id) {
-                "Fieldwork started on http://127.0.0.1:$Port"
-                return
+        $confirmed = $false
+        try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(75)
+            while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+                $instance = Get-FieldworkHost
+                if ($instance -and $instance.pid -eq $process.Id -and $instance.port -eq $Port) {
+                    $confirmed = $true
+                    "Fieldwork started on http://127.0.0.1:$Port"
+                    return
+                }
+                Start-Sleep -Milliseconds 500
             }
-            Start-Sleep -Milliseconds 500
+            throw "Fieldwork startup was not confirmed. Check the host logs in $DataDirectory."
+        } finally {
+            if (-not $confirmed -and -not $process.HasExited) {
+                # A child stalled before claiming SQLite could still bind after the
+                # launcher reports failure. Settle this exact owned process first.
+                try {
+                    $process.Kill()
+                } catch {
+                    if (-not $process.HasExited) { throw }
+                }
+                if (-not $process.WaitForExit(10000)) {
+                    throw 'The unconfirmed Fieldwork process could not be stopped.'
+                }
+            }
+            $process.Dispose()
         }
-        throw "Fieldwork startup was not confirmed. Check the host logs in $DataDirectory."
     }
 }

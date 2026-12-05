@@ -845,8 +845,16 @@ function legacyFootprint(dbFile, cutoff) {
 
 async function finishBlockedLegacy(layout, config, state) {
   const transaction = state.adoption;
-  if (transaction.cleanup === "complete") return state;
   const { data, productionPort } = config;
+  if (transaction.cleanup === "complete") {
+    const late = marker(data, productionPort, state.current.id);
+    if (!late || !alive(late.pid)) return state;
+    // A launch attempt owned by an interrupted supervisor may publish a ready
+    // record later. Resume cleanup using the same exact marker and lease checks.
+    transaction.cleanup = "pending";
+    writeJson(layout.journal, state);
+    publicStatus(layout, state);
+  }
   if (!(await quarantineOfflineMarker(data, productionPort))) {
     let managedOwner = false;
     try {
