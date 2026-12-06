@@ -11,6 +11,48 @@ pwsh -File scripts/fieldwork.ps1 Status
 
 The launcher starts a user-level host in the background on `127.0.0.1:49318`. State and logs are under `%LOCALAPPDATA%\Fieldwork`. The first start creates an isolated acceptance project. The local `projects.json` is the allowlist. To default all three local agents to a workspace such as `D:\Workspace`, put its approved entry first. Choose another project in New session when needed. Add only directories you want fully available to paired devices and restart the host to apply changes. Treat each project ID as permanent. Use a new ID for a different canonical directory.
 
+### Isolated Git worktrees
+
+For a local Git repository, create a dedicated worktree directory on the host and add its
+absolute path as `worktreeRoot` on the repository's entry in `projects.json`. Use the
+physical directory path outside the allowlisted project directories. Restart
+Fieldwork and choose **New session → Workspace → New Git worktree**. A generic folder such
+as `D:\Workspace` can still be opened as a project checkout. To offer worktrees for one of
+its repositories, add that repository's root as its own allowlisted project.
+
+Fieldwork starts from the current committed HEAD and creates a separate `fieldwork/<id>`
+branch and working directory. Source edits, untracked files, and dependency installations
+stay in the source checkout. Fieldwork skips Git hooks, checkout filters, and submodule setup
+during provisioning. Initialize project dependencies, submodules, or Git LFS contents
+in the new worktree when the task needs them.
+
+Use **Resume in worktree** on a disconnected session to reopen its native conversation in the
+same directory. Fieldwork checks the saved identity of the checkout and Git metadata on reopen.
+A moved or replaced worktree needs attention on the host. Existing CLI browsing
+lists sessions for the original repository directory. Fieldwork retains the worktree and branch
+after disconnects, host restarts, and failed launches. Review their contents on the host before
+retiring them.
+
+If Fieldwork loses a launch response, retry the same selection to recover its receipt,
+including after closing and reopening the app. A retry only checks for a receipt.
+If the receipt is missing, expired, or interrupted, review Sessions and acknowledge
+the review before starting a fresh request.
+
+Codex reopens in read-only mode with approvals off. Change the mode from the session
+toolbar when the task needs broader permissions. For Command Code and OpenCode, confirm
+the resumed execution mode in the toolbar. Fieldwork pauses prompts while the mode is
+unavailable or has changed since confirmation.
+
+Worktrees separate checked-out files and branches. They share the Git object store and
+repository configuration, Windows account, runtime permissions and capacity, and host
+CPU, memory and disk. Fieldwork provisions one worktree at a time per Git repository and
+keeps the existing host-wide limit of four open local runtime sessions. Keep local Git
+configuration and the approved directory locations stable during provisioning. Worktrees
+use each runtime's normal sandbox and approval settings. The Windows account and its
+filesystem permissions govern access outside the checkout.
+
+### Private access
+
 For private access, inspect `tailscale serve status`. Choose an unused HTTPS port and leave existing Serve entries in place. The example uses port 8443 and leaves the HTTPS root on port 443 available for an existing service.
 
 ```powershell

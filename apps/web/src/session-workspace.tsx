@@ -24,7 +24,9 @@ import {
 } from "./transcript";
 import {
   client,
+  createSessionWithReceipt,
   errorMessage,
+  InterruptedWorktreeRequest,
   legacyPrompt,
   projectName,
   RuntimeMark,
@@ -32,6 +34,7 @@ import {
   statusText,
   storageText,
   useModalFocus,
+  WorktreeRecovery,
 } from "./workspace";
 
 type PendingPrompt = { requestId: string; text: string };
@@ -53,6 +56,7 @@ export function SessionWorkspace({
   settings,
   systemScheme,
   onBack,
+  onResume,
 }: {
   id: string;
   initial?: SessionSummary | undefined;
@@ -61,6 +65,7 @@ export function SessionWorkspace({
   settings: AppearanceSettings;
   systemScheme: "light" | "dark";
   onBack(): void;
+  onResume(session: SessionSummary): void;
 }) {
   const draftKey = `rac-draft:${id}`;
   const lastPromptKey = `rac-last-prompt:${id}`;
@@ -77,6 +82,7 @@ export function SessionWorkspace({
   const [replayReady, setReplayReady] = useState(false);
   const [reachable, setReachable] = useState(Boolean(initial));
   const [error, setError] = useState("");
+  const [interruptedWorktree, setInterruptedWorktree] = useState<InterruptedWorktreeRequest>();
   const [observedMode, setObservedMode] = useState<ObservedExecutionMode>();
   const modeLabel = observedMode?.label;
   const [pendingPrompt, setPendingPrompt] = useState(
@@ -210,6 +216,19 @@ export function SessionWorkspace({
       ? projectName(session.projectId, projects, initial?.projectDisplayName)
       : "Loading session");
   const stopped = Boolean(session && !cloud && unavailableStates.has(session.status));
+  const waitingForWorktreeMode = Boolean(
+    session?.workspace &&
+      session.nativeOrigin === "resumed" &&
+      session.runtimeId !== "codex" &&
+      (!observedMode || observedMode.workspaceModeReview),
+  );
+  const canResumeWorktree = Boolean(
+    session?.status === "disconnected" &&
+      session.workspace &&
+      session.nativeSessionId &&
+      runtime?.capabilities?.sessions.resume &&
+      projects.some((item) => item.id === session.projectId && item.worktrees),
+  );
   const activeTurn = session?.activeTurnId;
   const interrupted = session?.status === "failed" && outcome === "interrupted";
   const cloudWorking = cloud && cloudIsWorking(cloud.state);
@@ -247,6 +266,7 @@ export function SessionWorkspace({
       reachable &&
       !activeTurn &&
       !stopped &&
+      !waitingForWorktreeMode &&
       (!cloud ||
         (canControlCloud &&
           !cloudWorking &&
@@ -366,6 +386,27 @@ export function SessionWorkspace({
     }
   }
 
+  async function resumeWorktree() {
+    if (!session || !canResumeWorktree || !connected || busy) return;
+    setBusy(true);
+    setError("");
+    setInterruptedWorktree(undefined);
+    try {
+      onResume(
+        await createSessionWithReceipt({
+          projectId: session.projectId,
+          runtimeId: session.runtimeId,
+          workspace: { mode: "resume", sessionId: session.id },
+        }),
+      );
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not resume this Git worktree session"));
+      if (reason instanceof InterruptedWorktreeRequest) setInterruptedWorktree(reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function stop() {
     if (!activeTurn || busy) return;
     setBusy(true);
@@ -442,7 +483,11 @@ export function SessionWorkspace({
               {!cloud && modeLabel && <span className="execution-location">{modeLabel}</span>}
               {session && (
                 <span className="execution-location">
-                  {cloud ? "Cloud" : `Local · ${session.machineId}`}
+                  {cloud
+                    ? "Cloud"
+                    : session.workspace
+                      ? "Git worktree"
+                      : `Local · ${session.machineId}`}
                 </span>
               )}
             </div>
@@ -485,6 +530,18 @@ export function SessionWorkspace({
             {session.title}
           </p>
         )}
+        {session?.workspace && (
+          <p className="session-origin worktree-branch">
+            Started on <code>{session.workspace.branch}</code>
+          </p>
+        )}
+        {!stopped && observedMode?.workspaceModeReview && (
+          <p className="notice" role="status">
+            {observedMode.workspaceModeReview === "required"
+              ? "Choose or confirm the runtime's execution mode before sending a message."
+              : "The runtime has not reported a confirmable execution mode. Sending is paused."}
+          </p>
+        )}
         {!connected && (
           <div className="notice reconnect-banner" role="status">
             <span>
@@ -511,12 +568,32 @@ export function SessionWorkspace({
                 ? "This session is disconnected. Its saved messages are available below."
                 : "This session is not ready for prompts."}
             </span>
+            {canResumeWorktree && (
+              <button
+                type="button"
+                className="text-button"
+                disabled={!connected || busy}
+                onClick={() => void resumeWorktree()}
+              >
+                {busy ? "Resuming…" : "Resume in worktree"}
+              </button>
+            )}
           </div>
         )}
         {error && !showApproval && (
           <p className="error-banner" role="alert">
             {error}
           </p>
+        )}
+        {interruptedWorktree && (
+          <WorktreeRecovery
+            interrupted={interruptedWorktree}
+            onReview={onBack}
+            onCleared={() => {
+              setInterruptedWorktree(undefined);
+              setError("");
+            }}
+          />
         )}
         {!cloud &&
           replayReady &&

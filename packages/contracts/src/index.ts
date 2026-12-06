@@ -93,13 +93,33 @@ export const createSessionRequestSchema = z
     nativeSessionId: nonEmpty.max(256).optional(),
     execution: cloudCreateSchema.optional(),
     codexExecution: codexExecutionSettingsSchema.optional(),
+    reconcileOnly: z.literal(true).optional(),
+    workspace: z
+      .discriminatedUnion("mode", [
+        z.object({ mode: z.literal("new") }).strict(),
+        z.object({ mode: z.literal("resume"), sessionId: nonEmpty.max(256) }).strict(),
+      ])
+      .optional(),
   })
   .strict()
   .refine((input) => !input.codexExecution || (input.runtimeId === "codex" && !input.execution), {
     message: "Codex execution settings require a local Codex session",
     path: ["codexExecution"],
+  })
+  .refine((input) => !input.workspace || (!input.execution && !input.nativeSessionId), {
+    message: "Worktree sessions use local execution and a Fieldwork session to resume",
+    path: ["workspace"],
+  })
+  .refine((input) => input.workspace?.mode !== "resume" || !input.codexExecution, {
+    message: "Change Codex execution settings after reopening a worktree session",
+    path: ["codexExecution"],
+  })
+  .refine((input) => !input.reconcileOnly || input.workspace !== undefined, {
+    message: "Launch receipt reconciliation requires a worktree request",
+    path: ["reconcileOnly"],
   });
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
+export const workspacesHeader = "x-rac-workspaces";
 
 const controlValue = nonEmpty.max(256);
 const sessionSelectorSchema = z
@@ -124,6 +144,7 @@ export const sessionControlsSchema = z
     codexExecution: codexExecutionSettingsSchema.optional(),
     effort: sessionSelectorSchema.optional(),
     mode: sessionSelectorSchema.extend({ revision: z.number().int().nonnegative() }).optional(),
+    workspaceModeReview: z.enum(["required", "unavailable"]).optional(),
     collaboration: sessionSelectorSchema
       .omit({ current: true })
       .extend({
@@ -189,6 +210,14 @@ export const sessionSchema = z
     nativeSessionId: nonEmpty.optional(),
     nativeOrigin: z.enum(["created", "resumed"]).optional(),
     cloud: cloudSessionSchema.optional(),
+    workspace: z
+      .object({
+        id: z.uuid(),
+        branch: nonEmpty,
+        baseCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type Session = z.infer<typeof sessionSchema>;
@@ -241,7 +270,9 @@ export type UpdateStatus = z.infer<typeof updateStatusSchema>;
 
 export const healthResponseSchema = z.object({ status: z.literal("ok") }).strict();
 
-export const projectSummarySchema = z.object({ id: nonEmpty, displayName: nonEmpty }).strict();
+export const projectSummarySchema = z
+  .object({ id: nonEmpty, displayName: nonEmpty, worktrees: z.literal(true).optional() })
+  .strict();
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
 
 export const runtimeCapabilitiesSchema = z

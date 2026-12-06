@@ -3,7 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { codexExecutionLabel } from "./codex-launch-settings";
 import { client, errorMessage, useModalFocus } from "./workspace";
 
-export type ObservedExecutionMode = { label: string | undefined; revision: number | undefined };
+export type ObservedExecutionMode = {
+  label: string | undefined;
+  revision: number | undefined;
+  workspaceModeReview: SessionControls["workspaceModeReview"];
+};
 
 export function SessionTools({
   sessionId,
@@ -112,9 +116,19 @@ export function SessionTools({
   const executionLabel = controls?.codexExecution
     ? codexExecutionLabel(controls.codexExecution)
     : modeLabel;
+  const controlsLoaded = controls !== undefined;
+  const workspaceModeReview = controls?.workspaceModeReview;
   useEffect(() => {
-    onMode(executionLabel ? { label: executionLabel, revision: nativeMode?.revision } : undefined);
-  }, [executionLabel, nativeMode?.revision, onMode]);
+    onMode(
+      controlsLoaded
+        ? {
+            label: executionLabel,
+            revision: nativeMode?.revision,
+            workspaceModeReview,
+          }
+        : undefined,
+    );
+  }, [controlsLoaded, executionLabel, nativeMode?.revision, onMode, workspaceModeReview]);
   const model = controls?.model;
   const effort = controls?.effort;
   const modelLabel =

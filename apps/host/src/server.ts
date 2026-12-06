@@ -54,11 +54,15 @@ function readProjects(value: string | undefined): HostProject[] {
         : undefined;
     if (cloud && !cloud.success)
       throw new Error(`RAC_PROJECTS_JSON entry ${index} has an invalid cloudRepository`);
+    const worktreeRoot = "worktreeRoot" in entry ? entry.worktreeRoot : undefined;
+    if (worktreeRoot !== undefined && typeof worktreeRoot !== "string")
+      throw new Error(`RAC_PROJECTS_JSON entry ${index} requires an absolute worktreeRoot`);
     return {
       id: entry.id,
       displayName: entry.displayName,
       path: entry.path,
       ...(cloud?.success && { cloudRepository: cloud.data.toLowerCase() }),
+      ...(worktreeRoot !== undefined && { worktreeRoot }),
     };
   });
 }

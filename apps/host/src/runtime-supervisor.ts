@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { type AcpRuntimeOptions, createAcpRuntimeAdapter } from "@remote-agent-console/acp-client";
 import type {
   NativeSessionSummary,
@@ -10,6 +10,7 @@ import type { RuntimeAdapter } from "@remote-agent-console/runtime-core";
 import { createFakeRuntimeSupervisor } from "./fake-runtime.js";
 import type { HostProject } from "./index.js";
 import type { RuntimeSessionPort, RuntimeSupervisorPort } from "./ports.js";
+import { samePath } from "./projects/canonicalize.js";
 import { codexCapabilities, createCodexAdapter } from "./runtime-codex.js";
 import { queryRuntime, resolveRuntimeLaunch } from "./runtime-launch.js";
 import { createRuntimeSessionPort } from "./runtime-session-port.js";
@@ -84,7 +85,10 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
     },
   ] as const;
 
-  const adapters = new Map<string, RuntimeAdapter>();
+  const adapters = new Map<
+    string,
+    { shared: RuntimeAdapter; forWorktree(projectId: string, path: string): RuntimeAdapter }
+  >();
   const summaries = definitions.map(
     ({ id, displayName, executable, ...definition }): RuntimeSummary => {
       const launch = resolveRuntimeLaunch(id, env, executable);
@@ -94,19 +98,21 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         id === "command-code"
           ? output.split(/\r?\n/, 1)[0]
           : /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/m.exec(output)?.[1];
-      adapters.set(
-        id,
+      const makeAdapter = (paths: Readonly<Record<string, string>>) =>
         id === "codex"
-          ? createCodexAdapter(launch, env, projectPaths)
+          ? createCodexAdapter(launch, env, paths)
           : adapterFactory({
               id,
               displayName,
               command: launch.command,
               args: [...launch.args, "acp"],
               env,
-              projects: projectPaths,
-            }),
-      );
+              projects: paths,
+            });
+      adapters.set(id, {
+        shared: makeAdapter(projectPaths),
+        forWorktree: (projectId, path) => makeAdapter({ [projectId]: path }),
+      });
       return {
         id,
         displayName,
@@ -148,7 +154,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
     },
     async listNativeSessions({ projectId, runtimeId }) {
       await projectFor(projectId);
-      const adapter = adapters.get(runtimeId);
+      const adapter = adapters.get(runtimeId)?.shared;
       if (!adapter?.listSessions) return [];
       const key = JSON.stringify([runtimeId, projectId]);
       const existing = nativeLists.get(key);
@@ -168,7 +174,10 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       const project = await projectFor(input.projectId);
       if (project.path !== input.projectPath)
         throw new Error("Runtime session project does not match the allowlist");
-      if (input.runtimeId === "fake" && fakeSupervisor) return fakeSupervisor.createSession(input);
+      if (input.runtimeId === "fake" && fakeSupervisor) {
+        if (input.resolveWorkspace) throw new Error("The fake runtime does not support worktrees");
+        return fakeSupervisor.createSession(input);
+      }
 
       const adapter = adapters.get(input.runtimeId);
       if (!adapter) throw new Error("Runtime is not installed");
@@ -177,7 +186,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       activeNative.set(input.runtimeId, busy);
       let nativeId = input.nativeSessionId;
       if (nativeId) {
-        if (!adapter.listSessions || busy.has(nativeId))
+        if (!adapter.shared.listSessions || busy.has(nativeId))
           throw new Error("Native session is already open or unavailable");
         busy.add(nativeId);
       }
@@ -185,17 +194,28 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       let failed = false;
       let session: Awaited<ReturnType<typeof createRuntimeSessionPort>> | undefined;
       try {
-        session = await createRuntimeSessionPort(adapter, {
-          ...input,
-          onEvent(event) {
-            if (event.eventType === "session.error") {
-              failed = true;
-              if (nativeId) busy.delete(nativeId);
-              if (session) sessions.delete(session);
-            }
-            input.onEvent(event);
+        const worktree = await input.resolveWorkspace?.();
+        if (
+          worktree !== undefined &&
+          (!project.worktreeRoot ||
+            !isAbsolute(worktree) ||
+            !samePath(dirname(worktree), project.worktreeRoot))
+        )
+          throw new Error("Runtime worktree is outside the approved directory");
+        session = await createRuntimeSessionPort(
+          worktree ? adapter.forWorktree(input.projectId, worktree) : adapter.shared,
+          {
+            ...input,
+            onEvent(event) {
+              if (event.eventType === "session.error") {
+                failed = true;
+                if (nativeId) busy.delete(nativeId);
+                if (session) sessions.delete(session);
+              }
+              input.onEvent(event);
+            },
           },
-        });
+        );
         if (failed) throw new Error("Runtime disconnected during startup");
         nativeId = session.nativeSessionId;
         if (nativeId) busy.add(nativeId);

@@ -37,6 +37,8 @@ export interface RuntimeSupervisorPort {
     sessionId: string;
     projectId: string;
     projectPath: string;
+    /** Supplied only by the host for a verified worktree associated with this project. */
+    resolveWorkspace?: () => Promise<string>;
     runtimeId: string;
     nativeSessionId?: string;
     codexExecution?: CodexExecutionSettings;

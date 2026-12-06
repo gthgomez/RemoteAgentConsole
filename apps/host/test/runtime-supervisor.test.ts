@@ -1,6 +1,6 @@
 import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AcpRuntimeOptions } from "@remote-agent-console/acp-client";
 import type { RuntimeCapabilities } from "@remote-agent-console/contracts";
 import type {
@@ -176,7 +176,8 @@ describe("general runtime supervisor", () => {
   it("serves the runtime catalog and accepts selected runtimes through host REST", async () => {
     const executables = await makeRuntimeFixtures();
     const received: AcpRuntimeOptions[] = [];
-    const project = { id: "repo", displayName: "Repo", path: "/tmp/repo" };
+    const worktreeRoot = join(dirname(executables.commandCode), "worktrees");
+    const project = { id: "repo", displayName: "Repo", path: "/tmp/repo", worktreeRoot };
     const supervisor = createRuntimeSupervisor({
       projects: [project],
       env: {
@@ -204,6 +205,26 @@ describe("general runtime supervisor", () => {
     expect(created.statusCode).toBe(201);
     expect(created.json().session.runtimeId).toBe("command-code");
     expect(received[0]).toMatchObject({ id: "command-code", command: executables.commandCode });
+    const isolatedInput = {
+      sessionId: "isolated",
+      projectId: project.id,
+      projectPath: project.path,
+      runtimeId: "command-code",
+      onEvent: vi.fn(),
+    };
+    await expect(
+      supervisor.createSession({
+        ...isolatedInput,
+        resolveWorkspace: async () => dirname(worktreeRoot),
+      }),
+    ).rejects.toThrow(/outside the approved directory/i);
+    const workspacePath = join(worktreeRoot, "managed");
+    await supervisor.createSession({
+      ...isolatedInput,
+      resolveWorkspace: async () => workspacePath,
+    });
+    expect(received.at(-1)?.projects).toEqual({ repo: workspacePath });
+    expect(received[0]?.projects).toEqual({ repo: project.path });
     await app.close();
   });
 });

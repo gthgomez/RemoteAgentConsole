@@ -29,6 +29,7 @@ import {
   sessionSchema,
   type UpdateStatus,
   updateStatusSchema,
+  workspacesHeader,
 } from "@remote-agent-console/contracts";
 
 export type { ChangeSessionControl, SessionControls };
@@ -415,7 +416,10 @@ export class HostClient {
   private async request<T>(path: string, init: RequestInit = {}, authenticated = true): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
-    if (authenticated) headers.set(cloudHeader, "1");
+    if (authenticated) {
+      headers.set(cloudHeader, "1");
+      headers.set(workspacesHeader, "1");
+    }
     if (init.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }

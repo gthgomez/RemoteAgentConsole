@@ -784,6 +784,15 @@ select,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.worktree-branch {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.worktree-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
 .activity {
   flex: 1;
   min-height: 0;
