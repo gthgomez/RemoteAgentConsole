@@ -67,7 +67,7 @@ export function ActivityGlyph({ profile }: { profile: MotionProfile }) {
   );
 }
 
-function Elapsed({ since }: { since: string }) {
+export function Elapsed({ since }: { since: string }) {
   const started = Date.parse(since);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {

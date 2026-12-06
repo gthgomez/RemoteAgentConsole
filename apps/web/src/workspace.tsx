@@ -33,6 +33,25 @@ export function saveText(key: string, value: string) {
   }
 }
 
+export function draftText(key: string) {
+  const fallback = storageText(key);
+  try {
+    return fallback || localStorage.getItem(key) || "";
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveDraft(key: string, value: string) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+    saveText(key, "");
+  } catch {
+    saveText(key, value);
+  }
+}
+
 export function legacyPrompt(id: string) {
   try {
     const value: unknown = JSON.parse(localStorage.getItem("rac-session-history") ?? "{}")?.[id];

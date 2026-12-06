@@ -1,0 +1,234 @@
+import { readFile } from "node:fs/promises";
+import { expect, type Page, test } from "@playwright/test";
+import type { EventEnvelope } from "@remote-agent-console/contracts";
+
+const firstFragment =
+  "I inspected **permissions**. λ\n\n\u0060\u0060\u0060sh\nprintf 'λ  '\n\u0060\u0060\u0060";
+const lastFragment = "\n\nThe command exited with code 1.\n";
+const secret = "synthetic-private-credential";
+const task = `Check "D:\\Owner private\\workspace" with api_key=${secret}`;
+const timestamp = "2026-12-05T20:00:00.000Z";
+
+async function openFixture(page: Page, completed = true) {
+  const session = {
+    id: "review-fixture",
+    machineId: "desktop-fixture",
+    runtimeId: "codex",
+    projectId: "project",
+    status: "idle",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    activeTurnId: null,
+  };
+  const base = { sessionId: session.id, machineId: session.machineId, timestamp };
+  const turnId = "review-turn";
+  const frames: EventEnvelope[] = [
+    {
+      ...base,
+      eventId: "start",
+      sequence: 1,
+      eventType: "turn.started",
+      payload: { turnId },
+    },
+    {
+      ...base,
+      eventId: "prompt",
+      sequence: 2,
+      eventType: "message.user",
+      payload: { turnId, text: task },
+    },
+    {
+      ...base,
+      eventId: "first",
+      sequence: 3,
+      eventType: "message.delta",
+      payload: { turnId, messageId: "response", text: firstFragment },
+    },
+    {
+      ...base,
+      eventId: "tool",
+      sequence: 4,
+      eventType: "tool.updated",
+      payload: {
+        turnId,
+        toolCallId: "fixture-test",
+        title: "Run npm test",
+        status: "failed",
+        details: { kind: "execute", exitCode: 1, durationMs: 1250 },
+      },
+    },
+    {
+      ...base,
+      eventId: "last",
+      sequence: 5,
+      eventType: "message.delta",
+      payload: { turnId, messageId: "response", text: lastFragment },
+    },
+    {
+      ...base,
+      eventId: "complete",
+      sequence: 6,
+      eventType: "turn.completed",
+      payload: { turnId },
+    },
+  ];
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects"))
+      return route.fulfill({
+        json: { projects: [{ id: "project", displayName: "Clipboard fixture" }] },
+      });
+    if (path.endsWith("/runtimes"))
+      return route.fulfill({
+        json: {
+          runtimes: [{ id: "codex", installed: false, displayName: "Codex", capabilities: null }],
+        },
+      });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions: [session] } });
+    if (path.endsWith("/controls")) return route.fulfill({ json: { commands: [] } });
+    if (path.endsWith("/events")) {
+      const last = Number(route.request().headers()["last-event-id"] ?? "0");
+      const replay = completed
+        ? frames
+        : frames.slice(1, -1).map((event, index) => ({ ...event, sequence: index + 1 }));
+      const retained = replay.filter((event) => event.sequence > last);
+      return route.fulfill({
+        contentType: "text/event-stream",
+        headers: { "x-rac-replay-through": String(replay.length) },
+        body: retained
+          .map((event) => `id: ${event.sequence}\ndata: ${JSON.stringify(event)}\n\n`)
+          .join(""),
+      });
+    }
+    return route.fulfill({ json: { session } });
+  });
+  await page.goto("/sessions/review-fixture");
+  await expect(
+    page.getByRole("button", {
+      name: completed ? "Copy response" : "Copy recorded response",
+      exact: true,
+    }),
+  ).toBeVisible();
+}
+
+test("labels imported responses without outcomes and keeps keyboard search focused", async ({
+  page,
+}) => {
+  await openFixture(page, false);
+  await expect(
+    page.getByRole("button", { name: "Copy partial response", exact: true }),
+  ).toHaveCount(0);
+  const search = page.getByRole("searchbox", { name: "Find in conversation" });
+  await search.fill("command");
+  await search.press("Enter");
+  await expect(search).toBeFocused();
+  await search.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(page.getByText("1 match", { exact: true })).toBeVisible();
+});
+
+test("copies original Markdown and code and previews an exact redacted review report", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.addInitScript(() => {
+    const writeText = navigator.clipboard.writeText.bind(navigator.clipboard);
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      value: (text: string) => {
+        Object.defineProperty(window, "fieldworkClipboardPayload", {
+          configurable: true,
+          value: text,
+        });
+        return writeText(text);
+      },
+    });
+  });
+  await page.setViewportSize({ width: 412, height: 915 });
+  await openFixture(page);
+
+  await page.getByRole("button", { name: "Copy response", exact: true }).click();
+  // Windows converts line separators when moving text through the OS clipboard.
+  const clipboard = () =>
+    page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n"));
+  const delivered = () => page.evaluate(() => Reflect.get(window, "fieldworkClipboardPayload"));
+  await expect.poll(delivered).toBe(firstFragment + lastFragment);
+  await expect.poll(clipboard).toBe(firstFragment + lastFragment);
+  await page.getByRole("button", { name: "Copy code", exact: true }).click();
+  await expect.poll(delivered).toBe("printf 'λ  '\n");
+  await expect.poll(clipboard).toBe("printf 'λ  '\n");
+  const more = page.getByText("More copy options", { exact: true });
+  await more.click();
+  await page.getByRole("button", { name: "Copy plain text", exact: true }).click();
+  await expect
+    .poll(clipboard)
+    .toBe("I inspected permissions. λ\n\nprintf 'λ  '\n\nThe command exited with code 1.");
+  await more.click();
+
+  const review = page.getByRole("button", { name: "AI review", exact: true });
+  await review.click();
+  const dialog = page.getByRole("dialog", { name: "Prepare an AI review" });
+  const preview = dialog.getByLabel("Report preview");
+  const report = await preview.inputValue();
+  expect(report).toContain("Run npm test — failed · exit 1");
+  expect(report).toContain("Independent verification evidence is unavailable");
+  expect(report).not.toContain(secret);
+  expect(report).not.toContain("Owner private");
+  expect(report).toContain("api_key=[redacted]");
+  await dialog.getByRole("checkbox", { name: "Recorded tool activity", exact: true }).uncheck();
+  const revised = await preview.inputValue();
+  expect(revised).not.toContain("## Recorded tool activity");
+  await dialog.getByRole("button", { name: "Copy review report", exact: true }).click();
+  await expect.poll(delivered).toBe(revised);
+  await expect.poll(clipboard).toBe(revised);
+  await page.keyboard.press("Escape");
+  await expect(review).toBeFocused();
+
+  await page.getByRole("button", { name: "Session details", exact: true }).click();
+  await page.getByLabel("Export format").selectOption("json");
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download redacted", exact: true }).click();
+  const download = await pending;
+  expect(download.suggestedFilename()).toBe("fieldwork-conversation.json");
+  const downloaded = await download.path();
+  expect(downloaded).toBeTruthy();
+  if (!downloaded) throw new Error("No download artifact");
+  const exported = await readFile(downloaded, "utf8");
+  expect(exported).not.toContain(secret);
+  expect(JSON.parse(exported)).toMatchObject({
+    schemaVersion: 1,
+    activity: expect.arrayContaining([
+      {
+        id: "first",
+        kind: "message",
+        text: firstFragment,
+        turnId: "review-turn",
+        messageId: "response",
+        timestamp,
+      },
+    ]),
+  });
+});
+
+test("offers the original text for manual copying when the browser blocks the clipboard", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async () => {
+          throw new Error("Clipboard fixture blocked");
+        },
+      },
+    });
+    document.execCommand = () => false;
+  });
+  await openFixture(page);
+  await page.getByRole("button", { name: "Copy response", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Copy manually" });
+  await expect(dialog.getByLabel("Text to copy")).toHaveValue(firstFragment + lastFragment);
+  await dialog.getByRole("button", { name: "Select text", exact: true }).click();
+  await expect(dialog.getByLabel("Text to copy")).toBeFocused();
+  await expect(page.getByText("Copied", { exact: true })).toHaveCount(0);
+});

@@ -1,5 +1,15 @@
 # Status
 
+## Adaptive Workspace candidate
+
+The session page offers a collapsible navigation rail on desktop and a session drawer on phones. The optional inspector contains recorded runtime details, session organization, and local transcript export. Names, pins, and archiving are browser preferences. Active and attention-needed sessions remain visible in the recent view while the host is reachable.
+
+Completed responses expose a one-action copy of retained Markdown. Fieldwork joins fragments with the same native message identity and keeps tool rows in chronological position. Imported responses with an unknown terminal outcome and interrupted responses have distinct copy labels. AI review opens a selectable, locally generated preview with best-effort redaction. Standard exports offer Markdown, plain text, and versioned JSON.
+
+Elapsed time and active-tool motion are enabled when unset. Message timestamps, tool durations, and balanced activity detail are the starting preferences. Previously saved choices stay in effect. See the [Adaptive Workspace guide](runbooks/fieldwork-windows.md#adaptive-workspace).
+
+The inspector uses recorded activity and available runtime capabilities. Native raw command arguments, unrestricted logs, independently verified Git changes, and historical model or permission snapshots remain unavailable. Worktree provisioning remains tracked separately in [PR #11](https://github.com/gthgomez/RemoteAgentConsole/pull/11).
+
 ## Autonomy candidate
 
 The host verifies native Codex execution settings on thread start and resume. For sessions that support native settings updates, the execution-mode menu can change Codex presets while the thread is idle. The host waits for a matching settings notification before displaying the change or accepting a prompt under an uncertain policy. The composer exposes
@@ -11,7 +21,7 @@ The versioned Windows path stages exact Git revisions independently of developme
 supervisor records requests and authorization, validates candidates with isolated state, drains the
 current host, and journals backup, activation, and recovery. The [Windows runbook](runbooks/fieldwork-windows.md#versioned-installation-and-recovery)
 covers operation and the local recovery command. The owner’s currently running installation continues
-to use the previously qualified Fieldwork build until a supervised activation is qualified.
+to serve the qualified managed revision `4810edfd0b311e8499b04956882000fbfc5dd753` on ROG-14. The Adaptive Workspace candidate requires a separate authorized release.
 
 The separate offline adoption command preserves the selected e96361b database and project allowlist
 in a SQLite backup before any managed startup. A Windows disposable fixture exercised rejection
@@ -22,7 +32,7 @@ The supervisor retries a transient loopback probe once while the same process an
 are current. An unexpected HTTP response, content digest, or owner still fails validation.
 On Windows the supervisor checks the launcher's exit independently of inherited pipe handles,
 then verifies the host readiness and activation hold.
-Handoff of the owner's live route remains unqualified.
+Managed adoption was observed on ROG-14. The private route served the new release and enforced the paired-device boundary. Physical acceptance remains separate.
 
 ## Fieldwork Windows candidate
 

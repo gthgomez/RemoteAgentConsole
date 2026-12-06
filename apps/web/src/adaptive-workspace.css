@@ -1,0 +1,714 @@
+.adaptive-workspace {
+  --measure: 50rem;
+  --transcript-gutter: clamp(1rem, 3vw, 2.13rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.adaptive-workspace[data-nav="true"] {
+  grid-template-columns: 15.73rem minmax(0, 1fr);
+}
+
+.adaptive-workspace[data-inspector="true"] {
+  grid-template-columns: minmax(0, 1fr) 19.33rem;
+}
+
+.adaptive-workspace[data-nav="true"][data-inspector="true"] {
+  grid-template-columns: 15.73rem minmax(0, 1fr) 19.33rem;
+}
+
+.adaptive-workspace .session-page {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.adaptive-sidebar,
+.adaptive-inspector {
+  min-height: 0;
+  min-width: 0;
+  background: var(--navigation, var(--surface));
+  padding-block: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.adaptive-sidebar {
+  border-inline-end: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.adaptive-inspector {
+  border-inline-start: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.adaptive-navigation {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-height: 0;
+  height: 100%;
+  padding-inline: 0.8rem;
+}
+.nav-brand,
+.nav-session,
+.quiet-action {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  color: inherit;
+}
+.quiet-action {
+  padding: 0.3rem 0.55rem;
+  min-height: 2.13rem;
+}
+.quiet-action:hover,
+.nav-brand:hover,
+.nav-session:hover {
+  background: var(--surface);
+}
+.nav-brand {
+  display: flex;
+  text-align: start;
+  gap: 0.5rem;
+  align-items: center;
+  min-height: 44px;
+  font-size: 1.2rem;
+  letter-spacing: -0.04em;
+  font-weight: 650;
+  margin-bottom: 0.35rem;
+}
+.nav-brand > span {
+  color: var(--accent);
+}
+.nav-new {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  text-align: start;
+}
+.nav-filter :is(input, select),
+.transcript-toolbar input,
+.session-organization input,
+.dashboard-search input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--text);
+}
+.nav-filter :is(input, select),
+.dashboard-search input,
+.session-organization input {
+  min-height: 44px;
+}
+.nav-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.nav-sessions {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0.25rem;
+}
+.nav-session {
+  width: 100%;
+  display: flex;
+  gap: 0.55rem;
+  align-items: center;
+  padding: 0.38rem;
+  text-align: start;
+  margin-block: 0.13rem;
+  min-height: 44px;
+}
+.nav-session[aria-current] {
+  background: color-mix(in srgb, var(--accent) 13%, var(--background));
+}
+.nav-session > .runtime-mark {
+  border: 0;
+  inline-size: 1.85rem;
+  block-size: 1.85rem;
+  background: color-mix(in srgb, var(--accent) 11%, var(--background));
+}
+.nav-session-text {
+  min-width: 0;
+  font-size: 0.87rem;
+}
+.nav-session-text :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.nav-session-text small {
+  color: var(--muted);
+}
+.nav-session-text [data-attention="true"] {
+  color: var(--warning);
+  font-weight: 650;
+}
+.adaptive-navigation footer,
+.action-row {
+  display: flex;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+.adaptive-navigation footer {
+  padding-block-start: 0.3rem;
+  border-block-start: 1px solid var(--border);
+}
+.adaptive-inspector,
+.adaptive-inspector-sheet {
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.adaptive-drawer,
+.adaptive-inspector-sheet {
+  min-width: 0;
+  color: var(--text);
+  background: var(--navigation, var(--surface));
+  border: 1px solid var(--border);
+  padding: 0;
+}
+.adaptive-drawer::backdrop,
+.adaptive-inspector-sheet::backdrop {
+  background: rgb(0 0 0 / 52%);
+}
+.adaptive-drawer {
+  margin: 0 auto 0 0;
+  width: min(19.33rem, 88vw);
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+}
+.adaptive-drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+.adaptive-drawer .adaptive-navigation {
+  flex: 1;
+  height: auto;
+}
+.adaptive-inspector-sheet {
+  margin: auto 0 0;
+  max-width: none;
+  width: 100%;
+  max-height: 84dvh;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-radius: 1rem 1rem 0 0;
+}
+.adaptive-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3.6rem;
+  gap: 0.4rem;
+  padding-inline: 1rem;
+}
+.adaptive-panel-header h2 {
+  font-size: 1rem;
+}
+.adaptive-panel-header button {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 1.2rem;
+}
+.inspector-section,
+.session-organization {
+  margin: 0.25rem 1rem 1rem;
+  padding-block: 0.9rem;
+  border-block-end: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.inspector-section h3 {
+  margin: 0 0 0.55rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.inspector-section dl {
+  display: grid;
+  grid-template-columns: fit-content(48%) minmax(0, 1fr);
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+.inspector-section dt {
+  color: var(--muted);
+}
+.inspector-section dd {
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.session-organization form {
+  display: grid;
+  gap: 0.4rem;
+  justify-items: start;
+}
+.session-organization label {
+  width: 100%;
+}
+.session-organization .action-row {
+  margin-block-start: 0.5rem;
+}
+
+.adaptive-workspace .session-topbar {
+  min-height: 4.33rem;
+  padding-inline: clamp(0.4rem, 1.35vw, 1.6rem);
+  gap: clamp(0.2rem, 0.8vw, 0.65rem);
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+  flex: none;
+}
+.adaptive-workspace .session-topbar .connection-retry {
+  min-height: 44px;
+  width: 44px;
+  padding: 0;
+  font-size: 1.12rem;
+}
+.adaptive-workspace .session-topbar .icon-button {
+  min-height: 44px;
+  flex: none;
+}
+.adaptive-workspace .session-topbar .runtime-mark {
+  width: 1.7rem;
+  height: 1.7rem;
+  border: 0;
+  background: color-mix(in srgb, var(--accent) 11%, var(--background));
+}
+.adaptive-workspace .session-context {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.adaptive-workspace .session-topbar h1 {
+  order: -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.adaptive-workspace .session-runtime {
+  font-size: 0.76rem;
+}
+.adaptive-workspace .context-project {
+  color: var(--muted);
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.adaptive-workspace .session-execution {
+  max-width: 6.8rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.transcript-toolbar,
+.adaptive-workspace .activity-flow {
+  width: min(100%, var(--measure));
+  margin-inline: auto;
+  padding-inline: var(--transcript-gutter);
+}
+.transcript-toolbar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  padding-block: 0.4rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.transcript-toolbar label {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 8rem;
+}
+.transcript-toolbar input {
+  min-height: 2rem;
+  max-width: 15rem;
+  background: transparent;
+  border-color: transparent;
+  border-block-end-color: var(--border);
+}
+.adaptive-workspace .activity {
+  padding: 0;
+  scroll-padding-block: 1.1rem;
+  scrollbar-gutter: stable;
+}
+.adaptive-workspace .activity-flow {
+  padding-block: 1.1rem 1.4rem;
+  display: flex;
+  gap: 0.72rem;
+}
+.adaptive-workspace .activity-flow > * {
+  min-width: 0;
+}
+.activity-entry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.activity-entry:has(.prompt-bubble) {
+  align-self: end;
+  max-width: min(88%, 39rem);
+  margin-block: 0.8rem 0.65rem;
+}
+.adaptive-workspace .prompt-bubble {
+  padding: 0.62rem 0.9rem;
+  max-width: 100%;
+  background: color-mix(in srgb, var(--accent) 13%, var(--background));
+  border: 0;
+  border-radius: 1rem 1rem 0.3rem 1rem;
+  font-size: 1rem;
+  line-height: 1.6;
+}
+.message-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.35rem;
+  font-size: 0.77rem;
+  color: var(--muted);
+}
+.message-meta .activity-label {
+  color: var(--text);
+}
+.message-agent-mark {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--background));
+  border-radius: 0.45rem;
+  inline-size: 1.6rem;
+  block-size: 1.6rem;
+  font-size: 1rem;
+}
+.adaptive-workspace .markdown {
+  font-size: 1.03rem;
+  line-height: 1.69;
+}
+.adaptive-workspace .markdown :is(p, ul, ol, pre, .table-scroll) {
+  margin-block: 0.55rem;
+}
+.adaptive-workspace .markdown :first-child {
+  margin-top: 0;
+}
+.adaptive-workspace .activity-empty {
+  display: grid;
+  justify-items: center;
+  gap: 0.55rem;
+  padding: 1rem 0;
+  margin-block: auto;
+}
+.adaptive-workspace .activity-empty h2 {
+  color: var(--text);
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+.adaptive-workspace .tool-row {
+  border: 0;
+  margin-inline-start: 0.76rem;
+  padding-inline-start: 0.48rem;
+  border-inline-start: 1px solid var(--border);
+}
+.adaptive-workspace .tool-heading,
+.activity-group summary {
+  min-height: 2.35rem;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.activity-group summary {
+  cursor: pointer;
+  padding: 0.4rem 0.75rem;
+}
+.adaptive-workspace .tool-heading {
+  display: flex;
+  gap: 0.45rem;
+}
+.adaptive-workspace .tool-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+}
+.adaptive-workspace .tool-heading::after {
+  flex: none;
+  margin-inline: 0.12rem;
+}
+.tool-copy {
+  margin-inline-start: 2.45rem;
+}
+.tool-duration {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.adaptive-workspace .completion {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding-inline: 0.35rem;
+  border: 0;
+  color: var(--muted);
+}
+.adaptive-workspace .completion time {
+  font-variant-numeric: tabular-nums;
+}
+.approval-age {
+  color: var(--muted);
+  margin-bottom: 0.45rem;
+}
+.adaptive-workspace
+  .session-page
+  > :is(.notice, .error-banner, .session-origin, .cloud-actions, .cloud-composer-note) {
+  margin-inline: auto;
+  width: calc(min(100%, var(--measure)) - 2 * var(--transcript-gutter));
+}
+.adaptive-workspace .composer {
+  align-self: center;
+  width: calc(min(100%, var(--measure)) - 2 * var(--transcript-gutter));
+  margin: 0.25rem 0 0.7rem;
+  display: grid;
+  gap: 0;
+  flex: none;
+  padding: 0.25rem 0.4rem 0.32rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+.adaptive-workspace .composer textarea {
+  width: 100%;
+  min-height: 3rem;
+  max-height: min(7rem, 24dvh);
+  resize: vertical;
+  border: 0;
+  background: transparent;
+  padding-inline: 0.5rem;
+}
+.adaptive-composer-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.adaptive-composer-bar > .session-tools {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.adaptive-composer-bar > :last-child {
+  margin-inline-start: auto;
+}
+.adaptive-workspace .session-tools-bar {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 0.15rem;
+}
+.adaptive-workspace .session-tools-bar :is(button, select) {
+  border: 0;
+  margin: 0;
+  background: transparent;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.8rem;
+  padding: 0.25rem 0.5rem;
+  min-height: 2.25rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.adaptive-workspace .session-tools-bar :is(button, select):hover {
+  background: var(--background);
+}
+.adaptive-workspace .session-model > span:first-child {
+  max-inline-size: 16ch;
+}
+.adaptive-workspace .stop-button {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.adaptive-workspace .session-tools-bar label {
+  min-width: 0;
+  max-width: 100%;
+}
+.adaptive-workspace .session-tools-bar label select {
+  text-overflow: ellipsis;
+}
+.adaptive-workspace .controls-overlay {
+  display: block;
+  background: transparent;
+}
+.adaptive-workspace .controls-panel {
+  position: fixed;
+  inset: auto auto var(--menu-bottom, 8rem) var(--menu-left, 1rem);
+  width: min(calc(100vw - 2rem), 25rem);
+  max-height: min(calc(var(--menu-available, 45dvh) - 0.7rem), 33rem);
+  box-shadow: 0 0.3rem 1rem rgb(0 0 0 / 20%);
+}
+.adaptive-workspace .control-results {
+  max-height: none;
+  overflow: visible;
+}
+.adaptive-workspace :is(.send-button, .stop-button) {
+  border-radius: 0.75rem;
+}
+.adaptive-workspace .latest-button {
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.dashboard-search {
+  display: flex;
+  align-items: end;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-block: 0.5rem;
+}
+.dashboard .dashboard-search label {
+  flex: 1 1 12rem;
+}
+.dashboard .session-list {
+  gap: 0;
+}
+.dashboard .session-row {
+  border: 1px solid transparent;
+  border-block-end-color: var(--border);
+  border-radius: 0.55rem;
+  background: transparent;
+}
+.dashboard .session-row:hover {
+  background: var(--surface);
+}
+
+@media (max-width: 899px) {
+  .adaptive-workspace {
+    --transcript-gutter: 1rem;
+  }
+  .adaptive-workspace .session-topbar {
+    min-height: 3.73rem;
+  }
+  .adaptive-workspace .activity {
+    scrollbar-gutter: auto;
+  }
+  .adaptive-workspace .session-topbar > .runtime-mark {
+    display: none;
+  }
+  .adaptive-workspace .session-tools-bar :is(button, select),
+  .adaptive-workspace .quiet-action,
+  .adaptive-workspace .tool-heading,
+  .activity-group summary,
+  .transcript-toolbar input,
+  .adaptive-navigation .quiet-action,
+  .adaptive-inspector-sheet .quiet-action {
+    min-height: 44px;
+  }
+  .adaptive-workspace .controls-overlay {
+    background: rgb(0 0 0 / 36%);
+  }
+  .adaptive-workspace .controls-panel {
+    inset: auto 0 0;
+    max-height: min(82dvh, 32rem);
+    width: 100%;
+    border-radius: 0.95rem 0.95rem 0 0;
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 540px) {
+  .adaptive-workspace .session-topbar {
+    display: grid;
+    grid-template-columns: 44px 44px minmax(0, 1fr) 44px;
+    column-gap: 0.2rem;
+    row-gap: 0;
+    padding-block: 0.15rem 0.25rem;
+  }
+  .adaptive-workspace .session-context {
+    min-width: 0;
+    grid-column: 3;
+  }
+  .adaptive-workspace .session-topbar > [data-inspector-toggle] {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .adaptive-workspace .session-execution {
+    grid-row: 2;
+    grid-column: 2 / -1;
+    max-width: none;
+    justify-self: end;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-inline-end: 0.45rem;
+  }
+  .adaptive-workspace .session-topbar .icon-button {
+    width: 44px;
+    padding: 0;
+  }
+  .adaptive-workspace .session-runtime .runtime-name {
+    white-space: nowrap;
+  }
+  .adaptive-workspace .session-runtime :is(.context-project, .session-machine) {
+    display: none;
+  }
+  .adaptive-workspace .session-topbar > .connection-retry {
+    grid-row: 2;
+    grid-column: 1;
+  }
+  .adaptive-workspace .session-runtime .execution-location {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .adaptive-workspace .session-topbar h1 {
+    white-space: normal;
+    overflow-wrap: break-word;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+}
+@media (max-width: 355px) {
+  .adaptive-workspace {
+    --transcript-gutter: 0.8rem;
+  }
+  .adaptive-workspace .session-topbar {
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+  }
+  .adaptive-workspace .session-context {
+    grid-column: 2;
+  }
+  .adaptive-workspace .session-topbar > [data-inspector-toggle] {
+    grid-column: 3;
+  }
+  .adaptive-workspace .session-topbar .home-control {
+    display: none;
+  }
+}
+@media (max-height: 550px) {
+  .adaptive-workspace .session-topbar {
+    min-height: 3.15rem;
+    padding-block: 0;
+  }
+  .adaptive-workspace .activity-flow {
+    padding-block: 0.4rem;
+  }
+  .transcript-toolbar {
+    padding-block: 0;
+  }
+  .adaptive-workspace .composer textarea {
+    height: clamp(44px, 13dvh, 4rem);
+    min-height: 44px;
+    max-height: 20dvh;
+    padding-block: 0.35rem;
+  }
+}

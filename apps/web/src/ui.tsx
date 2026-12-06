@@ -7,6 +7,14 @@ import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
 import type { CodexExecutionSettings } from "@remote-agent-console/contracts";
 import { type CloudCreate, cloudIsWorking } from "@remote-agent-console/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import {
+  readSessionPreferences,
+  type SessionOrganizing,
+  saveSessionPreferences,
+  sessionInArchive,
+  sessionPreference,
+  WorkspaceNavigation,
+} from "./adaptive-navigation";
 import { AppearancePanel, presentation, runtimeName, useAppearance } from "./appearance";
 import { CloudCreation, cloudStateText } from "./cloud-ui";
 import { CodexLaunchSettings } from "./codex-launch-settings";
@@ -54,6 +62,9 @@ export function App() {
   const [runtimes, setRuntimes] = useState<RuntimeSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionId, setSessionId] = useState(sessionIdFromPath);
+  const [preferences, setPreferences] = useState(readSessionPreferences);
+  const [query, setQuery] = useState("");
+  const [archived, setArchived] = useState(false);
   const [view, setView] = useState<DashboardView>("sessions");
   const [filters, setFilters] = useState({ runtime: "", project: "", status: "", execution: "" });
   const [loading, setLoading] = useState(true);
@@ -127,6 +138,7 @@ export function App() {
   }, [pairingRequired, refresh]);
 
   function openSession(id: string) {
+    if (id === sessionId) return;
     history.pushState({}, "", id ? `/sessions/${encodeURIComponent(id)}` : "/");
     setSessionId(id);
     if (!id) setRefresh((value) => value + 1);
@@ -169,18 +181,74 @@ export function App() {
       </main>
     );
   }
+  const createDialog = creating && (
+    <CreateSessionDialog
+      projects={projects}
+      runtimes={runtimes}
+      error={error}
+      pending={createPending}
+      onClose={() => {
+        setCreating(false);
+        setError("");
+      }}
+      onCreate={(projectId, runtimeId, nativeSessionId, execution, codexExecution) =>
+        void createSession(projectId, runtimeId, nativeSessionId, execution, codexExecution)
+      }
+    />
+  );
   if (sessionId) {
+    function organize(value: SessionOrganizing) {
+      const next = { ...preferences, [sessionId]: value };
+      const saved = saveSessionPreferences(next);
+      if (saved) setPreferences(next);
+      return saved;
+    }
     return (
-      <SessionWorkspace
-        key={sessionId}
-        id={sessionId}
-        initial={sessions.find((item) => item.id === sessionId)}
-        projects={projects}
-        runtimes={runtimes}
-        settings={settings}
-        systemScheme={systemScheme}
-        onBack={() => openSession("")}
-      />
+      <>
+        <SessionWorkspace
+          key={sessionId}
+          id={sessionId}
+          initial={sessions.find((item) => item.id === sessionId)}
+          projects={projects}
+          runtimes={runtimes}
+          settings={settings}
+          systemScheme={systemScheme}
+          preference={sessionPreference(preferences, sessionId)}
+          onOrganize={organize}
+          onBack={() => {
+            setView("sessions");
+            openSession("");
+          }}
+          navigation={(onClose) => (
+            <WorkspaceNavigation
+              projects={projects}
+              runtimes={runtimes}
+              sessions={sessions}
+              sessionId={sessionId}
+              hostOnline={hostOnline}
+              preferences={preferences}
+              onSelect={(id) => {
+                onClose();
+                openSession(id);
+              }}
+              onHome={(view) => {
+                onClose();
+                setView(view);
+                openSession("");
+              }}
+              onNew={() => {
+                onClose();
+                setCreating(true);
+              }}
+            />
+          )}
+          modalOpen={creating}
+          concurrentLocalSessions={hostOnline ? sessions : []}
+        />
+        <div className="adaptive-dialog-theme" style={theme.style} data-scheme={theme.scheme}>
+          {createDialog}
+        </div>
+      </>
     );
   }
 
@@ -195,6 +263,17 @@ export function App() {
   const visibleSessions = sessions
     .filter(
       (item) =>
+        sessionInArchive(item, sessionPreference(preferences, item.id), archived, hostOnline) &&
+        (!query.trim() ||
+          [
+            sessionPreference(preferences, item.id)?.name,
+            item.title,
+            item.cloud?.repository,
+            projectName(item.projectId, projects),
+            runtimeName(item.runtimeId),
+          ].some((value) =>
+            value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+          )) &&
         (!filters.runtime || item.runtimeId === filters.runtime) &&
         (!filters.project || item.projectId === filters.project) &&
         (!filters.status || (item.cloud?.state ?? item.status) === filters.status) &&
@@ -206,7 +285,12 @@ export function App() {
         if (item.cloud) return Number(cloudIsWorking(item.cloud.state));
         return item.status === "waiting_permission" ? 2 : Number(activeStates.has(item.status));
       };
-      return priority(b) - priority(a) || b.updatedAt.localeCompare(a.updatedAt);
+      return (
+        priority(b) - priority(a) ||
+        Number(Boolean(sessionPreference(preferences, b.id)?.pinned)) -
+          Number(Boolean(sessionPreference(preferences, a.id)?.pinned)) ||
+        b.updatedAt.localeCompare(a.updatedAt)
+      );
     });
   const hostname = sessions[0]?.machineId ?? location.hostname.split(".")[0];
 
@@ -269,6 +353,26 @@ export function App() {
                   <span aria-hidden="true">＋</span> New session
                 </button>
               </div>
+              {sessions.length > 0 && (
+                <div className="dashboard-search">
+                  <label>
+                    Find a session
+                    <input
+                      type="search"
+                      value={query}
+                      onChange={(event) => setQuery(event.currentTarget.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="quiet-action"
+                    aria-pressed={archived}
+                    onClick={() => setArchived((value) => !value)}
+                  >
+                    {archived ? "Show recent" : "Show archived"}
+                  </button>
+                </div>
+              )}
               {sessions.length > 0 && (
                 <fieldset className={hasCloudSessions ? "filters with-execution" : "filters"}>
                   <legend className="sr-only">Filter sessions</legend>
@@ -336,9 +440,20 @@ export function App() {
               <section className="session-list" aria-label="Sessions">
                 {visibleSessions.map((item) => {
                   const runtime = runtimeById.get(item.runtimeId);
-                  const itemTheme = presentation(settings, systemScheme, runtime, item.runtimeId);
+                  const itemTheme = presentation(
+                    {
+                      ...settings,
+                      scheme: theme.scheme,
+                      mode: settings.mode === "custom" ? "custom" : "unified",
+                    },
+                    systemScheme,
+                    runtime,
+                    item.runtimeId,
+                  );
                   const project = projectName(item.projectId, projects, item.projectDisplayName);
-                  const title = item.title ?? storageText(`rac-last-prompt:${item.id}`);
+                  const preference = sessionPreference(preferences, item.id);
+                  const title =
+                    preference?.name || item.title || storageText(`rac-last-prompt:${item.id}`);
                   const context = item.cloud?.repository ?? project;
                   const executionState = item.cloud?.state ?? item.status;
                   const executionLabel = item.cloud
@@ -365,7 +480,14 @@ export function App() {
                             {item.cloud ? "Cloud" : "Local"}
                           </span>
                         </span>
-                        <strong>{title || context}</strong>
+                        <strong>
+                          {preference?.pinned && (
+                            <span role="img" aria-label="Pinned">
+                              ✦{" "}
+                            </span>
+                          )}
+                          {title || context}
+                        </strong>
                         {title && <span className="session-preview">{context}</span>}
                         <small>
                           {item.cloud && (item.cloud.lastSyncAt ? "Checked " : "Saved ")}
@@ -403,21 +525,7 @@ export function App() {
           )}
         </main>
       </div>
-      {creating && (
-        <CreateSessionDialog
-          projects={projects}
-          runtimes={runtimes}
-          error={error}
-          pending={createPending}
-          onClose={() => {
-            setCreating(false);
-            setError("");
-          }}
-          onCreate={(projectId, runtimeId, nativeSessionId, execution, codexExecution) =>
-            void createSession(projectId, runtimeId, nativeSessionId, execution, codexExecution)
-          }
-        />
-      )}
+      {createDialog}
     </div>
   );
 }

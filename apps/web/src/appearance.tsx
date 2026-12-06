@@ -8,12 +8,16 @@ import {
 } from "./motion-profile";
 
 type Scheme = "light" | "dark";
-type ThemeMode = "cli" | "default" | "custom";
+type ThemeMode = "cli" | "default" | "custom" | "unified";
+export type ActivityDetail = "compact" | "balanced" | "detailed";
 export type AppearanceSettings = {
   mode: ThemeMode;
   scheme: Scheme | "system";
   accents: Record<Scheme, string>;
   motion: ActivityMotionSettings;
+  detail: ActivityDetail;
+  timestamps: boolean;
+  toolDurations: boolean;
 };
 
 type Palette = {
@@ -47,12 +51,12 @@ const base: Record<Scheme, Palette> = {
     diffRemoved: "#993337",
   },
   dark: {
-    background: "#12171e",
-    surface: "#1a222c",
-    border: "#344252",
-    text: "#ecf1f7",
-    muted: "#abb9c9",
-    accent: "#9fc1ff",
+    background: "#15181d",
+    surface: "#1c2027",
+    border: "#303640",
+    text: "#edf0f5",
+    muted: "#a2adbc",
+    accent: "#9dbbff",
     codeBackground: "#151c25",
     syntaxKeyword: "#d4b3ff",
     syntaxString: "#9ce3ad",
@@ -130,6 +134,9 @@ const defaults: AppearanceSettings = {
   scheme: "system",
   accents: { light: base.light.accent, dark: base.dark.accent },
   motion: defaultActivityMotion,
+  detail: "balanced",
+  timestamps: true,
+  toolDurations: true,
 };
 
 function isColor(value: unknown): value is string {
@@ -141,7 +148,15 @@ export function readAppearance(): AppearanceSettings {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? "null");
     if (!value) return defaults;
     return {
-      mode: value.mode === "default" || value.mode === "custom" ? value.mode : "cli",
+      mode:
+        value.mode === "default" || value.mode === "custom" || value.mode === "unified"
+          ? value.mode
+          : "cli",
+      detail:
+        value.detail === "compact" || value.detail === "detailed" ? value.detail : defaults.detail,
+      timestamps: typeof value.timestamps === "boolean" ? value.timestamps : defaults.timestamps,
+      toolDurations:
+        typeof value.toolDurations === "boolean" ? value.toolDurations : defaults.toolDurations,
       scheme: value.scheme === "light" || value.scheme === "dark" ? value.scheme : "system",
       accents: {
         light: isColor(value.accents?.light) ? value.accents.light : defaults.accents.light,
@@ -152,8 +167,14 @@ export function readAppearance(): AppearanceSettings {
           value.motion?.mode === "unified" || value.motion?.mode === "reduced"
             ? value.motion.mode
             : "runtime",
-        elapsed: value.motion?.elapsed === true,
-        animatedTools: value.motion?.animatedTools === true,
+        elapsed:
+          typeof value.motion?.elapsed === "boolean"
+            ? value.motion.elapsed
+            : defaults.motion.elapsed,
+        animatedTools:
+          typeof value.motion?.animatedTools === "boolean"
+            ? value.motion.animatedTools
+            : defaults.motion.animatedTools,
       },
     };
   } catch {
@@ -163,7 +184,7 @@ export function readAppearance(): AppearanceSettings {
 
 function saveAppearance(value: AppearanceSettings) {
   try {
-    localStorage.setItem(settingsKey, JSON.stringify(value));
+    localStorage.setItem(settingsKey, JSON.stringify({ version: 1, ...value }));
   } catch {
     // The settings still apply for this visit when storage is unavailable.
   }
@@ -226,7 +247,12 @@ export function presentation(
   const scheme =
     settings.scheme === "system" ? (appearance?.preferred ?? systemScheme) : settings.scheme;
   const fallback = { ...base[scheme], ...(runtimeId ? runtimes[runtimeId]?.[scheme] : undefined) };
-  const palette = { ...fallback };
+  const palette = settings.mode === "unified" ? { ...base[scheme] } : { ...fallback };
+  if (settings.mode === "unified") {
+    const accents: Record<string, string> = { "command-code": "#d3df9c", opencode: "#c7afff" };
+    palette.accent =
+      scheme === "dark" ? (accents[runtimeId ?? ""] ?? base.dark.accent) : fallback.accent;
+  }
   const supplied = appearance?.[scheme];
 
   if (supplied) {
@@ -267,6 +293,10 @@ export function presentation(
   }
   const style = { colorScheme: scheme } as CSSProperties & Record<string, string>;
   for (const key of Object.keys(keys) as (keyof Palette)[]) style[keys[key]] = palette[key];
+  style["--navigation"] =
+    scheme === "dark" && palette.background === "#15181d"
+      ? "#101318"
+      : `color-mix(in srgb, ${palette.background}, ${scheme === "dark" ? "black" : "white"} 16%)`;
   const surfaces = [palette.background, palette.surface];
   style["--ok"] = legibleColor(["#24664b", "#a0e5be"], surfaces) ?? palette.text;
   style["--warning"] = legibleColor(["#754b0e", "#ffda96"], surfaces) ?? palette.text;
@@ -295,6 +325,7 @@ export function AppearancePanel({
         >
           <option value="cli">Follow CLI</option>
           <option value="default">Runtime default</option>
+          <option value="unified">Fieldwork unified</option>
           <option value="custom">Custom</option>
         </select>
       </label>
@@ -365,7 +396,36 @@ export function AppearancePanel({
           <option value="reduced">Reduced motion</option>
         </select>
       </label>
+      <label>
+        Tool activity detail
+        <select
+          value={value.detail}
+          onChange={(event) =>
+            onChange({ ...value, detail: event.currentTarget.value as ActivityDetail })
+          }
+        >
+          <option value="compact">Compact</option>
+          <option value="balanced">Balanced</option>
+          <option value="detailed">Detailed</option>
+        </select>
+      </label>
       <div className="activity-preferences">
+        <label>
+          <input
+            type="checkbox"
+            checked={value.timestamps}
+            onChange={(event) => onChange({ ...value, timestamps: event.currentTarget.checked })}
+          />
+          Show message timestamps
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={value.toolDurations}
+            onChange={(event) => onChange({ ...value, toolDurations: event.currentTarget.checked })}
+          />
+          Show tool durations
+        </label>
         <label>
           <input
             type="checkbox"
@@ -391,6 +451,9 @@ export function AppearancePanel({
           Animate active tool rows
         </label>
       </div>
+      <button type="button" className="secondary" onClick={() => onChange(defaults)}>
+        Reset to recommended defaults
+      </button>
     </section>
   );
 }
