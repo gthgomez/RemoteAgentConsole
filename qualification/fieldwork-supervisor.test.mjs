@@ -109,6 +109,15 @@ test("an exited Windows launcher is complete while its detached child retains in
       await sleep(25);
     }
   };
+  function processExited(pid) {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code === "ESRCH") return true;
+      throw error;
+    }
+  }
   let invocation;
   try {
     write(
@@ -135,7 +144,7 @@ test("an exited Windows launcher is complete while its detached child retains in
         'import { existsSync, writeFileSync } from "node:fs";',
         'import { setTimeout as sleep } from "node:timers/promises";',
         "const file = (name) => new URL(name, import.meta.url);",
-        'writeFileSync(file("child-ready"), "ready");',
+        'writeFileSync(file("child-ready"), String(process.pid));',
         "const deadline = Date.now() + 20_000;",
         'while (!existsSync(file("release-child")) && Date.now() < deadline) await sleep(25);',
         'writeFileSync(file("child-finished"), "complete");',
@@ -154,15 +163,7 @@ test("an exited Windows launcher is complete while its detached child retains in
     invocation.catch(() => {});
     await waitUntil(() => existsSync(ready) && existsSync(parentPid));
     const pid = Number(readFileSync(parentPid, "utf8"));
-    await waitUntil(() => {
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch (error) {
-        if (error.code === "ESRCH") return true;
-        throw error;
-      }
-    });
+    await waitUntil(() => processExited(pid));
     const completed = await Promise.race([
       invocation.then(() => true),
       sleep(2_000, false, { ref: false }),
@@ -180,11 +181,16 @@ test("an exited Windows launcher is complete while its detached child retains in
   } finally {
     write(released, "release");
     if (invocation) await invocation.catch(() => {});
-    if (existsSync(ready)) await waitUntil(() => existsSync(finished));
+    if (existsSync(ready)) {
+      await waitUntil(() => existsSync(finished));
+      const pid = Number(readFileSync(ready, "utf8"));
+      assert.ok(Number.isSafeInteger(pid) && pid > 0, "The child fixture must report its PID");
+      await waitUntil(() => processExited(pid));
+    }
     const owned = realpathSync(workspace);
     assert.equal(owned, workspace);
     assert.equal(dirname(owned), parent);
-    rmSync(owned, { recursive: true });
+    rmSync(owned, { recursive: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
