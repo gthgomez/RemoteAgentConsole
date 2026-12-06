@@ -1,6 +1,9 @@
+import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeEvent } from "@remote-agent-console/runtime-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAcpRuntimeAdapter } from "../src/index.js";
 
 const fakeAgent = fileURLToPath(new URL("../../testkit/src/fake-agent.js", import.meta.url));
@@ -33,6 +36,38 @@ describe("ACP runtime adapter", () => {
     });
   });
 
+  it("blocks prompts while a legacy ACP mode change has an uncertain acknowledgment", async () => {
+    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+    const directory = await mkdtemp(join(tmpdir(), "fieldwork-acp-mode-"));
+    const releaseFile = join(directory, "release-mode-ack");
+    try {
+      const connection = await adapter(script, ["--legacy", releaseFile]).connect({
+        projectId: "demo",
+      });
+      const session = await connection.createSession();
+      sessions.push(session);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const rejected = expect(
+        session.setControl?.({ kind: "mode", value: "plan", expectedRevision: 0 }),
+      ).rejects.toThrow("did not confirm");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await rejected;
+      expect(await session.getControls?.()).toMatchObject({ mode: { current: "Unconfirmed" } });
+      await expect(session.prompt("Wait for the mode")).rejects.toThrow("confirm settings");
+      vi.useRealTimers();
+      await writeFile(releaseFile, "");
+      await expect
+        .poll(() => session.getControls?.())
+        .toMatchObject({
+          mode: { current: "plan", revision: 1 },
+        });
+    } finally {
+      vi.useRealTimers();
+      await rm(releaseFile, { force: true });
+      await rmdir(directory);
+    }
+  });
+
   it("does not overwrite a native mode update with a conflicting settings reply", async () => {
     const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
     const connection = await adapter(script).connect({ projectId: "demo" });
@@ -43,7 +78,7 @@ describe("ACP runtime adapter", () => {
       session.setControl?.({ kind: "mode", value: "plan", expectedRevision: 0 }),
     ).rejects.toThrow("did not select the requested value");
     expect(await session.getControls?.()).toMatchObject({
-      mode: { current: "build" },
+      mode: { current: "Unconfirmed" },
       modelEffortState: "unconfirmed",
     });
     await expect(session.prompt("Review before running")).rejects.toThrow("confirm settings");

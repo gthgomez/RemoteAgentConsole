@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 
+const legacy = process.argv.includes("--legacy");
 let model = "first";
 let effort = "low";
 let mode = "build";
@@ -44,7 +46,28 @@ input.on("line", (line) => {
   if (method === "initialize") {
     send({ id, result: { protocolVersion: params.protocolVersion, agentCapabilities: {} } });
   } else if (method === "session/new") {
-    send({ id, result: { sessionId: "config-session", configOptions: configuration() } });
+    send({
+      id,
+      result: {
+        sessionId: "config-session",
+        ...(legacy
+          ? {
+              modes: {
+                currentModeId: mode,
+                availableModes: ["build", "plan"].map((id) => ({ id, name: id })),
+              },
+            }
+          : { configOptions: configuration() }),
+      },
+    });
+  } else if (method === "session/set_mode" && legacy) {
+    mode = params.modeId;
+    const releaseFile = process.argv[3];
+    const timer = setInterval(() => {
+      if (!releaseFile || !existsSync(releaseFile)) return;
+      clearInterval(timer);
+      send({ id, result: {} });
+    }, 25);
   } else if (method === "session/set_config_option") {
     switch (params.configId) {
       case "model":

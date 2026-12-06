@@ -168,7 +168,13 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           ...((model || effort || configurationUnconfirmed) && {
             modelEffortState: configurationUnconfirmed ? "unconfirmed" : "runtime",
           }),
-          ...(mode && { mode: { ...mode, revision: modeRevision } }),
+          ...(mode && {
+            mode: {
+              ...mode,
+              current: configurationUnconfirmed ? "Unconfirmed" : mode.current,
+              revision: modeRevision,
+            },
+          }),
           commands: sessionId ? (advertised.get(sessionId) ?? []) : [],
         };
       }
@@ -447,6 +453,26 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           sessionId = created.sessionId;
           config = created.configOptions ?? config;
           modes = created.modes;
+          async function waitForSetting<T>(pending: Promise<T>, accept: (result: T) => boolean) {
+            let result: T;
+            try {
+              result = await withDeadline(
+                pending,
+                30_000,
+                new AcpConfigTimeoutError("Runtime did not confirm its setting"),
+              );
+            } catch (error) {
+              if (error instanceof AcpConfigTimeoutError) {
+                configurationUnconfirmed = true;
+                void pending.then(accept, () => {
+                  if (!ended) configurationUnconfirmed = false;
+                });
+              }
+              throw error;
+            }
+            if (!accept(result)) throw new Error("The runtime did not select the requested value");
+          }
+
           async function applyConfigOption(kind: "model" | "effort" | "mode", value: string) {
             const before = config;
             const entry = before.find(
@@ -475,23 +501,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                     selector(result.configOptions, "mode")?.current);
               return !configurationUnconfirmed && selector(config, kind)?.current === value;
             };
-            let result: Awaited<typeof pending>;
-            try {
-              result = await withDeadline(
-                pending,
-                30_000,
-                new AcpConfigTimeoutError("Runtime did not confirm its setting"),
-              );
-            } catch (error) {
-              if (error instanceof AcpConfigTimeoutError) {
-                configurationUnconfirmed = true;
-                void pending.then(accept, () => {
-                  if (!ended) configurationUnconfirmed = false;
-                });
-              }
-              throw error;
-            }
-            if (!accept(result)) throw new Error("The runtime did not select the requested value");
+            await waitForSetting(pending, accept);
           }
 
           const sessionCapabilities = { ...capabilities, modes: Boolean(controls().mode) };
@@ -565,19 +575,24 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               }
               if (modes) {
                 const previous = modes;
-                await withDeadline(
+                await waitForSetting(
                   connection.agent.request(acp.methods.agent.session.setMode, {
                     sessionId: created.sessionId,
                     modeId: value,
                   }),
+                  () => {
+                    if (ended) return false;
+                    if (modes === previous && previous.currentModeId !== value) {
+                      modes = { ...previous, currentModeId: value };
+                      modeRevision += 1;
+                    }
+                    configurationUnconfirmed = false;
+                    return modes?.currentModeId === value;
+                  },
                 );
-                if (modes === previous) modes = { ...previous, currentModeId: value };
-                if (modes.currentModeId !== value)
-                  throw new Error("The runtime retained a different mode");
               } else {
                 throw new Error("Setting is unavailable for this session");
               }
-              modeRevision += 1;
               return controls();
             },
             async prompt(text) {
