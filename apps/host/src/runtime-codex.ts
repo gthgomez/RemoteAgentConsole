@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute, relative, resolve } from "node:path";
 import {
   type CodexExecutionSettings,
   codexExecutionPresets,
@@ -39,7 +39,9 @@ type Item = {
   content?: { type: string; text?: string }[];
   status?: string;
   name?: string;
-  commandActions?: { type: string }[];
+  command?: string;
+  cwd?: string;
+  commandActions?: { type: string; path?: string | null }[];
   durationMs?: number | null;
   exitCode?: number | null;
   changes?: unknown[];
@@ -198,7 +200,7 @@ function history(thread: Thread): RuntimeEvent[] {
           ...messageIdentity(item.id),
         });
       } else {
-        const tool = toolEvent(item, turn.id, false);
+        const tool = toolEvent(item, turn.id, false, thread.cwd);
         if (tool) events.push(tool);
       }
     }
@@ -210,19 +212,69 @@ function messageIdentity(id: unknown): { messageId?: string } {
   return typeof id === "string" && id.length > 0 && id.length <= 200 ? { messageId: id } : {};
 }
 
-function describeTool(item: Item): { title: string; details: ToolDetails } | undefined {
+function displayFile(value: unknown, cwd: unknown, commandCwd: unknown) {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > 1_000 ||
+    typeof cwd !== "string" ||
+    !isAbsolute(cwd)
+  )
+    return undefined;
+  const target = isAbsolute(value)
+    ? value
+    : typeof commandCwd === "string" && isAbsolute(commandCwd)
+      ? resolve(commandCwd, value)
+      : undefined;
+  if (!target) return undefined;
+  const path = relative(cwd, target);
+  if (!path || path.startsWith("..") || isAbsolute(path)) return undefined;
+  const name = basename(path);
+  // Keep the basename of ordinary project files. Commands, output, and
+  // credential-like filenames do not belong in persisted activity metadata.
+  return /^[a-z0-9][a-z0-9_.-]{0,70}\.[a-z0-9]{1,8}$/i.test(name) &&
+    !/(?:credential|password|secret|token|private|\.pem$|\.key$|\.pfx$|\.env$|^auth\.json$|^id_(?:rsa|ecdsa|ed25519)\b)/i.test(
+      name,
+    )
+    ? name
+    : undefined;
+}
+
+function displayCommand(value: unknown) {
+  if (typeof value !== "string" || value.length > 60) return undefined;
+  const command = value.trim();
+  return /^(?:(?:npm|pnpm|yarn|bun) (?:test|run (?:build|typecheck|lint|test))|git status(?: --short)?)$/.test(
+    command,
+  )
+    ? command
+    : undefined;
+}
+
+function describeTool(
+  item: Item,
+  cwd: string | undefined,
+): { title: string; details: ToolDetails } | undefined {
   switch (item.type) {
     case "commandExecution": {
       const actions = item.commandActions;
-      const action = Array.isArray(actions) && actions.length === 1 ? actions[0]?.type : undefined;
+      const operation = Array.isArray(actions) && actions.length === 1 ? actions[0] : undefined;
+      const action = operation?.type;
+      const file = action === "read" ? displayFile(operation?.path, cwd, item.cwd) : undefined;
+      const command = displayCommand(item.command);
       const title =
         action === "read"
-          ? "Read file"
+          ? file
+            ? `Read ${file}`
+            : "Read file"
           : action === "listFiles"
             ? "List files"
             : action === "search"
               ? "Search files"
-              : "Run command";
+              : command === "git status" || command === "git status --short"
+                ? "Inspect Git working tree"
+                : command
+                  ? `Run ${command}`
+                  : "Run command";
       return {
         title,
         details: {
@@ -265,8 +317,13 @@ function describeTool(item: Item): { title: string; details: ToolDetails } | und
   }
 }
 
-function toolEvent(item: Item, turnId: string, started: boolean): RuntimeEvent | undefined {
-  const display = describeTool(item);
+function toolEvent(
+  item: Item,
+  turnId: string,
+  started: boolean,
+  cwd: string | undefined,
+): RuntimeEvent | undefined {
+  const display = describeTool(item, cwd);
   if (!display) return;
   const failed = item.status === "failed" || item.status === "declined" || display.details.exitCode;
   return {
@@ -543,7 +600,7 @@ function codexSession(
       });
     }
     if ((message.method === "item/started" || message.method === "item/completed") && update.item) {
-      const tool = toolEvent(update.item, turnId, message.method === "item/started");
+      const tool = toolEvent(update.item, turnId, message.method === "item/started", thread.cwd);
       if (tool) emit(tool);
     }
     if (message.method === "turn/completed") {
