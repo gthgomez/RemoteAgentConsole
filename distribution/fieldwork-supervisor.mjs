@@ -330,7 +330,10 @@ async function fetchLocal(localPort, route, limit) {
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
-  if (!response.ok || !response.body) throw new Error("Fieldwork did not pass its health probe");
+  if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw new Error(`Fieldwork probe ${route} returned HTTP ${response.status}`);
+  }
   const parts = [];
   let size = 0;
   for await (const chunk of response.body) {
@@ -342,24 +345,23 @@ async function fetchLocal(localPort, route, limit) {
 }
 
 async function ready(directory, localPort, artifact) {
-  const before = marker(directory, localPort, artifact.id);
-  if (!before || !alive(before.pid))
-    throw new Error("Fieldwork did not publish a live ready record");
-  const health = JSON.parse(await fetchLocal(localPort, "/api/v1/health", 16_384));
-  const shell = await fetchLocal(localPort, "/", 1_048_576);
-  const script = await fetchLocal(localPort, artifact.entryAsset.route, 16_777_216);
-  const after = marker(directory, localPort, artifact.id);
+  const owner = marker(directory, localPort, artifact.id);
+  if (!owner || !alive(owner.pid)) throw new Error("Fieldwork did not publish a live ready record");
+  const probe = (route, limit) =>
+    probeOwnedHost(directory, localPort, artifact, owner, route, () =>
+      fetchLocal(localPort, route, limit),
+    );
+  const health = JSON.parse(await probe("/api/v1/health", 16_384));
+  const shell = await probe("/", 1_048_576);
+  const script = await probe(artifact.entryAsset.route, 16_777_216);
   if (
     health.status !== "ok" ||
-    after?.instance !== before.instance ||
-    after.pid !== before.pid ||
-    !alive(after.pid) ||
     createHash("sha256").update(shell).digest("hex") !== artifact.webDigest ||
     createHash("sha256").update(script).digest("hex") !== artifact.entryAsset.digest
   ) {
     throw new Error("Health, revision or UI evidence did not match the staged release");
   }
-  return after;
+  return owner;
 }
 
 async function projectStatus(localPort) {
@@ -378,11 +380,48 @@ function assertSameOwner(data, localPort, artifact, expected) {
   }
 }
 
+function loopbackTransportFailure(error) {
+  if (error.name === "TimeoutError") return "timeout";
+  const code = error.cause?.code;
+  if (
+    [
+      "ECONNREFUSED",
+      "ECONNRESET",
+      "ETIMEDOUT",
+      "UND_ERR_CONNECT_TIMEOUT",
+      "UND_ERR_SOCKET",
+    ].includes(code)
+  ) {
+    return code;
+  }
+  return null;
+}
+
+async function probeOwnedHost(data, localPort, artifact, owner, route, probe) {
+  for (let attempt = 0; ; attempt += 1) {
+    assertSameOwner(data, localPort, artifact, owner);
+    try {
+      const result = await probe();
+      assertSameOwner(data, localPort, artifact, owner);
+      return result;
+    } catch (error) {
+      const transport = loopbackTransportFailure(error);
+      if (!transport) throw error;
+      if (attempt > 0) {
+        throw new Error(`Fieldwork loopback probe ${route} failed twice (${transport})`);
+      }
+      await sleep(150);
+    }
+  }
+}
+
 async function requireHold(data, localPort, artifact, owner) {
-  if ((await projectStatus(localPort)) !== 503) {
+  const status = await probeOwnedHost(data, localPort, artifact, owner, "/api/v1/projects", () =>
+    projectStatus(localPort),
+  );
+  if (status !== 503) {
     throw new Error("The candidate did not hold application traffic during activation");
   }
-  assertSameOwner(data, localPort, artifact, owner);
 }
 
 async function unlockCommitted(data, localPort, artifact, owner) {

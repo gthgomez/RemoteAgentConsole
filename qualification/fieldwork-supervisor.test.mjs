@@ -422,11 +422,17 @@ test("offline legacy import preserves the source and resumes a partial managed c
       port: Number(production),
       revision: baseline,
     };
+    let shellRequests = 0;
     const fixtureApp = createHttpServer((request, response) => {
       if (request.url === "/api/v1/health") return response.end('{"status":"ok"}');
       if (request.url === "/api/v1/projects") {
         response.statusCode = 401; // A held host must return 503 before authentication.
         return response.end();
+      }
+      // Reproduce a transient loopback reset while the same candidate owns the listener.
+      if (request.url === "/" && ++shellRequests === 1) {
+        request.socket.destroy();
+        return;
       }
       const file = request.url === "/assets/index-test.js" ? "assets/index-test.js" : "index.html";
       return response.end(readFileSync(join(root, "releases", baseline, "apps/web/dist", file)));
@@ -480,6 +486,8 @@ test("offline legacy import preserves the source and resumes a partial managed c
     const recorded = JSON.parse(readFileSync(journal, "utf8"));
     assert.equal(recorded.adoption.phase, "blocked");
     assert.equal(recorded.adoption.cleanup, "complete");
+    assert.equal(shellRequests, 2);
+    assert.match(recorded.adoption.failure, /did not hold application traffic/);
 
     // Simulate interruption after managed stop but before cleanup publication. An
     // original process has since reclaimed the port, with no managed ownership.

@@ -23,6 +23,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
       - run: pnpm build
+      - name: Verify Windows supervisor and legacy adoption
+        if: runner.os == 'Windows'
+        run: node --test qualification/fieldwork-supervisor.test.mjs
       - name: Install Playwright Chromium dependencies (Ubuntu)
         if: runner.os == 'Linux'
         run: pnpm --filter @remote-agent-console/web exec playwright install --with-deps chromium

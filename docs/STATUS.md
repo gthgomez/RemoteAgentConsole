@@ -18,6 +18,8 @@ in a SQLite backup before any managed startup. A Windows disposable fixture exer
 of live source evidence, exact source-file preservation, retained session and device records, and
 recovery of a partially installed copy behind activation hold. Rejected held startup records a
 blocked import, stops the identified managed listener, and lets the original reclaim its port.
+The supervisor retries a transient loopback probe once while the same process and readiness record
+are current. An unexpected HTTP response, content digest, or owner still fails validation.
 Handoff of the owner's live route remains unqualified.
 
 ## Fieldwork Windows candidate
