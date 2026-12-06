@@ -90,6 +90,92 @@ function close(listener) {
   return new Promise((done, fail) => listener.close((error) => (error ? fail(error) : done())));
 }
 
+test("an exited Windows launcher is complete while its detached child retains inherited handles", {
+  skip: process.platform !== "win32",
+  timeout: 30_000,
+}, async () => {
+  const parent = realpathSync(resolve(process.env.RAC_SUPERVISOR_FIXTURE_ROOT ?? tmpdir()));
+  const workspace = mkdtempSync(join(parent, "fieldwork-launcher-exit-fixture-"));
+  const launcher = join(workspace, "launch.ps1");
+  const library = join(workspace, "supervisor.mjs");
+  const ready = join(workspace, "child-ready");
+  const released = join(workspace, "release-child");
+  const finished = join(workspace, "child-finished");
+  const parentPid = join(workspace, "launcher-pid");
+  const waitUntil = async (check) => {
+    const deadline = Date.now() + 12_000;
+    while (!check()) {
+      assert.ok(Date.now() < deadline, "The launcher fixture barrier did not arrive");
+      await sleep(25);
+    }
+  };
+  let invocation;
+  try {
+    write(
+      launcher,
+      [
+        "param($Action, $DataDirectory, $Port)",
+        "$ErrorActionPreference = 'Stop'",
+        "$node = (Get-Command node.exe -CommandType Application).Source",
+        "$script = Join-Path $PSScriptRoot 'child.mjs'",
+        "Start-Process -FilePath $node -ArgumentList ('\"' + $script + '\"') -NoNewWindow",
+        "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'launcher-pid'), [string]$PID)",
+      ].join("\n"),
+    );
+    write(
+      join(workspace, "child.mjs"),
+      [
+        'import { existsSync, writeFileSync } from "node:fs";',
+        'import { setTimeout as sleep } from "node:timers/promises";',
+        "const file = (name) => new URL(name, import.meta.url);",
+        'writeFileSync(file("child-ready"), "ready");',
+        "const deadline = Date.now() + 20_000;",
+        'while (!existsSync(file("release-child")) && Date.now() < deadline) await sleep(25);',
+        'writeFileSync(file("child-finished"), "complete");',
+      ].join("\n"),
+    );
+    write(library, `${readFileSync(supervisor, "utf8")}\nexport { invoke };\n`);
+    const { invoke } = await import(pathToFileURL(library).href);
+    const launcherDigest = createHash("sha256").update(readFileSync(launcher)).digest("hex");
+    invocation = invoke(
+      { id: baseline, launcher, launcherDigest, directory: workspace },
+      "Start",
+      workspace,
+      49322,
+      false,
+    );
+    await waitUntil(() => existsSync(ready) && existsSync(parentPid));
+    const pid = Number(readFileSync(parentPid, "utf8"));
+    await waitUntil(() => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        if (error.code === "ESRCH") return true;
+        throw error;
+      }
+    });
+    const completed = await Promise.race([
+      invocation.then(() => true),
+      sleep(2_000, false, { ref: false }),
+    ]);
+    assert.equal(
+      completed,
+      true,
+      "Supervisor must observe launcher exit before the child is released",
+    );
+    assert.equal(existsSync(finished), false);
+  } finally {
+    write(released, "release");
+    if (invocation) await invocation;
+    if (existsSync(ready)) await waitUntil(() => existsSync(finished));
+    const owned = realpathSync(workspace);
+    assert.equal(owned, workspace);
+    assert.equal(dirname(owned), parent);
+    rmSync(owned, { recursive: true });
+  }
+});
+
 test("independent supervisor preserves a concurrent update request and gates owner authorization", {
   skip: process.platform !== "win32",
   timeout: 60_000,

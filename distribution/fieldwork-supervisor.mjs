@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -460,7 +460,7 @@ async function invoke(artifact, action, data, localPort, hold, layout) {
     env.RAC_OPENCODE_EXECUTABLE = absentRuntime;
     env.RAC_COMMAND_CODE_CLOUD_EXECUTABLE = absentRuntime;
   }
-  await execute(
+  const launcher = spawn(
     "pwsh.exe",
     [
       "-NoProfile",
@@ -472,9 +472,18 @@ async function invoke(artifact, action, data, localPort, hold, layout) {
       "-Port",
       String(localPort),
     ],
-    { env, cwd: artifact.directory, windowsHide: true, timeout: 95_000, maxBuffer: 128_000 },
-  ).catch(() => {
-    throw new Error(`The packaged Fieldwork launcher could not finish ${action}`);
+    { env, cwd: artifact.directory, windowsHide: true, timeout: 95_000, stdio: "ignore" },
+  );
+  // A detached Windows child can keep inherited pipe handles open after PowerShell exits.
+  // The launcher exit is authoritative here. Readiness and ownership are checked separately.
+  await new Promise((resolve, reject) => {
+    const failed = () =>
+      reject(new Error(`The packaged Fieldwork launcher could not finish ${action}`));
+    launcher.once("error", failed);
+    launcher.once("exit", (code) => {
+      if (code === 0) resolve();
+      else failed();
+    });
   });
 }
 
