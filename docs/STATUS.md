@@ -20,6 +20,8 @@ recovery of a partially installed copy behind activation hold. Rejected held sta
 blocked import, stops the identified managed listener, and lets the original reclaim its port.
 The supervisor retries a transient loopback probe once while the same process and readiness record
 are current. An unexpected HTTP response, content digest, or owner still fails validation.
+On Windows the supervisor checks the launcher's exit independently of inherited pipe handles,
+then verifies the host readiness and activation hold.
 Handoff of the owner's live route remains unqualified.
 
 ## Fieldwork Windows candidate
