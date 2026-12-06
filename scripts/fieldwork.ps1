@@ -10,7 +10,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $DataDirectory = [IO.Path]::GetFullPath($DataDirectory)
-$node = (Get-Command node.exe -CommandType Application).Source
+$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $hostDirectory = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\apps\host'))
 $readyFile = Join-Path $DataDirectory 'host.json'
 $projectFile = Join-Path $DataDirectory 'projects.json'
