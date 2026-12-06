@@ -694,6 +694,14 @@
     display: none;
   }
 }
+@media (max-width: 355px) and (max-height: 550px) {
+  .adaptive-workspace .session-topbar h1 {
+    -webkit-line-clamp: 1;
+  }
+  .adaptive-workspace .session-topbar .session-runtime {
+    flex-wrap: nowrap;
+  }
+}
 @media (max-height: 550px) {
   .adaptive-workspace .session-topbar {
     min-height: 3.15rem;

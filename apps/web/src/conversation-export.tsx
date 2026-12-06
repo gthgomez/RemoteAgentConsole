@@ -407,7 +407,7 @@ export function ConversationExport({
       const exact =
         format === "json"
           ? JSON.stringify(snapshot, null, 2)
-          : conversationDocument(
+          : await conversationDocument(
               activity,
               configuration,
               format === "txt" ? (await import("./plain-text")).markdownToPlainText : undefined,

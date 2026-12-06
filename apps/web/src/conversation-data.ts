@@ -216,25 +216,26 @@ const activityLabels: Record<Activity["kind"], string> = {
   notice: "Notice",
 };
 
-export function conversationDocument(
+export async function conversationDocument(
   activity: readonly Activity[],
   configuration: ReviewConfiguration,
-  plainText?: (text: string) => string,
+  plainText?: (text: string) => Promise<string>,
 ) {
   const prefix = plainText ? "" : "## ";
-  return [
+  const sections = [
     `${plainText ? "" : "# "}Fieldwork conversation · ${configuration.harness}`,
     `Environment: ${configuration.environment}`,
-    ...activity.map((item) => {
-      const at = timestamp(item);
-      const label = prefix + activityLabels[item.kind] + (at ? ` · ${at}` : "");
-      const text =
-        item.kind === "tool"
-          ? toolSummary(item)
-          : item.kind === "message" && plainText
-            ? plainText(item.text)
-            : item.text;
-      return `${label}\n\n${text}`;
-    }),
-  ].join("\n\n");
+  ];
+  for (const item of activity) {
+    const at = timestamp(item);
+    const label = prefix + activityLabels[item.kind] + (at ? ` · ${at}` : "");
+    const text =
+      item.kind === "tool"
+        ? toolSummary(item)
+        : item.kind === "message" && plainText
+          ? await plainText(item.text)
+          : item.text;
+    sections.push(`${label}\n\n${text}`);
+  }
+  return sections.join("\n\n");
 }

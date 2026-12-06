@@ -1,8 +1,5 @@
+import { MarkdownAsync } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
-
-const parser = unified().use(remarkParse).use(remarkGfm).freeze();
 
 type Node = {
   type: string;
@@ -56,6 +53,18 @@ function plain(node: Node): string {
   }
 }
 
-export function markdownToPlainText(markdown: string) {
-  return plain(parser.parse(markdown));
+export async function markdownToPlainText(markdown: string) {
+  let text = "";
+  await MarkdownAsync({
+    children: markdown,
+    skipHtml: true,
+    remarkPlugins: [
+      remarkGfm,
+      // Read the source tree before rendering. No HTML or browser selection is needed.
+      () => (tree: Node) => {
+        text = plain(tree);
+      },
+    ],
+  });
+  return text;
 }
