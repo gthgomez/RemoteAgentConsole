@@ -33,6 +33,15 @@ function Get-FieldworkHost {
     return $null
 }
 
+function Set-FieldworkEnvironment {
+    param([string]$Name, $Value)
+    if ($null -eq $Value) {
+        Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+    }
+}
+
 function Invoke-FieldworkHostCommand {
     param([string[]]$HostArguments)
     $settings = @{
@@ -43,7 +52,7 @@ function Invoke-FieldworkHostCommand {
     $previous = @{}
     foreach ($key in $settings.Keys) {
         $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
-        [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
+        Set-FieldworkEnvironment -Name $key -Value $settings[$key]
     }
     Push-Location -LiteralPath $hostDirectory
     try {
@@ -52,7 +61,7 @@ function Invoke-FieldworkHostCommand {
     } finally {
         Pop-Location
         foreach ($key in $settings.Keys) {
-            [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')
+            Set-FieldworkEnvironment -Name $key -Value $previous[$key]
         }
     }
 }
@@ -111,7 +120,7 @@ switch ($Action) {
         $previous = @{}
         foreach ($key in $settings.Keys) {
             $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
-            [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
+            Set-FieldworkEnvironment -Name $key -Value $settings[$key]
         }
         try {
             Invoke-FieldworkHostCommand -HostArguments @('--validate-launch')
@@ -125,7 +134,7 @@ switch ($Action) {
             $process = Start-Process -FilePath $node -ArgumentList @('--import', 'tsx', 'src/server.ts', '--fieldwork-launch') -WorkingDirectory $hostDirectory -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $DataDirectory 'host.out.log') -RedirectStandardError (Join-Path $DataDirectory 'host.err.log')
         } finally {
             foreach ($key in $settings.Keys) {
-                [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')
+                Set-FieldworkEnvironment -Name $key -Value $previous[$key]
             }
         }
         $confirmed = $false

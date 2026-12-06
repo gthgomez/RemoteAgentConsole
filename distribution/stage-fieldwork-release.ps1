@@ -169,7 +169,7 @@ $inheritedFieldwork = @(Get-ChildItem Env: | Where-Object Name -Match '^(?:RAC_|
 Push-Location -LiteralPath $release
 try {
     foreach ($entry in $inheritedFieldwork) {
-        [Environment]::SetEnvironmentVariable($entry.Name, $null, 'Process')
+        Remove-Item -LiteralPath ('Env:' + $entry.Name) -ErrorAction SilentlyContinue
     }
     $packageManager = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).packageManager
     if ($packageManager -notmatch '^pnpm@([0-9]+\.[0-9]+\.[0-9]+)$') {
