@@ -51,12 +51,12 @@ const base: Record<Scheme, Palette> = {
     diffRemoved: "#993337",
   },
   dark: {
-    background: "#15181d",
-    surface: "#1c2027",
+    background: "#111418",
+    surface: "#191e24",
     border: "#303640",
-    text: "#edf0f5",
-    muted: "#a2adbc",
-    accent: "#9dbbff",
+    text: "#eff2f6",
+    muted: "#a6b0bd",
+    accent: "#a9c3ff",
     codeBackground: "#151c25",
     syntaxKeyword: "#d4b3ff",
     syntaxString: "#9ce3ad",
@@ -249,7 +249,7 @@ export function presentation(
   const fallback = { ...base[scheme], ...(runtimeId ? runtimes[runtimeId]?.[scheme] : undefined) };
   const palette = settings.mode === "unified" ? { ...base[scheme] } : { ...fallback };
   if (settings.mode === "unified") {
-    const accents: Record<string, string> = { "command-code": "#d3df9c", opencode: "#c7afff" };
+    const accents: Record<string, string> = { "command-code": "#d6e29b", opencode: "#cfb8fc" };
     palette.accent =
       scheme === "dark" ? (accents[runtimeId ?? ""] ?? base.dark.accent) : fallback.accent;
   }
@@ -294,7 +294,7 @@ export function presentation(
   const style = { colorScheme: scheme } as CSSProperties & Record<string, string>;
   for (const key of Object.keys(keys) as (keyof Palette)[]) style[keys[key]] = palette[key];
   style["--navigation"] =
-    scheme === "dark" && palette.background === "#15181d"
+    scheme === "dark" && palette.background === "#111418"
       ? "#101318"
       : `color-mix(in srgb, ${palette.background}, ${scheme === "dark" ? "black" : "white"} 16%)`;
   const surfaces = [palette.background, palette.surface];
@@ -315,145 +315,167 @@ export function AppearancePanel({
   runtimes: RuntimeSummary[];
 }) {
   return (
-    <section className="settings-panel" aria-labelledby="appearance-title">
-      <h2 id="appearance-title">Appearance</h2>
-      <label>
-        Session theme
-        <select
-          value={value.mode}
-          onChange={(event) => onChange({ ...value, mode: event.target.value as ThemeMode })}
-        >
-          <option value="cli">Follow CLI</option>
-          <option value="default">Runtime default</option>
-          <option value="unified">Fieldwork unified</option>
-          <option value="custom">Custom</option>
-        </select>
-      </label>
-      <label>
-        Color scheme
-        <select
-          value={value.scheme}
-          onChange={(event) =>
-            onChange({ ...value, scheme: event.target.value as AppearanceSettings["scheme"] })
-          }
-        >
-          <option value="system">Automatic</option>
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select>
-      </label>
-      {value.mode === "cli" && (
-        <ul className="theme-sources">
-          {runtimes.map((runtime) => (
-            <li key={runtime.id}>
-              <strong>{runtime.displayName}</strong>
-              <span>
-                {runtime.installed && (runtime.appearance?.light || runtime.appearance?.dark)
-                  ? "CLI colors available"
-                  : runtime.installed && runtime.appearance?.preferred
-                    ? "CLI color scheme"
-                    : "Fieldwork runtime palette"}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {value.mode === "custom" && (
-        <div className="accent-inputs">
-          {(["light", "dark"] as const).map((scheme) => (
-            <label key={scheme}>
-              {scheme === "light" ? "Light accent" : "Dark accent"}
+    <>
+      <details>
+        <summary>Appearance</summary>
+        <div className="settings-panel">
+          <label>
+            Session theme
+            <select
+              value={value.mode}
+              onChange={(event) => onChange({ ...value, mode: event.target.value as ThemeMode })}
+            >
+              <option value="cli">Follow CLI</option>
+              <option value="default">Runtime default</option>
+              <option value="unified">Fieldwork unified</option>
+              <option value="custom">Custom</option>
+            </select>
+          </label>
+          <label>
+            Color scheme
+            <select
+              value={value.scheme}
+              onChange={(event) =>
+                onChange({ ...value, scheme: event.target.value as AppearanceSettings["scheme"] })
+              }
+            >
+              <option value="system">Automatic</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </label>
+          {value.mode === "cli" && (
+            <ul className="theme-sources">
+              {runtimes.map((runtime) => (
+                <li key={runtime.id}>
+                  <strong>{runtime.displayName}</strong>
+                  <span>
+                    {runtime.installed && (runtime.appearance?.light || runtime.appearance?.dark)
+                      ? "CLI colors available"
+                      : runtime.installed && runtime.appearance?.preferred
+                        ? "CLI color scheme"
+                        : "Fieldwork runtime palette"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {value.mode === "custom" && (
+            <div className="accent-inputs">
+              {(["light", "dark"] as const).map((scheme) => (
+                <label key={scheme}>
+                  {scheme === "light" ? "Light accent" : "Dark accent"}
+                  <input
+                    type="color"
+                    value={value.accents[scheme]}
+                    onChange={(event) =>
+                      onChange({
+                        ...value,
+                        accents: { ...value.accents, [scheme]: event.target.value },
+                      })
+                    }
+                  />
+                </label>
+              ))}
+              <p className="field-help">
+                Fieldwork uses the runtime accent if the chosen color is hard to read.
+              </p>
+            </div>
+          )}
+        </div>
+      </details>
+      <details>
+        <summary>Agent activity</summary>
+        <div className="settings-panel">
+          <label>
+            Activity motion
+            <select
+              value={value.motion.mode}
+              onChange={(event) =>
+                onChange({
+                  ...value,
+                  motion: { ...value.motion, mode: event.target.value as MotionMode },
+                })
+              }
+            >
+              <option value="runtime">Runtime default</option>
+              <option value="unified">Fieldwork unified</option>
+              <option value="reduced">Reduced motion</option>
+            </select>
+          </label>
+          <label>
+            Tool activity detail
+            <select
+              value={value.detail}
+              onChange={(event) =>
+                onChange({ ...value, detail: event.currentTarget.value as ActivityDetail })
+              }
+            >
+              <option value="compact">Compact</option>
+              <option value="balanced">Balanced</option>
+              <option value="detailed">Detailed</option>
+            </select>
+          </label>
+          <div className="activity-preferences">
+            <label>
               <input
-                type="color"
-                value={value.accents[scheme]}
+                type="checkbox"
+                checked={value.timestamps}
+                onChange={(event) =>
+                  onChange({ ...value, timestamps: event.currentTarget.checked })
+                }
+              />
+              Show message timestamps
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={value.toolDurations}
+                onChange={(event) =>
+                  onChange({ ...value, toolDurations: event.currentTarget.checked })
+                }
+              />
+              Show tool durations
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={value.motion.elapsed}
+                onChange={(event) =>
+                  onChange({ ...value, motion: { ...value.motion, elapsed: event.target.checked } })
+                }
+              />
+              Show elapsed time
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={value.motion.animatedTools}
+                disabled={value.motion.mode === "reduced"}
                 onChange={(event) =>
                   onChange({
                     ...value,
-                    accents: { ...value.accents, [scheme]: event.target.value },
+                    motion: { ...value.motion, animatedTools: event.target.checked },
                   })
                 }
               />
+              Animate active tool rows
             </label>
-          ))}
-          <p className="field-help">
-            Fieldwork uses the runtime accent if the chosen color is hard to read.
-          </p>
+          </div>
         </div>
-      )}
-      <label>
-        Activity motion
-        <select
-          value={value.motion.mode}
-          onChange={(event) =>
-            onChange({
-              ...value,
-              motion: { ...value.motion, mode: event.target.value as MotionMode },
-            })
-          }
-        >
-          <option value="runtime">Runtime default</option>
-          <option value="unified">Fieldwork unified</option>
-          <option value="reduced">Reduced motion</option>
-        </select>
-      </label>
-      <label>
-        Tool activity detail
-        <select
-          value={value.detail}
-          onChange={(event) =>
-            onChange({ ...value, detail: event.currentTarget.value as ActivityDetail })
-          }
-        >
-          <option value="compact">Compact</option>
-          <option value="balanced">Balanced</option>
-          <option value="detailed">Detailed</option>
-        </select>
-      </label>
-      <div className="activity-preferences">
-        <label>
-          <input
-            type="checkbox"
-            checked={value.timestamps}
-            onChange={(event) => onChange({ ...value, timestamps: event.currentTarget.checked })}
-          />
-          Show message timestamps
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={value.toolDurations}
-            onChange={(event) => onChange({ ...value, toolDurations: event.currentTarget.checked })}
-          />
-          Show tool durations
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={value.motion.elapsed}
-            onChange={(event) =>
-              onChange({ ...value, motion: { ...value.motion, elapsed: event.target.checked } })
-            }
-          />
-          Show elapsed time
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={value.motion.animatedTools}
-            disabled={value.motion.mode === "reduced"}
-            onChange={(event) =>
-              onChange({
-                ...value,
-                motion: { ...value.motion, animatedTools: event.target.checked },
-              })
-            }
-          />
-          Animate active tool rows
-        </label>
-      </div>
-      <button type="button" className="secondary" onClick={() => onChange(defaults)}>
-        Reset to recommended defaults
-      </button>
-    </section>
+      </details>
+      <details>
+        <summary>Accessibility</summary>
+        <div className="settings-panel">
+          <p>
+            Fieldwork follows your system’s reduced motion preference. Choose Reduced motion under
+            Agent activity to turn off motion in Fieldwork.
+          </p>
+          <button type="button" className="secondary" onClick={() => onChange(defaults)}>
+            Reset to recommended defaults
+          </button>
+        </div>
+      </details>
+    </>
   );
 }

@@ -202,10 +202,13 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
   const dialog = page.getByRole("dialog", { name: "New session" });
-  await expect(dialog.getByLabel("Execution")).toHaveValue("local");
-  await dialog.getByLabel("Execution").selectOption("cloud");
+  await expect(dialog.getByRole("radio", { name: /^Local/ })).toBeChecked();
+  await dialog.getByRole("radio", { name: "Cloud", exact: true }).check();
+  await dialog.getByRole("button", { name: "Configure cloud session" }).click();
   await expect(dialog.getByText("This project has no approved cloud repository.")).toBeVisible();
-  await dialog.getByLabel("Project").selectOption("approved");
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await dialog.getByRole("button", { name: /Approved/ }).click();
+  await dialog.getByRole("button", { name: "Configure cloud session" }).click();
   await expect(dialog.getByLabel("Base branch")).toHaveValue("review");
   await expect(dialog.getByText(/may be absent from the selected branch/)).toBeVisible();
   await dialog.getByLabel("Requested model").selectOption("provider/coder");
@@ -283,20 +286,22 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   );
   expect(stopRequests).toBe(1);
   await page.getByRole("button", { name: "Back to sessions" }).click();
-  await page.getByLabel("Execution").selectOption("local");
+  await page.getByRole("button", { name: "Filter sessions" }).click();
+  await page.getByLabel(/Location/).selectOption("local");
   await expect(page.getByRole("button", { name: /Local work/ })).toBeVisible();
   await expect(page.getByRole("button", { name: new RegExp(repository) })).toHaveCount(0);
   expect(stopRequests).toBe(1);
 
-  await page.getByRole("button", { name: "New session" }).click();
-  await dialog.getByLabel("Execution").selectOption("cloud");
-  await dialog.getByLabel("Project").selectOption("approved");
-  await dialog.getByRole("button", { name: "Browse existing cloud sessions" }).click();
-  await dialog.getByLabel("Cloud session").selectOption(remoteId);
-  await dialog.getByRole("button", { name: "Open cloud session" }).click();
+  await page.getByRole("button", { name: "Resume session" }).click();
+  const resume = page.getByRole("dialog", { name: "Resume session" });
+  await resume.getByRole("radio", { name: "Cloud", exact: true }).check();
+  await resume.getByRole("button", { name: /^Project/ }).click();
+  await resume.getByRole("button", { name: /Approved/ }).click();
+  await resume.getByRole("radio", { name: /Fieldwork/ }).check();
+  await resume.getByRole("button", { name: "Open cloud session" }).click();
   await expect(page).toHaveURL(/\/sessions\/cloud-session$/);
   await expect(page.locator(".cloud-state")).toContainText("Stopped");
-  expect(createRequests[1]).toEqual({ location: "cloud", sessionId: remoteId });
+  expect(createRequests).toHaveLength(1);
   expect(promptRequests).toHaveLength(2);
 
   await expect(composer).toHaveValue(laterDraft);

@@ -12,6 +12,7 @@ export async function createRuntimeSessionPort(
     sessionId: string;
     projectId: string;
     nativeSessionId?: string;
+    retainHistory?: boolean;
     codexExecution?: CodexExecutionSettings;
     onEvent: (event: RuntimeEvent) => void;
   },
@@ -20,6 +21,8 @@ export async function createRuntimeSessionPort(
   let runtimeSession: RuntimeSession;
   try {
     runtimeSession = await connection.createSession(input.nativeSessionId, input.codexExecution);
+    if (input.nativeSessionId && runtimeSession.id !== input.nativeSessionId)
+      throw new Error("Runtime did not confirm the selected native conversation");
   } catch (error) {
     await connection.close();
     throw error;
@@ -98,7 +101,9 @@ export async function createRuntimeSessionPort(
         return { eventType: "session.error", payload: { message: event.message } };
     }
   };
-  for (const event of runtimeSession.history ?? []) input.onEvent(toHostEvent(event));
+  if (!input.retainHistory) {
+    for (const event of runtimeSession.history ?? []) input.onEvent(toHostEvent(event));
+  }
   const unsubscribe = runtimeSession.subscribe((event) => input.onEvent(toHostEvent(event)));
 
   return {

@@ -6,9 +6,9 @@ test("real host streams the fake ACP workflow and replays it after reload", asyn
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
   const dialog = page.getByRole("dialog", { name: "New session" });
-  await dialog.getByLabel("Project").selectOption("e2e-project");
-  await dialog.getByLabel("Runtime").selectOption("fake");
-  await dialog.getByRole("button", { name: "Create session" }).click();
+  await expect(dialog.getByRole("button", { name: /Project Local repository/ })).toBeVisible();
+  await dialog.getByRole("radio", { name: /Fake/ }).check();
+  await dialog.getByRole("button", { name: /Start Fake/ }).click();
 
   await page.getByLabel("Message the agent").fill("inspect the first request");
   await page.getByRole("button", { name: "Send prompt" }).click();
@@ -43,9 +43,9 @@ test("real host cancels a fake ACP turn while permission is pending", async ({ p
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
   const dialog = page.getByRole("dialog", { name: "New session" });
-  await dialog.getByLabel("Project").selectOption("e2e-project");
-  await dialog.getByLabel("Runtime").selectOption("fake");
-  await dialog.getByRole("button", { name: "Create session" }).click();
+  await expect(dialog.getByRole("button", { name: /Project Local repository/ })).toBeVisible();
+  await dialog.getByRole("radio", { name: /Fake/ }).check();
+  await dialog.getByRole("button", { name: /Start Fake/ }).click();
   await page.getByLabel("Message the agent").fill("cancel while permission is pending");
   await page.getByRole("button", { name: "Send prompt" }).click();
 
@@ -64,9 +64,9 @@ test("real host reports a crashed fake ACP process and clears the running turn",
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
   const dialog = page.getByRole("dialog", { name: "New session" });
-  await dialog.getByLabel("Project").selectOption("e2e-project");
-  await dialog.getByLabel("Runtime").selectOption("fake");
-  await dialog.getByRole("button", { name: "Create session" }).click();
+  await expect(dialog.getByRole("button", { name: /Project Local repository/ })).toBeVisible();
+  await dialog.getByRole("radio", { name: /Fake/ }).check();
+  await dialog.getByRole("button", { name: /Start Fake/ }).click();
   await page.getByLabel("Message the agent").fill("crash");
   await page.getByRole("button", { name: "Send prompt" }).click();
 
@@ -94,9 +94,9 @@ test("a lost local prompt response reconciles the same request after reload", as
   await page.goto("/");
   await page.getByRole("button", { name: "New session" }).click();
   const dialog = page.getByRole("dialog", { name: "New session" });
-  await dialog.getByLabel("Project").selectOption("e2e-project");
-  await dialog.getByLabel("Runtime").selectOption("fake");
-  await dialog.getByRole("button", { name: "Create session" }).click();
+  await expect(dialog.getByRole("button", { name: /Project Local repository/ })).toBeVisible();
+  await dialog.getByRole("radio", { name: /Fake/ }).check();
+  await dialog.getByRole("button", { name: /Start Fake/ }).click();
 
   await page.getByLabel("Message the agent").fill("complete this local task once");
   await page.getByRole("button", { name: "Send prompt" }).click();
@@ -131,7 +131,8 @@ test("a narrow phone shows verified update and rollback status", async ({ page }
   );
 
   await page.goto("/");
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByText("Updates", { exact: true }).click();
   const section = page.getByRole("region", { name: "Updates and recovery" });
   await expect(section.getByText("Previous release restored")).toBeVisible();
   await expect(section.getByText("aaaaaaaaaaaa")).toBeVisible();

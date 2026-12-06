@@ -91,6 +91,7 @@ export const createSessionRequestSchema = z
     projectId: nonEmpty,
     runtimeId: nonEmpty,
     nativeSessionId: nonEmpty.max(256).optional(),
+    resumeFieldworkId: nonEmpty.max(256).optional(),
     execution: cloudCreateSchema.optional(),
     codexExecution: codexExecutionSettingsSchema.optional(),
   })
@@ -98,6 +99,10 @@ export const createSessionRequestSchema = z
   .refine((input) => !input.codexExecution || (input.runtimeId === "codex" && !input.execution), {
     message: "Codex execution settings require a local Codex session",
     path: ["codexExecution"],
+  })
+  .refine((input) => !input.resumeFieldworkId || (input.nativeSessionId && !input.execution), {
+    message: "A retained Fieldwork session requires a local native conversation",
+    path: ["resumeFieldworkId"],
   });
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
 

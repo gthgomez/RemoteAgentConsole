@@ -1,5 +1,29 @@
 # Status
 
+## Quiet Precision
+
+The dashboard groups sessions by attention, activity, pin and recency. A session appears once in
+the main view. Search, filters and archives share the same implementation with the conversation
+sidebar. Names, pins and archives remain local to the browser. Unknown connection and Cloud
+delivery states are shown explicitly.
+
+New session chooses an agent, approved project and execution location. Resume session opens an
+existing Fieldwork record or attaches a selected native or Cloud conversation. Reattaching a
+mapped local conversation reuses its Fieldwork record and retained transcript. It does not
+synchronize external CLI turns written after Fieldwork detached. Setting changes remain scoped
+to the current native attachment.
+
+The Codex launcher shows requested preset semantics and effective permission confirmation remains
+in the active session. Fieldwork requests workspace write and on-request approvals for a new
+Codex session using the host default option. Codex supplies the approval reviewer. An existing
+Codex conversation reattaches read-only unless a client explicitly supplies another policy.
+The application keeps paid Cloud submission separate from creating a draft.
+
+Settings groups themes, animation, agent availability, browser-local defaults, authorized
+projects, connection, device management guidance, and managed update status. The Adaptive
+Liquid effort-first picker remains in the composer. Production activation and physical device
+acceptance are separate from repository integration.
+
 ## Adaptive Liquid candidate
 
 The composer opens a capability-driven effort picker first. Select the model name to open the searchable catalog. The picker supports touch and keyboard input and follows Fieldwork and system motion settings. The host checks a configuration revision before accepting a settings change or new prompt from a client that advertises revision support. Codex uses its paginated model catalog and keeps model and effort consistent when applying Default or Plan. Agent behavior, effective permissions, and the ACP runtimes' native modes retain their own semantics.

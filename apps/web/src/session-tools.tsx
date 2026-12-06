@@ -8,8 +8,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { codexExecutionLabel } from "./codex-launch-settings";
+import { codexExecutionLabel, permissionChoice } from "./codex-launch-settings";
 import { LiquidEffort } from "./liquid-effort";
+import { ChoiceRows } from "./session-selectors";
 import { client, errorMessage } from "./workspace";
 
 export type ObservedExecutionMode = { label: string | undefined };
@@ -149,43 +150,6 @@ function SelectorSurface({
   );
 }
 
-function ChoiceRows({
-  choices,
-  selected,
-  disabled,
-  onChange,
-}: {
-  choices: Selector["choices"];
-  selected?: string | undefined;
-  disabled: boolean;
-  onChange(value: string): void;
-}) {
-  return (
-    <ul className="selector-rows">
-      {choices.map(({ value, label, description }) => (
-        <li key={value}>
-          <button
-            type="button"
-            disabled={disabled}
-            aria-pressed={selected === value}
-            onClick={() => onChange(value)}
-          >
-            <span>
-              <strong>{label}</strong>
-              {description && <small>{description}</small>}
-            </span>
-            {selected === value && (
-              <span className="selector-check" aria-hidden="true">
-                ✓
-              </span>
-            )}
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 export function SessionTools({
   sessionId,
   runtimeId,
@@ -224,6 +188,10 @@ export function SessionTools({
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState<ChangeSessionControl["kind"]>();
+  const [fullAccessReview, setFullAccessReview] = useState<{
+    mode: number;
+    configuration: string | undefined;
+  }>();
   const [dismissedPrefix, setDismissedPrefix] = useState<string>();
   const revision = useRef(0);
   const changing = useRef(false);
@@ -327,6 +295,10 @@ export function SessionTools({
   }
 
   const mode = controls?.mode;
+  const fullReviewCurrent =
+    fullAccessReview &&
+    fullAccessReview.mode === mode?.revision &&
+    fullAccessReview.configuration === controls?.configurationRevision;
   const nativeModeLabel = selectedLabel(mode);
   const effectiveLabel = controls?.codexExecution
     ? codexExecutionLabel(controls.codexExecution)
@@ -373,6 +345,7 @@ export function SessionTools({
   }
 
   function open(next: Panel, event: MouseEvent<HTMLButtonElement>) {
+    setFullAccessReview(undefined);
     if (surface?.anchor === event.currentTarget) {
       setSurface(undefined);
       return;
@@ -694,13 +667,60 @@ export function SessionTools({
                 <strong>{effectiveLabel ?? "Unconfirmed"}</strong>
               </p>
               <ChoiceRows
-                choices={mode.choices}
+                choices={
+                  runtimeId === "codex"
+                    ? mode.choices.map(({ value, label, description }) =>
+                        permissionChoice(value, label, description),
+                      )
+                    : mode.choices
+                }
                 selected={mode.current}
                 disabled={unavailable}
-                onChange={(value) =>
-                  void update({ kind: "mode", value, expectedRevision: mode.revision })
-                }
+                onChange={(value) => {
+                  if (runtimeId === "codex" && value === "full" && mode.current !== "full") {
+                    setFullAccessReview({
+                      mode: mode.revision,
+                      configuration: controls?.configurationRevision,
+                    });
+                    return;
+                  }
+                  setFullAccessReview(undefined);
+                  void update({ kind: "mode", value, expectedRevision: mode.revision });
+                }}
               />
+              {fullAccessReview && (
+                <div className="selector-details">
+                  <p>
+                    Full access allows commands and file writes with the host account’s permissions.
+                  </p>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={unavailable || !fullReviewCurrent}
+                    onClick={() => {
+                      if (!fullReviewCurrent) return;
+                      setFullAccessReview(undefined);
+                      void update({
+                        kind: "mode",
+                        value: "full",
+                        expectedRevision: fullAccessReview.mode,
+                      });
+                    }}
+                  >
+                    Confirm full access
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet-action"
+                    onClick={() => setFullAccessReview(undefined)}
+                  >
+                    Cancel
+                  </button>
+                  {!fullReviewCurrent && (
+                    <p role="status">Permissions changed. Choose Full access again to review.</p>
+                  )}
+                </div>
+              )}
               {controls?.codexExecution && (
                 <details className="selector-details">
                   <summary>Technical details</summary>

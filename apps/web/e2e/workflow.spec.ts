@@ -187,9 +187,9 @@ test("creates a session, streams activity, responds to permission, and restores 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Your sessions" })).toBeVisible();
   await page.getByRole("button", { name: "New session" }).click();
-  await page.getByLabel("Project").selectOption("project-1");
-  await page.getByLabel("Runtime").selectOption("runtime-a");
-  await page.getByRole("button", { name: "Create session" }).click();
+  const launcher = page.getByRole("dialog", { name: "New session" });
+  await launcher.getByRole("radio").first().check();
+  await launcher.getByRole("button", { name: /^Start / }).click();
   const composer = page.getByLabel("Message the agent");
   await composer.click();
   await composer.pressSequentially("Review this project");

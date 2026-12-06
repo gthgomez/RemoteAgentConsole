@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { PairingAuthService } from "../src/auth/device-auth.js";
 import { SQLiteHostStore } from "../src/store.js";
+import { hostFixtureEnvironment } from "./fixture-environment.js";
 
 const hostRoot = fileURLToPath(new URL("..", import.meta.url));
 const serverEntry = fileURLToPath(new URL("../src/server.ts", import.meta.url));
@@ -57,8 +58,7 @@ describe("production host static app", () => {
     const missingExecutable = join(directory, "missing-cli");
     const child = spawn(process.execPath, ["--import", "tsx", serverEntry], {
       cwd: hostRoot,
-      env: {
-        ...process.env,
+      env: hostFixtureEnvironment({
         RAC_HOST_PORT: String(port),
         RAC_HOST_DATABASE_PATH: databasePath,
         RAC_CODEX_EXECUTABLE: missingExecutable,
@@ -66,7 +66,7 @@ describe("production host static app", () => {
         RAC_OPENCODE_EXECUTABLE: missingExecutable,
         RAC_PROJECTS_JSON: "[]",
         RAC_WEB_DIST_PATH: webRoot,
-      },
+      }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     children.push(child);

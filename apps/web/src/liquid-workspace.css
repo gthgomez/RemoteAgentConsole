@@ -107,7 +107,7 @@
   padding-inline: 0.4rem;
 }
 .model-entry,
-.choice-surface .selector-rows button {
+:is(.choice-surface, .qp-permissions) .selector-rows button {
   inline-size: 100%;
   display: flex;
   align-items: center;
@@ -123,10 +123,10 @@
   overflow-wrap: anywhere;
 }
 .model-entry:hover,
-.choice-surface .selector-rows button:hover {
+:is(.choice-surface, .qp-permissions) .selector-rows button:hover {
   background: var(--background);
 }
-.choice-surface .selector-rows button[aria-pressed="true"] {
+:is(.choice-surface, .qp-permissions) .selector-rows button[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent) 11%, var(--surface));
 }
 .model-entry {
@@ -141,7 +141,7 @@
 .selector-rows strong {
   font-weight: 550;
 }
-.choice-surface .selector-rows small {
+:is(.choice-surface, .qp-permissions) .selector-rows small {
   display: block;
   color: var(--muted);
   margin-block-start: 0.15rem;

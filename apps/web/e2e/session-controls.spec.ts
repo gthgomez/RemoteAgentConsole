@@ -1,4 +1,79 @@
 import { expect, test } from "@playwright/test";
+import { expectedConfigurationRevisionHeader } from "@remote-agent-console/contracts";
+
+test("full access confirmation expires when the attachment configuration changes", async ({
+  page,
+}) => {
+  const session = {
+    id: "authority",
+    nativeSessionId: "native-authority",
+    machineId: "QA",
+    projectId: "project",
+    runtimeId: "codex",
+    status: "idle",
+    createdAt: "2026-12-06T12:00:00.000Z",
+    updatedAt: "2026-12-06T12:00:00.000Z",
+    activeTurnId: null,
+  };
+  let configuration = "a".repeat(64);
+  let mode = "read-only";
+  const writes: string[] = [];
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) =>
+      typeof input === "string" && input.endsWith("/authority/events")
+        ? Promise.resolve(
+            new Response(new ReadableStream(), {
+              headers: { "content-type": "text/event-stream" },
+            }),
+          )
+        : original(input, init);
+  });
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/projects"))
+      return route.fulfill({ json: { projects: [{ id: "project", displayName: "QA" }] } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes: [] } });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions: [session] } });
+    if (path.endsWith("/controls")) {
+      if (request.method() === "PUT") {
+        writes.push(request.headers()[expectedConfigurationRevisionHeader] ?? "");
+        mode = request.postDataJSON().value;
+      }
+      return route.fulfill({
+        json: {
+          commands: [],
+          configurationRevision: configuration,
+          mode: {
+            current: mode,
+            revision: 0,
+            choices: [
+              { value: "read-only", label: "Read-only" },
+              { value: "full", label: "Full access" },
+            ],
+          },
+        },
+      });
+    }
+    return route.fulfill({ json: { session } });
+  });
+  await page.goto("/sessions/authority");
+  await page.getByRole("button", { name: "Permissions: Read-only" }).click();
+  const panel = page.getByRole("dialog", { name: "Permissions" });
+  const full = panel.getByRole("button", { name: "Full access", exact: true });
+  await full.click();
+  const confirm = panel.getByRole("button", { name: "Confirm full access" });
+  await expect(confirm).toBeEnabled();
+  configuration = "b".repeat(64);
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(confirm).toBeDisabled();
+  expect(writes).toHaveLength(0);
+  await full.click();
+  await confirm.click();
+  await expect(page.getByRole("button", { name: "Permissions: Full access" })).toBeVisible();
+  expect(writes).toEqual([configuration]);
+});
 
 test("shows confirmed model and effort and inserts an advertised slash command", async ({
   page,

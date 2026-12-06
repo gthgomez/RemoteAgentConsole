@@ -1,3 +1,4 @@
+import type { SessionSummary } from "@remote-agent-console/client-sdk";
 import {
   type CloudCreate,
   type CloudDiscovery,
@@ -134,7 +135,7 @@ function CloudSettingsFields({
   );
 }
 
-function useCloudProject(projectId: string) {
+function useCloudProject(projectId: string, online = true) {
   const [project, setProject] = useState<CloudProject>();
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -143,6 +144,7 @@ function useCloudProject(projectId: string) {
     const controller = new AbortController();
     setProject(undefined);
     setError("");
+    if (!online) return;
     void client.getCloudProject(projectId, controller.signal).then(
       (result) => {
         if (!controller.signal.aborted) setProject(result);
@@ -153,48 +155,27 @@ function useCloudProject(projectId: string) {
       },
     );
     return () => controller.abort();
-  }, [projectId, retry]);
+  }, [online, projectId, retry]);
   return { project, error, retry: () => setRetry((value) => value + 1) };
 }
 
 export function CloudCreation({
   projectId,
+  online,
   pending,
   error,
   onCreate,
 }: {
   projectId: string;
+  online: boolean;
   pending: boolean;
   error: string;
   onCreate(input: CloudCreate): void;
 }) {
-  const check = useCloudProject(projectId);
+  const check = useCloudProject(projectId, online);
   const [branch, setBranch] = useState<string>();
   const [settings, setSettings] = useState<CloudSettings>({});
-  const [browse, setBrowse] = useState(false);
-  const [sessions, setSessions] = useState<CloudDiscovery["sessions"]>();
-  const [selected, setSelected] = useState("");
-  const [listError, setListError] = useState("");
   const [branchError, setBranchError] = useState("");
-  const available = check.project?.available === true;
-
-  useEffect(() => {
-    if (!available || !browse) return;
-    const controller = new AbortController();
-    setSessions(undefined);
-    setListError("");
-    void client.getCloudSessions(projectId, controller.signal).then(
-      (result) => {
-        if (!controller.signal.aborted) setSessions(result.sessions);
-      },
-      (reason) => {
-        if (!controller.signal.aborted)
-          setListError(errorMessage(reason, "Could not list cloud sessions."));
-      },
-    );
-    return () => controller.abort();
-  }, [available, browse, projectId]);
-
   const project = check.project;
   if (!project?.available) {
     return (
@@ -226,10 +207,6 @@ export function CloudCreation({
       onSubmit={(event) => {
         event.preventDefault();
         if (pending) return;
-        if (browse && selected) {
-          onCreate({ location: "cloud", sessionId: selected });
-          return;
-        }
         const value = cloudBranchSchema.safeParse(selectedBranch.trim());
         if (!value.success) {
           setBranchError("Enter an existing GitHub branch.");
@@ -256,103 +233,243 @@ export function CloudCreation({
           Cloud requirements and pricing
         </a>
       </p>
-      <button
-        type="button"
-        className="secondary browse-sessions"
+      <label>
+        Base branch
+        <input
+          type="text"
+          className="cloud-branch"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          maxLength={160}
+          value={selectedBranch}
+          disabled={pending}
+          aria-invalid={Boolean(branchError)}
+          aria-describedby={branchError ? "cloud-branch-error" : "cloud-branch-help"}
+          onChange={(event) => {
+            setBranch(event.currentTarget.value);
+            setBranchError("");
+          }}
+        />
+      </label>
+      <p className="field-help" id="cloud-branch-help">
+        {project.branch
+          ? "Choose a branch that already exists on GitHub."
+          : "Choose an existing GitHub branch explicitly."}
+      </p>
+      {branchError && (
+        <p className="error-banner" id="cloud-branch-error" role="alert">
+          {branchError}
+        </p>
+      )}
+      {project.dirty && (
+        <p className="notice">
+          Some local changes or commits may be absent from the selected branch.
+        </p>
+      )}
+      <CloudSettingsFields
+        settings={settings}
+        models={project.models}
         disabled={pending}
-        aria-expanded={browse}
-        onClick={() => {
-          setBrowse(!browse);
-          setSelected("");
-        }}
-      >
-        {browse ? "Hide cloud sessions" : "Browse existing cloud sessions"}
-      </button>
-      {browse && (
-        <div className="native-sessions">
-          {listError ? (
-            <p className="error-banner" role="alert">
-              {listError}
-            </p>
-          ) : !sessions ? (
-            <p role="status">Loading cloud sessions…</p>
-          ) : sessions.length === 0 ? (
-            <p>No cloud sessions found for this repository.</p>
-          ) : (
-            <label>
-              Cloud session
-              <select
-                value={selected}
-                onChange={(event) => setSelected(event.currentTarget.value)}
-                disabled={pending}
-              >
-                <option value="">Start a cloud draft</option>
-                {sessions.map(({ id, state }) => (
-                  <option key={id} value={id}>
-                    {cloudStateText(state)} · {id}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+        onChange={setSettings}
+      />
+      <p className="field-help">
+        Requested settings apply to the next task. The cloud summary leaves the values used
+        unconfirmed.
+      </p>
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="qp-inline-actions">
+        <button type="submit" className="primary" disabled={pending}>
+          {pending ? "Opening…" : "Create cloud draft"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function CloudResume({
+  projectId,
+  sessions,
+  online,
+  pending,
+  error,
+  onCreate,
+  onOpen,
+}: {
+  projectId: string;
+  sessions: SessionSummary[];
+  online: boolean;
+  pending: boolean;
+  error: string;
+  onCreate(input: CloudCreate): void;
+  onOpen(id: string): void;
+}) {
+  const check = useCloudProject(projectId, online);
+  const [remote, setRemote] = useState<CloudDiscovery["sessions"]>();
+  const [listError, setListError] = useState("");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState("");
+  const [retry, setRetry] = useState(0);
+  const available = online && check.project?.available === true;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry requests another cloud inventory.
+  useEffect(() => {
+    setRemote(undefined);
+    setListError("");
+    if (!available) return;
+    const controller = new AbortController();
+    void client.getCloudSessions(projectId, controller.signal).then(
+      (result) => {
+        if (!controller.signal.aborted) setRemote(result.sessions);
+      },
+      (reason) => {
+        if (!controller.signal.aborted)
+          setListError(errorMessage(reason, "Could not list cloud sessions."));
+      },
+    );
+    return () => controller.abort();
+  }, [available, projectId, retry]);
+
+  const managed = sessions.filter((session) => session.projectId === projectId && session.cloud);
+  const ownedIds = new Set(managed.map((session) => session.nativeSessionId));
+  const choices = [
+    ...managed
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((session) => ({
+        key: `fieldwork:${session.id}`,
+        id: session.id,
+        title: session.title || session.cloud?.repository || "Cloud session",
+        label: session.cloud?.deliveryUnconfirmed
+          ? "Delivery unconfirmed"
+          : session.cloud
+            ? cloudStateText(session.cloud.state)
+            : "",
+        source: "Fieldwork",
+        updatedAt: session.updatedAt,
+      })),
+    ...(available ? (remote ?? []) : [])
+      .filter((session) => !ownedIds.has(session.id))
+      .map((session) => ({
+        key: `remote:${session.id}`,
+        id: session.id,
+        title: session.id,
+        label: cloudStateText(session.state),
+        source: "Command Code Cloud",
+        updatedAt: undefined,
+      })),
+  ].filter((session) =>
+    `${session.title} ${session.label} ${session.source}`
+      .toLocaleLowerCase()
+      .includes(query.trim().toLocaleLowerCase()),
+  );
+  const choice = choices.find(({ key }) => key === selected);
+  return (
+    <form
+      className="qp-resume"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!choice || pending) return;
+        if (choice.source === "Fieldwork") onOpen(choice.id);
+        else if (online) onCreate({ location: "cloud", sessionId: choice.id });
+      }}
+    >
+      <label className="qp-search-label">
+        <span className="sr-only">Find a conversation</span>
+        <input
+          type="search"
+          value={query}
+          placeholder="Find a conversation"
+          onChange={(event) => setQuery(event.currentTarget.value)}
+        />
+      </label>
+      {check.project?.available === false && (
+        <p className="notice" role="status">
+          {check.project.reason}
+        </p>
+      )}
+      {check.error && (
+        <p className="error-banner" role="alert">
+          {check.error}
+        </p>
+      )}
+      {(check.error || check.project?.available === false) && (
+        <button type="button" className="quiet-action" onClick={check.retry}>
+          Check again
+        </button>
+      )}
+      {available && listError && (
+        <div>
+          <p className="error-banner" role="alert">
+            {listError}
+          </p>
+          <button
+            type="button"
+            className="quiet-action"
+            onClick={() => setRetry((value) => value + 1)}
+          >
+            Retry discovery
+          </button>
         </div>
       )}
-      {!selected && (
-        <>
-          <label>
-            Base branch
+      {online && !check.error && !check.project && (
+        <p className="field-help" role="status">
+          Checking cloud setup…
+        </p>
+      )}
+      {available && !remote && !listError && (
+        <p className="field-help" role="status">
+          Loading cloud sessions…
+        </p>
+      )}
+      <fieldset className="qp-choice-list" disabled={pending}>
+        <legend className="sr-only">Conversations</legend>
+        {choices.map((session) => (
+          <label key={session.key} className="qp-choice qp-conversation">
             <input
-              type="text"
-              className="cloud-branch"
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              maxLength={160}
-              value={selectedBranch}
-              disabled={pending}
-              aria-invalid={Boolean(branchError)}
-              aria-describedby={branchError ? "cloud-branch-error" : "cloud-branch-help"}
-              onChange={(event) => {
-                setBranch(event.currentTarget.value);
-                setBranchError("");
-              }}
+              type="radio"
+              name="resume-cloud"
+              checked={selected === session.key}
+              onChange={() => setSelected(session.key)}
             />
+            <span>
+              <strong>{session.title}</strong>
+              <small>
+                {session.source} · {online ? session.label : `Last known: ${session.label}`}
+                {session.updatedAt && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <time dateTime={session.updatedAt}>
+                      {formatDate.format(new Date(session.updatedAt))}
+                    </time>
+                  </>
+                )}
+              </small>
+            </span>
           </label>
-          <p className="field-help" id="cloud-branch-help">
-            {project.branch
-              ? "Choose a branch that already exists on GitHub."
-              : "Choose an existing GitHub branch explicitly."}
-          </p>
-          {branchError && (
-            <p className="error-banner" id="cloud-branch-error" role="alert">
-              {branchError}
-            </p>
-          )}
-          {project.dirty && (
-            <p className="notice">
-              Some local changes or commits may be absent from the selected branch.
-            </p>
-          )}
-          <CloudSettingsFields
-            settings={settings}
-            models={project.models}
-            disabled={pending}
-            onChange={setSettings}
-          />
-          <p className="field-help">
-            Requested settings apply to the next task. The cloud summary leaves the values used
-            unconfirmed.
-          </p>
-        </>
+        ))}
+      </fieldset>
+      {choices.length === 0 && remote && (
+        <p className="field-help">
+          {query
+            ? "No conversations match your search."
+            : "No cloud sessions found for this repository."}
+        </p>
       )}
       {error && (
         <p className="error-banner" role="alert">
           {error}
         </p>
       )}
-      <button type="submit" className="primary create-submit" disabled={pending}>
-        {pending ? "Opening…" : selected ? "Open cloud session" : "Create cloud draft"}
-      </button>
+      <div className="qp-inline-actions">
+        <button type="submit" className="primary" disabled={pending || !choice}>
+          {pending ? "Opening…" : "Open cloud session"}
+        </button>
+      </div>
     </form>
   );
 }

@@ -354,6 +354,165 @@ describe("host API", () => {
     }
   });
 
+  it("reattaches the selected native conversation in place and fences overlapping requests", async () => {
+    const controls = {
+      commands: [],
+      model: { current: "same-model", choices: [{ value: "same-model", label: "Same model" }] },
+    };
+    const changed = vi.fn(async () => controls);
+    const { app, store, supervisor } = harness({
+      getControls: () => controls,
+      setControl: changed,
+    });
+    const original = supervisor.createSession;
+    const list = supervisor.runtimes;
+    supervisor.runtimes = async () =>
+      (await list()).map((runtime) => ({ ...runtime, id: "codex" }));
+    let release = () => {};
+    let started = () => {};
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const attach = vi.fn(async (input: Parameters<typeof original>[0]) => {
+      if (input.retainHistory) {
+        started();
+        await paused;
+      }
+      return {
+        ...(await original(input)),
+        nativeSessionId: "native-thread",
+        close: async () => {},
+      };
+    });
+    supervisor.createSession = attach;
+    const resume = (
+      requestId: string,
+      nativeSessionId = "native-thread",
+      resumeFieldworkId?: string,
+      modern = true,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        headers: { [cloudHeader]: "1", ...(modern && { [sessionConfigurationHeader]: "1" }) },
+        payload: {
+          requestId,
+          nativeSessionId,
+          projectId: "project-1",
+          runtimeId: "codex",
+          resumeFieldworkId,
+        },
+      });
+    try {
+      const initial = await resume("first");
+      expect(initial.statusCode).toBe(201);
+      const id = initial.json().session.id;
+      const staleCallback = attach.mock.calls[0]?.[0].onEvent;
+      const controlUrl = `/api/v1/sessions/${id}/controls`;
+      const controlHeaders = { [sessionConfigurationHeader]: "1" };
+      const before = (await app.inject({ url: controlUrl, headers: controlHeaders })).json();
+      expect(before.configurationRevision).toBeTruthy();
+      const originalRecord = store.sessions.get(id);
+      if (!originalRecord) throw new Error("Missing original Fieldwork session");
+      store.sessions.set("legacy-copy", {
+        summary: { ...originalRecord.summary, id: "legacy-copy", title: "Older transcript" },
+        runtimeSession: null,
+      });
+      expect(
+        (await resume("different-fieldwork-record", "native-thread", "legacy-copy")).statusCode,
+      ).toBe(409);
+      expect((await resume("wrong-fieldwork-record", "native-thread", "missing")).statusCode).toBe(
+        404,
+      );
+      expect((await resume("already-open")).json().session.id).toBe(id);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(
+        (await app.inject({ method: "POST", url: `/api/v1/sessions/${id}/disconnect` })).statusCode,
+      ).toBe(204);
+      originalRecord.modeRevisionRequired = true;
+      const reopening = resume("reattach", "native-thread", id);
+      try {
+        await entered;
+        const overlap = await resume("second-device");
+        expect(overlap.statusCode).toBe(409);
+        expect(overlap.json().error.code).toBe("resume_pending");
+      } finally {
+        release();
+      }
+      const result = await reopening;
+      expect(result.statusCode).toBe(201);
+      expect(result.json().session).toMatchObject({
+        id,
+        nativeSessionId: "native-thread",
+        status: "idle",
+      });
+      expect(store.sessions.size).toBe(2);
+      expect(originalRecord.modeRevisionRequired).toBeUndefined();
+      expect(
+        store.events.get(id)?.filter(({ eventType }) => eventType === "session.created"),
+      ).toHaveLength(1);
+      expect(attach).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sessionId: id,
+          retainHistory: true,
+          codexExecution: {
+            sandbox: "read-only",
+            approvalPolicy: "never",
+            approvalReviewer: "user",
+          },
+        }),
+      );
+      const after = (await app.inject({ url: controlUrl, headers: controlHeaders })).json();
+      expect(after.configurationRevision).not.toBe(before.configurationRevision);
+      const change = (revision?: string) =>
+        app.inject({
+          method: "PUT",
+          url: controlUrl,
+          headers: revision
+            ? { ...controlHeaders, [expectedConfigurationRevisionHeader]: revision }
+            : {},
+          payload: { kind: "model", value: "same-model" },
+        });
+      expect((await change(before.configurationRevision)).json().error.code).toBe(
+        "stale_configuration",
+      );
+      expect((await change()).json().error.code).toBe("stale_configuration");
+      expect(changed).not.toHaveBeenCalled();
+      expect((await change(after.configurationRevision)).statusCode).toBe(200);
+      staleCallback?.({ eventType: "session.error", payload: { message: "Late disconnect" } });
+      expect(originalRecord.runtimeSession?.nativeSessionId).toBe("native-thread");
+      expect(originalRecord.summary.status).toBe("idle");
+      expect((await resume("reattach", "native-thread", id)).json()).toEqual(result.json());
+      expect(
+        (await resume("old-client", "native-thread", undefined, false)).json().error.code,
+      ).toBe("client_update_required");
+      expect((await resume("different-native-id", "wrong-thread")).statusCode).toBe(502);
+      expect(
+        [...store.sessions.values()].find(
+          ({ summary }) => ![id, "legacy-copy"].includes(summary.id),
+        )?.runtimeSession,
+      ).toBeNull();
+      expect(
+        (await app.inject({ method: "POST", url: `/api/v1/sessions/${id}/disconnect` })).statusCode,
+      ).toBe(204);
+      const legacy = await resume("legacy-shape", "native-thread", undefined, false);
+      expect(legacy.statusCode).toBe(201);
+      expect(legacy.json().session.id).not.toBe(id);
+      const legacyPrompt = await app.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${legacy.json().session.id}/prompts`,
+        payload: { requestId: "legacy-turn", text: "Continue the native conversation" },
+      });
+      expect(legacyPrompt.statusCode).toBe(202);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
   it("keeps session and runtime payloads readable by a pre-Fieldwork client", async () => {
     const { app, store, supervisor } = harness();
     const original = supervisor.runtimes;
