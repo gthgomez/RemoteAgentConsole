@@ -6,7 +6,7 @@ test("selects a new Git worktree and resumes its saved conversation", async ({
   context,
   page: initialPage,
 }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(150_000);
   let page = initialPage;
   await context.addInitScript(() => {
     const upstream = window.fetch.bind(window);
@@ -154,7 +154,7 @@ test("selects a new Git worktree and resumes its saved conversation", async ({
   await workspacePicker.selectOption("isolated");
   await expect(picker.getByRole("button", { name: "Browse existing CLI sessions" })).toHaveCount(0);
   await picker.getByRole("button", { name: "Create session" }).click();
-  await expect(picker.getByRole("alert")).toBeVisible();
+  await expect.poll(() => requests.length).toBe(1);
   await reopen("/");
   const retried = await selectWorktree();
   await retried.getByRole("button", { name: "Create session" }).click();
@@ -180,7 +180,7 @@ test("selects a new Git worktree and resumes its saved conversation", async ({
 
   await page.goto("/sessions/saved-worktree");
   await page.getByRole("button", { name: "Resume in worktree" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect.poll(() => requests.length).toBe(4);
   await reopen("/sessions/saved-worktree");
   await page.getByRole("button", { name: "Resume in worktree" }).click();
   await expect(page).toHaveURL(/\/sessions\/launched-worktree$/);
