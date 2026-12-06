@@ -8,6 +8,7 @@ import type {
 } from "@remote-agent-console/contracts";
 import type { RuntimeAdapter } from "@remote-agent-console/runtime-core";
 import { createFakeRuntimeSupervisor } from "./fake-runtime.js";
+import { withoutFieldworkEnvironment } from "./fieldwork-environment.js";
 import type { HostProject } from "./index.js";
 import type { RuntimeSessionPort, RuntimeSupervisorPort } from "./ports.js";
 import { codexCapabilities, createCodexAdapter } from "./runtime-codex.js";
@@ -52,6 +53,10 @@ function authentication(id: string, status: string | undefined) {
 
 export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): RuntimeSupervisorPort {
   const env = options.env ?? process.env;
+  const childEnv = withoutFieldworkEnvironment(env);
+  // The install root locates the supervised request command. It grants no host launch rights.
+  if (env.RAC_FIELDWORK_INSTALL_ROOT)
+    childEnv.RAC_FIELDWORK_INSTALL_ROOT = env.RAC_FIELDWORK_INSTALL_ROOT;
   const projects = new Map(options.projects.map((project) => [project.id, project]));
   const projectPaths = Object.fromEntries(options.projects.map(({ id, path }) => [id, path]));
   const adapterFactory = options.adapterFactory ?? createAcpRuntimeAdapter;
@@ -88,7 +93,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   const summaries = definitions.map(
     ({ id, displayName, executable, ...definition }): RuntimeSummary => {
       const launch = resolveRuntimeLaunch(id, env, executable);
-      const output = queryRuntime(launch, ["--version"], env);
+      const output = queryRuntime(launch, ["--version"], childEnv);
       if (!launch || !output) return { id, displayName, installed: false, capabilities: null };
       const version =
         id === "command-code"
@@ -97,13 +102,13 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       adapters.set(
         id,
         id === "codex"
-          ? createCodexAdapter(launch, env, projectPaths)
+          ? createCodexAdapter(launch, childEnv, projectPaths)
           : adapterFactory({
               id,
               displayName,
               command: launch.command,
               args: [...launch.args, "acp"],
-              env,
+              env: childEnv,
               projects: projectPaths,
             }),
       );
@@ -115,7 +120,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         capabilities: id === "codex" ? codexCapabilities : acpCapabilities,
         authentication:
           "auth" in definition
-            ? authentication(id, queryRuntime(launch, [...definition.auth], env))
+            ? authentication(id, queryRuntime(launch, [...definition.auth], childEnv))
             : "unknown",
       };
     },

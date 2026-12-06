@@ -34,7 +34,7 @@ RAC_PROJECTS_JSON='[{"id":"demo","displayName":"Demo project","path":"/home/me/c
 
 `pnpm dev` starts the authenticated host and Vite PWA. The host listens on `127.0.0.1:4318`; Vite serves the PWA and proxies `/api` to it. An interactive host prints a one-time pairing code at startup. The Windows background launcher issues codes with its separate Pair command. Paired credentials stay in IndexedDB, and project paths stay on the host.
 
-For browser E2E only, use `pnpm --filter @remote-agent-console/host dev:test` to start the isolated unauthenticated test host. Do not expose that test host to a network.
+`pnpm --filter @remote-agent-console/web test:e2e` starts an isolated browser fixture with in-memory state, fake agents, and a per-run access key. The fixture is separate from the authenticated development and managed hosts.
 
 The production host serves the built PWA from the same loopback service after `pnpm build`; start it with `pnpm --filter @remote-agent-console/host start`. See [the host guide](apps/host/README.md) and [private Tailscale Serve runbook](docs/runbooks/tailscale-serve.md) for configuration and phone access.
 

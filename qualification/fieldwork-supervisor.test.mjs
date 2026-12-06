@@ -90,6 +90,65 @@ function close(listener) {
   return new Promise((done, fail) => listener.close((error) => (error ? fail(error) : done())));
 }
 
+test("the Windows launcher removes inherited database settings and protects its fixture host", {
+  skip: process.platform !== "win32",
+  timeout: 60_000,
+}, async () => {
+  const parent = realpathSync(resolve(process.env.RAC_SUPERVISOR_FIXTURE_ROOT ?? tmpdir()));
+  const workspace = mkdtempSync(join(parent, "fieldwork-launcher-environment-"));
+  const data = join(workspace, "data");
+  const inheritedControl = join(workspace, "inherited-control");
+  const witness = join(inheritedControl, "host.json");
+  const overriddenDatabase = join(workspace, "overridden.sqlite");
+  const launcher = fileURLToPath(new URL("../scripts/fieldwork.ps1", import.meta.url));
+  const listener = await reservePort();
+  const port = String(listener.address().port);
+  await close(listener);
+  write(witness, "Synthetic inherited readiness");
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^RAC_/i.test(key)),
+  );
+  const absentRuntime = join(workspace, "agent-not-installed.exe");
+  Object.assign(environment, {
+    RAC_CONTROL_DIRECTORY: inheritedControl,
+    RAC_HOST_DATABASE_PATH: overriddenDatabase,
+    RAC_HOST_PORT: "4318",
+    RAC_PROJECTS_JSON: "invalid inherited project configuration",
+    RAC_CODEX_EXECUTABLE: absentRuntime,
+    RAC_OPENCODE_EXECUTABLE: absentRuntime,
+    RAC_COMMAND_CODE_EXECUTABLE: absentRuntime,
+    RAC_COMMAND_CODE_CLOUD_EXECUTABLE: absentRuntime,
+  });
+  const launch = (action) =>
+    run(
+      "pwsh.exe",
+      ["-NoProfile", "-File", launcher, action, "-DataDirectory", data, "-Port", port],
+      { env: environment, windowsHide: true, timeout: 35_000 },
+    );
+  try {
+    await launch("Start");
+    const origin = `http://127.0.0.1:${port}`;
+    const ready = JSON.parse(readFileSync(join(data, "host.json"), "utf8"));
+    assert.equal(ready.port, Number(port));
+    const health = await fetch(`${origin}/api/v1/health`, { headers: { Connection: "close" } });
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: "ok" });
+    const projects = await fetch(`${origin}/api/v1/projects`, { headers: { Connection: "close" } });
+    assert.equal(projects.status, 401);
+    await projects.body?.cancel();
+    assert.ok(existsSync(join(data, "host.sqlite")));
+    assert.equal(existsSync(overriddenDatabase), false);
+    assert.equal(readFileSync(witness, "utf8"), "Synthetic inherited readiness");
+  } finally {
+    if (existsSync(join(data, "host.json"))) await launch("Stop");
+    assert.equal(existsSync(join(data, "host.json")), false);
+    const owned = realpathSync(workspace);
+    assert.equal(owned, workspace);
+    assert.equal(dirname(owned), parent);
+    rmSync(owned, { recursive: true });
+  }
+});
+
 test("an exited Windows launcher is complete while its detached child retains inherited handles", {
   skip: process.platform !== "win32",
   timeout: 30_000,

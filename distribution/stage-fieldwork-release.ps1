@@ -165,8 +165,12 @@ foreach ($name in ($tracked | Sort-Object -CaseSensitive)) {
     if ($archived.Contains($name)) { $sourceHashes[$name] = Get-Sha256 (Join-Path $release $name) }
 }
 
+$inheritedFieldwork = @(Get-ChildItem Env: | Where-Object Name -Match '^(?:RAC_|VITE_API_BASE_URL$)')
 Push-Location -LiteralPath $release
 try {
+    foreach ($entry in $inheritedFieldwork) {
+        Remove-Item -LiteralPath ('Env:' + $entry.Name) -ErrorAction SilentlyContinue
+    }
     $packageManager = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).packageManager
     if ($packageManager -notmatch '^pnpm@([0-9]+\.[0-9]+\.[0-9]+)$') {
         throw 'The staged checkout must specify an exact pnpm version.'
@@ -182,6 +186,9 @@ try {
     Invoke-Checked $pnpm @('verify')
     Invoke-Checked $pnpm @('build')
 } finally {
+    foreach ($entry in $inheritedFieldwork) {
+        [Environment]::SetEnvironmentVariable($entry.Name, $entry.Value, 'Process')
+    }
     Pop-Location
 }
 if (!(Test-Path -LiteralPath (Join-Path $release $webRelative) -PathType Leaf)) {

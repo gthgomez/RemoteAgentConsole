@@ -1,6 +1,15 @@
 import { expect, test } from "@playwright/test";
 import type { EventEnvelope } from "@remote-agent-console/contracts";
 
+test("the browser fixture rejects requests without its per-run key", async ({
+  baseURL,
+  request,
+}) => {
+  const guest = await fetch(new URL("/api/v1/health", baseURL));
+  expect(guest.status).toBe(401);
+  expect((await request.get("/api/v1/health")).ok()).toBe(true);
+});
+
 test("creates a session, streams activity, responds to permission, and restores it after refresh", async ({
   page,
 }) => {

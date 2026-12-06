@@ -14,6 +14,7 @@ import {
   cloudRepositorySchema,
   cloudStateSchema,
 } from "@remote-agent-console/contracts";
+import { withoutFieldworkEnvironment } from "./fieldwork-environment.js";
 import { type Launch, resolveRuntimeLaunch } from "./runtime-launch.js";
 import type { HostProject } from "./store.js";
 
@@ -161,7 +162,7 @@ function explain(result: Result): CloudError {
 
 function gitEnvironment(env: NodeJS.ProcessEnv) {
   const filtered = Object.fromEntries(
-    Object.entries(env).filter(
+    Object.entries(withoutFieldworkEnvironment(env)).filter(
       ([key]) =>
         !/^GIT_(?:DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG(?:_.*)?|SSH(?:_.*)?)$/i.test(
           key,

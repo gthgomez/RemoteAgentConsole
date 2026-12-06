@@ -184,6 +184,37 @@ It reads the same journal and resumes the owned installation.
 node $supervisor recover $installation
 ```
 
+### Stale readiness with a live listener
+
+If a port is accepting connections and the readiness record names a different process or port,
+the supervisor cannot establish ownership. Keep the listener running while local work is active.
+Neither the launcher nor the supervisor should infer an owner from a stale record.
+
+Perform recovery from a local owner terminal started outside Fieldwork. Schedule an idle window
+and pause entry through the affected private route if other clients can start work. Verify the
+current release HTML against its staged manifest, the exact loopback listener PID and Windows
+account, and zero active local turns and pending approvals. Take a consistent SQLite backup
+through the SQLite backup API while keeping the original data directory and project allowlist.
+Record session, turn and device counts without exporting pairing material.
+
+Once the owner has settled the identified listener and the port is free, the running supervisor
+can quarantine the stale readiness record and restart the current release. If the worker has
+exited, use the installed supervisor's existing `recover` command. Verify the fresh readiness
+record, normal supervisor status, retained session and device records, and the same private HTTPS
+route. Keep the backup through activation and confirm the existing phone pairing afterward.
+Authorize the staged upgrade only after recovery.
+
+### Development and fixture separation
+
+A managed launch is explicit and binds its control directory and database together. An ordinary
+development host rejects inherited managed settings before it opens SQLite. The launcher requires
+an explicit managed data directory, and Start, Stop and Pair verify the release and port for that
+installation. Existing readiness records are retained for recovery. Host subprocesses receive
+platform and runtime environment settings, plus the installation root needed for the supervised
+update-request command. Playwright starts an in-memory browser fixture with fake agents, separate
+loopback ports and a per-run access key. Give disposable host fixtures their own data directories
+and ports.
+
 The install root and authorization files belong to the local Windows owner. A harness with full
 access under that account has the same filesystem rights as the owner. Keep ordinary development
 in separate checkouts and give full access only to work that needs it.

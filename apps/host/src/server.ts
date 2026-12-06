@@ -1,19 +1,13 @@
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { homedir, hostname } from "node:os";
+import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloudRepositorySchema } from "@remote-agent-console/contracts";
 import { PairingAuthService } from "./auth/device-auth.js";
 import { createCommandCloud } from "./command-cloud.js";
 import { acquireHostDatabase } from "./host-database-owner.js";
+import { resolveHostLaunch } from "./host-launch-config.js";
 import type { HostAdmission, HostProject } from "./index.js";
 import { createHostApp } from "./index.js";
 import { canonicalizeConfiguredProjects } from "./projects/canonicalize.js";
@@ -63,10 +57,22 @@ function readProjects(value: string | undefined): HostProject[] {
   });
 }
 
-const databasePath =
-  process.env.RAC_HOST_DATABASE_PATH ??
-  join(process.env.LOCALAPPDATA ?? homedir(), ".remote-agent-console", "host.sqlite");
-if (process.argv.includes("--pair")) {
+const launch = resolveHostLaunch(
+  process.argv.slice(2),
+  process.env,
+  fileURLToPath(new URL("../../../", import.meta.url)),
+);
+const { databasePath, controlDirectory, port: portValue, revision, updateStatusPath } = launch;
+const readyFile = controlDirectory && join(controlDirectory, "host.json");
+const readinessCollision =
+  "Fieldwork readiness already exists. Recover its owner before starting another listener";
+if (launch.validateOnly) {
+  if (!launch.validateRunning && readyFile && existsSync(readyFile))
+    throw new Error(readinessCollision);
+  process.exit(0);
+}
+
+if (launch.pair) {
   if (!process.stdout.isTTY) throw new Error("Request a pairing code from an interactive terminal");
   if (!existsSync(databasePath))
     throw new Error("Start the Fieldwork host before requesting a code");
@@ -91,7 +97,7 @@ function positiveIntegerSetting(name: string, fallback: number): number {
   }
   return Number(value);
 }
-const configuredWebRoot = process.env.RAC_WEB_DIST_PATH;
+const configuredWebRoot = controlDirectory ? undefined : process.env.RAC_WEB_DIST_PATH;
 const webRoot = configuredWebRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));
 if (configuredWebRoot && !existsSync(configuredWebRoot)) {
   throw new Error("RAC_WEB_DIST_PATH must point to an existing web build directory");
@@ -101,6 +107,10 @@ if (!existsSync(webRoot)) {
 }
 mkdirSync(dirname(databasePath), { recursive: true });
 const releaseDatabase = acquireHostDatabase(databasePath);
+if (readyFile && existsSync(readyFile)) {
+  releaseDatabase();
+  throw new Error(readinessCollision);
+}
 const store = new SQLiteHostStore({
   filename: databasePath,
   projects,
@@ -111,9 +121,6 @@ const store = new SQLiteHostStore({
   ),
 });
 const pairingAuth = new PairingAuthService(store);
-const controlDirectory = process.env.RAC_CONTROL_DIRECTORY;
-if (controlDirectory && !isAbsolute(controlDirectory))
-  throw new Error("Control directory must be absolute");
 const cloudEntry = join(
   dirname(databasePath),
   "cloud-controller",
@@ -123,16 +130,11 @@ const cloudEntry = join(
   "index.mjs",
 );
 
-const revision = process.env.RAC_FIELDWORK_REVISION;
-if (revision && !/^[a-f0-9]{40}$/.test(revision)) throw new Error("Invalid Fieldwork revision");
 const admission: HostAdmission = {
   draining: false,
-  activationHold: process.env.RAC_FIELDWORK_ACTIVATION_HOLD === "1",
+  activationHold: launch.activationHold,
   isQuiescent: () => false,
 };
-if (admission.activationHold && (!revision || !controlDirectory))
-  throw new Error("Activation hold requires a managed revision and control directory");
-const updateStatusPath = process.env.RAC_FIELDWORK_UPDATE_STATUS_FILE;
 const app = createHostApp({
   admission,
   ...(updateStatusPath && { updateStatus: () => readUpdateStatus(updateStatusPath) }),
@@ -153,10 +155,6 @@ const app = createHostApp({
   ...(existsSync(webRoot) ? { webRoot } : {}),
 });
 
-const portValue = Number(process.env.RAC_HOST_PORT ?? "4318");
-if (!Number.isInteger(portValue) || portValue < 1 || portValue > 65535) {
-  throw new Error("RAC_HOST_PORT must be an integer from 1 to 65535");
-}
 let stopping = false;
 let stopWatcher: ReturnType<typeof setInterval> | undefined;
 let removeControlFile: (() => void) | undefined;
@@ -180,14 +178,24 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     void stop();
   });
 }
-if (controlDirectory) {
-  mkdirSync(controlDirectory, { recursive: true });
+if (controlDirectory && readyFile) {
   const instance = randomUUID();
-  const readyFile = join(controlDirectory, "host.json");
   const marker = JSON.stringify({ instance, pid: process.pid, port: portValue, revision });
   const pendingReadyFile = join(controlDirectory, `host.${instance}.pending`);
-  writeFileSync(pendingReadyFile, marker, { mode: 0o600, flag: "wx", flush: true });
-  renameSync(pendingReadyFile, readyFile);
+  try {
+    writeFileSync(pendingReadyFile, marker, { mode: 0o600, flag: "wx", flush: true });
+    // Publish atomically without replacing another listener's readiness evidence.
+    linkSync(pendingReadyFile, readyFile);
+  } catch (error) {
+    await stop();
+    throw error;
+  } finally {
+    try {
+      unlinkSync(pendingReadyFile);
+    } catch {
+      // Failure to unlink the temporary alias cannot invalidate the published marker.
+    }
+  }
   removeControlFile = () => {
     try {
       const marker = JSON.parse(readFileSync(readyFile, "utf8")) as { instance?: string };

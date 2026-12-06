@@ -202,12 +202,19 @@ it("calls the Cloud CLI with one opaque prompt argument and a disposable Git ori
       "  process.exitCode = 1;",
       "}",
       "else {",
-      '  writeFileSync(process.env.RAC_FIXTURE_CAPTURE,JSON.stringify({argv, git:readFileSync(".git/config","utf8"),names:(await import("node:fs")).readdirSync(".")}));',
+      '  writeFileSync(process.env.FIELDWORK_FIXTURE_CAPTURE,JSON.stringify({argv, git:readFileSync(".git/config","utf8"),names:(await import("node:fs")).readdirSync("."),fieldworkKeys:Object.keys(process.env).filter(name=>/^RAC_/i.test(name))}));',
       `  console.log("${taskId}");`,
       "}",
     ].join("\n"),
   );
-  const controller = createCommandCloud({ ...process.env, RAC_FIXTURE_CAPTURE: capture }, script);
+  const controller = createCommandCloud(
+    {
+      ...process.env,
+      RAC_CONTROL_DIRECTORY: "synthetic-control-path",
+      FIELDWORK_FIXTURE_CAPTURE: capture,
+    },
+    script,
+  );
   const prompt = '--local\nEcho "safe" and keep $() literal';
   try {
     expect(
@@ -232,6 +239,7 @@ it("calls the Cloud CLI with one opaque prompt argument and a disposable Git ori
       `--print=${prompt}`,
     ]);
     expect(details.names).toEqual([".git"]);
+    expect(details.fieldworkKeys).toEqual([]);
     expect(details.git).toContain("https://github.com/example/repo.git");
     await expect(
       controller.submit(

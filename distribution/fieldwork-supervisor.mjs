@@ -444,11 +444,18 @@ async function invoke(artifact, action, data, localPort, hold, layout) {
   if ((await hash(artifact.launcher)) !== artifact.launcherDigest) {
     throw new Error("The packaged launcher changed after verification");
   }
-  const env = { ...process.env, RAC_FIELDWORK_REVISION: artifact.id };
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([key]) =>
+        !/^RAC_/i.test(key) ||
+        (layout &&
+          /^RAC_(?:CODEX_EXECUTABLE|COMMAND_CODE(?:_CLOUD)?_EXECUTABLE|OPENCODE_EXECUTABLE|MACHINE_ID|EVENT_HISTORY_LIMIT|IDEMPOTENCY_RETENTION_MS)$/i.test(
+            key,
+          )),
+    ),
+  );
+  env.RAC_FIELDWORK_REVISION = artifact.id;
   if (hold) env.RAC_FIELDWORK_ACTIVATION_HOLD = "1";
-  else delete env.RAC_FIELDWORK_ACTIVATION_HOLD;
-  delete env.RAC_FIELDWORK_INSTALL_ROOT;
-  delete env.RAC_FIELDWORK_UPDATE_STATUS_FILE;
   if (layout) {
     env.RAC_FIELDWORK_INSTALL_ROOT = layout.root;
     env.RAC_FIELDWORK_UPDATE_STATUS_FILE = layout.status;
