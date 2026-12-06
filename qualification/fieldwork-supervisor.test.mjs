@@ -116,7 +116,7 @@ test("an exited Windows launcher is complete while its detached child retains in
       [
         "param($Action, $DataDirectory, $Port)",
         "$ErrorActionPreference = 'Stop'",
-        "$node = (Get-Command node.exe -CommandType Application).Source",
+        "$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source",
         "$script = Join-Path $PSScriptRoot 'child.mjs'",
         "$stdout = Join-Path $PSScriptRoot 'child.out.log'",
         "$stderr = Join-Path $PSScriptRoot 'child.err.log'",
