@@ -1,5 +1,20 @@
 # Status
 
+## Production launch isolation
+
+The host rejects managed launch settings inherited by an ordinary development or test process.
+The Windows launcher opts in explicitly, derives the database from the selected data directory
+and validates a managed directory against its installation, port and staged release before
+creating logs or opening SQLite. Readiness publication refuses to replace another record.
+
+Native agents and the Cloud controller receive a scoped child environment. The independent
+supervisor and release validation start from clean Fieldwork settings. The browser fixture host
+uses only the fake runtime and dedicated fixture variables. The install root remains available
+to managed agents for the existing update-request workflow.
+
+The [Windows runbook](runbooks/fieldwork-windows.md#stale-readiness-with-a-live-listener) covers
+maintenance when an old listener remains live after losing its readiness record.
+
 ## Quiet Precision
 
 The dashboard groups sessions by attention, activity, pin and recency. A session appears once in
@@ -126,7 +141,7 @@ The prior integrated-tree verification also passed `pnpm --filter @remote-agent-
 - Mobile-first installable PWA with app-shell offline caching, device pairing, authenticated session creation/activity, tool cards, permission controls, cancellation, and reconnect/reload behavior.
 - Playwright E2E covers pair/reload/invalid-code flows, authenticated SSE replay, session streaming, tool activity, permission response/cancel, completion, another prompt, reconnect, and runtime crash.
 - Production host serves the built PWA app shell and static assets from `apps/web/dist` alongside the API, with SPA route fallback from one loopback service. API routes remain authenticated.
-- Normal `pnpm dev` uses pairing and API authentication and prints a one-time pairing code. The unauthenticated `dev:test` entry point is reserved for Playwright E2E.
+- Normal `pnpm dev` uses pairing and API authentication and prints a one-time pairing code. The `dev:test` entry point uses a per-run fixture access key and is reserved for Playwright E2E.
 - The host runtime supervisor exposes the fake runtime plus Command Code and OpenCode. Both local binaries initialized ACP and created a session through the host without sending a model prompt. Observed results are in `docs/compatibility/`.
 
 ### Gaps at the time

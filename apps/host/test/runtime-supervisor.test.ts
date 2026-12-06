@@ -114,6 +114,9 @@ describe("general runtime supervisor", () => {
       projects: [project],
       env: {
         PATH: "/usr/bin",
+        RAC_CONTROL_DIRECTORY: "synthetic-managed-control-path",
+        RAC_HOST_DATABASE_PATH: "synthetic-managed-database-path",
+        RAC_FIELDWORK_INSTALL_ROOT: "synthetic-update-request-root",
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
         RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),
@@ -153,7 +156,11 @@ describe("general runtime supervisor", () => {
       command: executables.openCode,
       args: ["acp"],
       projects: { repo: "/tmp/repo" },
+      env: { PATH: "/usr/bin", RAC_FIELDWORK_INSTALL_ROOT: "synthetic-update-request-root" },
     });
+    expect(Object.keys(received[1]?.env ?? {}).filter((key) => /^RAC_/i.test(key))).toEqual([
+      "RAC_FIELDWORK_INSTALL_ROOT",
+    ]);
     expect(onEvent.mock.calls.map(([event]) => event)).toEqual([
       { eventType: "message.delta", payload: { turnId: "hello", text: "safe text" } },
       {
@@ -181,6 +188,9 @@ describe("general runtime supervisor", () => {
       projects: [project],
       env: {
         PATH: "/usr/bin",
+        RAC_CONTROL_DIRECTORY: "synthetic-managed-control-path",
+        RAC_HOST_DATABASE_PATH: "synthetic-managed-database-path",
+        RAC_FIELDWORK_INSTALL_ROOT: "synthetic-update-request-root",
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
         RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),

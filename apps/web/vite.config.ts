@@ -44,12 +44,21 @@ function appShellServiceWorker(): Plugin {
   };
 }
 
+let apiPort = 4318;
+if (process.env.RAC_TEST_ACCESS_KEY) {
+  const fixturePort = Number(process.env.RAC_TEST_HOST_PORT);
+  if (!Number.isInteger(fixturePort) || fixturePort < 1 || fixturePort > 65535) {
+    throw new Error("The browser fixture requires a valid API port");
+  }
+  apiPort = fixturePort;
+}
+
 export default defineConfig({
   plugins: [react(), appShellServiceWorker()],
   preview: { proxy: {} },
   server: {
     proxy: {
-      "/api": { target: "http://127.0.0.1:4318", changeOrigin: false },
+      "/api": { target: `http://127.0.0.1:${apiPort}`, changeOrigin: false },
     },
   },
 });
