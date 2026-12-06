@@ -39,6 +39,7 @@ export interface RuntimeSupervisorPort {
     projectPath: string;
     runtimeId: string;
     nativeSessionId?: string;
+    retainHistory?: boolean;
     codexExecution?: CodexExecutionSettings;
     onEvent: (event: RuntimeEvent) => void;
   }): Promise<RuntimeSessionPort>;

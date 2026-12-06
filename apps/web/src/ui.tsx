@@ -4,36 +4,41 @@ import type {
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
-import type { CodexExecutionSettings } from "@remote-agent-console/contracts";
-import { type CloudCreate, cloudIsWorking } from "@remote-agent-console/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   readSessionPreferences,
   type SessionOrganizing,
   saveSessionPreferences,
-  sessionInArchive,
   sessionPreference,
+  useSessionBrowserState,
   WorkspaceNavigation,
 } from "./adaptive-navigation";
-import { AppearancePanel, presentation, runtimeName, useAppearance } from "./appearance";
-import { CloudCreation, cloudStateText } from "./cloud-ui";
-import { CodexLaunchSettings } from "./codex-launch-settings";
+import { presentation, useAppearance } from "./appearance";
+import { Dashboard } from "./dashboard";
+import {
+  type LauncherIntent,
+  type LaunchRequest,
+  preferredAgentKey,
+  preferredProjectKey,
+  SessionLauncher,
+} from "./session-launcher";
 import { SessionWorkspace } from "./session-workspace";
-import { UpdatesPanel } from "./updates-panel";
 import {
   authenticationRequiredEvent,
   client,
   errorMessage,
-  formatDate,
-  projectName,
-  RuntimeMark,
-  statusText,
+  saveDraft,
+  saveText,
   storageText,
-  useModalFocus,
 } from "./workspace";
+import { WorkspaceSettings } from "./workspace-settings";
 
-type DashboardView = "sessions" | "runtimes" | "appearance";
-const activeStates = new Set(["running", "waiting_permission", "waiting_input", "stopping"]);
+type Overlay = LauncherIntent | "settings";
+
+function overlayFromHistory(): Overlay | null {
+  const value: unknown = history.state?.fieldworkOverlay;
+  return value === "new" || value === "resume" || value === "settings" ? value : null;
+}
 
 function sessionIdFromPath() {
   try {
@@ -63,16 +68,17 @@ export function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionId, setSessionId] = useState(sessionIdFromPath);
   const [preferences, setPreferences] = useState(readSessionPreferences);
-  const [query, setQuery] = useState("");
-  const [archived, setArchived] = useState(false);
-  const [view, setView] = useState<DashboardView>("sessions");
-  const [filters, setFilters] = useState({ runtime: "", project: "", status: "", execution: "" });
   const [loading, setLoading] = useState(true);
   const [hostOnline, setHostOnline] = useState(false);
   const [error, setError] = useState("");
+  const [launchFeedback, setLaunchFeedback] = useState("");
+  const dashboardBrowser = useSessionBrowserState();
   const [pairingRequired, setPairingRequired] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [overlay, setOverlay] = useState(overlayFromHistory);
   const [createPending, setCreatePending] = useState(false);
+  const submitting = useRef(false);
+  const launchOverlay = useRef<unknown>(null);
+  const launchReceipts = useRef(new Map<string, string>());
   const [refresh, setRefresh] = useState(0);
   const { settings, setSettings, systemScheme } = useAppearance();
   const theme = presentation(settings, systemScheme);
@@ -82,7 +88,13 @@ export function App() {
       setPairingRequired(true);
       setLoading(false);
     };
-    const navigate = () => setSessionId(sessionIdFromPath());
+    const navigate = () => {
+      const next = overlayFromHistory();
+      if (history.state?.fieldworkOverlayId !== launchOverlay.current) launchOverlay.current = null;
+      setSessionId(sessionIdFromPath());
+      setOverlay(next);
+      setError("");
+    };
     window.addEventListener(authenticationRequiredEvent, showPairing);
     window.addEventListener("popstate", navigate);
     return () => {
@@ -137,38 +149,85 @@ export function App() {
     };
   }, [pairingRequired, refresh]);
 
-  function openSession(id: string) {
-    if (id === sessionId) return;
-    history.pushState({}, "", id ? `/sessions/${encodeURIComponent(id)}` : "/");
-    setSessionId(id);
-    if (!id) setRefresh((value) => value + 1);
+  function showOverlay(value: Overlay) {
+    if (overlayFromHistory() === value) return;
+    setError("");
+    history.pushState(
+      { fieldworkOverlay: value, fieldworkOverlayId: makeRequestId() },
+      "",
+      location.href,
+    );
+    setOverlay(value);
   }
 
-  async function createSession(
-    projectId: string,
-    runtimeId: string,
-    nativeSessionId?: string,
-    execution?: CloudCreate,
-    codexExecution?: CodexExecutionSettings,
-  ) {
-    if (createPending) return;
+  function closeOverlay() {
+    if (overlayFromHistory()) history.back();
+    else setOverlay(null);
+  }
+
+  function openSession(id: string) {
+    if (id === sessionId) {
+      if (overlay) closeOverlay();
+      return;
+    }
+    const url = id ? `/sessions/${encodeURIComponent(id)}` : "/";
+    if (overlayFromHistory()) history.replaceState({}, "", url);
+    else history.pushState({}, "", url);
+    setOverlay(null);
+    setSessionId(id);
+    setRefresh((value) => value + 1);
+  }
+
+  async function launch(input: LaunchRequest) {
+    if (submitting.current || !hostOnline) return;
+    submitting.current = true;
     setCreatePending(true);
     setError("");
+    setLaunchFeedback("");
+    const dialogId: unknown = history.state?.fieldworkOverlayId;
+    launchOverlay.current = dialogId;
+    const stillOpen = () =>
+      Boolean(dialogId) &&
+      launchOverlay.current === dialogId &&
+      history.state?.fieldworkOverlayId === dialogId;
+    const fingerprint = JSON.stringify(input);
+    let receiptKey = "";
     try {
-      const result = await client.createSession({
-        requestId: makeRequestId(),
-        projectId,
-        runtimeId,
-        ...(nativeSessionId ? { nativeSessionId } : {}),
-        ...(execution ? { execution } : {}),
-        ...(codexExecution && { codexExecution }),
-      });
+      if (globalThis.crypto?.subtle) {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fingerprint));
+        receiptKey = `rac-launch:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+      }
+      const requestId =
+        launchReceipts.current.get(fingerprint) ?? (receiptKey && storageText(receiptKey)) ?? "";
+      const attemptId = requestId || makeRequestId();
+      launchReceipts.current.set(fingerprint, attemptId);
+      if (receiptKey) saveText(receiptKey, attemptId);
+      const result = await client.createSession(
+        { requestId: attemptId, ...input },
+        AbortSignal.timeout(45_000),
+      );
+      launchReceipts.current.delete(fingerprint);
+      if (receiptKey) saveText(receiptKey, "");
+      if (!input.execution && overlay === "new") {
+        saveDraft(preferredAgentKey, input.runtimeId);
+        saveDraft(preferredProjectKey, input.projectId);
+      }
       setSessions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
-      setCreating(false);
-      openSession(result.id);
+      if (stillOpen()) openSession(result.id);
+      else setLaunchFeedback("Session opened. It is available in Your sessions.");
     } catch (reason) {
-      setError(errorMessage(reason, "Could not open session"));
+      let message =
+        "The host could not confirm the launch. Retry the same selection to check the original request.";
+      if (reason instanceof HostApiError && reason.code && reason.code !== "invalid_response") {
+        launchReceipts.current.delete(fingerprint);
+        if (receiptKey) saveText(receiptKey, "");
+        message = errorMessage(reason, "Could not open session");
+      }
+      if (stillOpen()) setError(message);
+      else setLaunchFeedback(message);
     } finally {
+      submitting.current = false;
+      launchOverlay.current = null;
       setCreatePending(false);
     }
   }
@@ -181,21 +240,43 @@ export function App() {
       </main>
     );
   }
-  const createDialog = creating && (
-    <CreateSessionDialog
-      projects={projects}
-      runtimes={runtimes}
-      error={error}
-      pending={createPending}
-      onClose={() => {
-        setCreating(false);
-        setError("");
-      }}
-      onCreate={(projectId, runtimeId, nativeSessionId, execution, codexExecution) =>
-        void createSession(projectId, runtimeId, nativeSessionId, execution, codexExecution)
-      }
-    />
-  );
+
+  const hostname =
+    sessions[0]?.machineId ??
+    (["127.0.0.1", "localhost"].includes(location.hostname) ? "Local host" : location.hostname);
+  const dialogs =
+    overlay === "settings" ? (
+      <WorkspaceSettings
+        theme={theme}
+        settings={settings}
+        onChange={setSettings}
+        projects={projects}
+        runtimes={runtimes}
+        hostname={hostname}
+        hostOnline={hostOnline}
+        onClose={closeOverlay}
+      />
+    ) : (
+      overlay && (
+        <SessionLauncher
+          key={overlay}
+          intent={overlay}
+          theme={theme}
+          settings={settings}
+          projects={projects}
+          runtimes={runtimes}
+          sessions={sessions}
+          hostname={hostname}
+          online={hostOnline}
+          error={error}
+          pending={createPending}
+          onClose={closeOverlay}
+          onOpen={openSession}
+          onLaunch={(input) => void launch(input)}
+        />
+      )
+    );
+
   if (sessionId) {
     function organize(value: SessionOrganizing) {
       const next = { ...preferences, [sessionId]: value };
@@ -215,10 +296,7 @@ export function App() {
           systemScheme={systemScheme}
           preference={sessionPreference(preferences, sessionId)}
           onOrganize={organize}
-          onBack={() => {
-            setView("sessions");
-            openSession("");
-          }}
+          onBack={() => openSession("")}
           navigation={(onClose) => (
             <WorkspaceNavigation
               projects={projects}
@@ -231,301 +309,49 @@ export function App() {
                 onClose();
                 openSession(id);
               }}
-              onHome={(view) => {
+              onHome={(destination) => {
                 onClose();
-                setView(view);
-                openSession("");
+                if (destination === "settings") showOverlay("settings");
+                else openSession("");
               }}
               onNew={() => {
                 onClose();
-                setCreating(true);
+                showOverlay("new");
+              }}
+              onResume={() => {
+                onClose();
+                showOverlay("resume");
               }}
             />
           )}
-          modalOpen={creating}
+          modalOpen={overlay !== null}
           concurrentLocalSessions={hostOnline ? sessions : []}
         />
-        <div className="adaptive-dialog-theme" style={theme.style} data-scheme={theme.scheme}>
-          {createDialog}
-        </div>
+        {dialogs}
       </>
     );
   }
 
-  const runtimeById = new Map(runtimes.map((runtime) => [runtime.id, runtime]));
-  const hasCloudSessions = sessions.some(({ cloud }) => cloud);
-  const states = new Map(
-    sessions.map((item) => [
-      item.cloud?.state ?? item.status,
-      item.cloud ? cloudStateText(item.cloud.state) : statusText(item.status),
-    ]),
-  );
-  const visibleSessions = sessions
-    .filter(
-      (item) =>
-        sessionInArchive(item, sessionPreference(preferences, item.id), archived, hostOnline) &&
-        (!query.trim() ||
-          [
-            sessionPreference(preferences, item.id)?.name,
-            item.title,
-            item.cloud?.repository,
-            projectName(item.projectId, projects),
-            runtimeName(item.runtimeId),
-          ].some((value) =>
-            value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-          )) &&
-        (!filters.runtime || item.runtimeId === filters.runtime) &&
-        (!filters.project || item.projectId === filters.project) &&
-        (!filters.status || (item.cloud?.state ?? item.status) === filters.status) &&
-        (!filters.execution || (item.cloud?.location ?? "local") === filters.execution),
-    )
-    .sort((a, b) => {
-      const priority = (item: SessionSummary) => {
-        if (!hostOnline) return 0;
-        if (item.cloud) return Number(cloudIsWorking(item.cloud.state));
-        return item.status === "waiting_permission" ? 2 : Number(activeStates.has(item.status));
-      };
-      return (
-        priority(b) - priority(a) ||
-        Number(Boolean(sessionPreference(preferences, b.id)?.pinned)) -
-          Number(Boolean(sessionPreference(preferences, a.id)?.pinned)) ||
-        b.updatedAt.localeCompare(a.updatedAt)
-      );
-    });
-  const hostname = sessions[0]?.machineId ?? location.hostname.split(".")[0];
-
   return (
     <div className="workspace" style={theme.style} data-scheme={theme.scheme}>
-      <div className="shell dashboard" inert={creating}>
-        <header className="topbar">
-          <Brand />
-          <div className="host-identity">
-            <strong>{hostname}</strong>
-            <span className="connection" data-live={hostOnline}>
-              <i />
-              {hostOnline ? "Host online" : "Host unavailable"}
-            </span>
-          </div>
-        </header>
-        <nav className="workspace-nav" aria-label="Workspace">
-          {(["sessions", "runtimes", "appearance"] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              aria-current={tab === view ? "page" : undefined}
-              onClick={() => setView(tab)}
-            >
-              {tab[0]?.toUpperCase()}
-              {tab.slice(1)}
-            </button>
-          ))}
-        </nav>
-        <main className="dashboard-content">
-          {!hostOnline && (
-            <div className="notice" role="status">
-              <span>Could not reach your host. Session status may be out of date.</span>
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => setRefresh((value) => value + 1)}
-              >
-                Retry
-              </button>
-            </div>
-          )}
-          {view === "runtimes" && <RuntimesPanel runtimes={runtimes} />}
-          {view === "appearance" && (
-            <>
-              <AppearancePanel value={settings} onChange={setSettings} runtimes={runtimes} />
-              <UpdatesPanel />
-            </>
-          )}
-          {view === "sessions" && (
-            <>
-              <div className="section-heading">
-                <h2>Your sessions</h2>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!hostOnline}
-                  onClick={() => setCreating(true)}
-                >
-                  <span aria-hidden="true">＋</span> New session
-                </button>
-              </div>
-              {sessions.length > 0 && (
-                <div className="dashboard-search">
-                  <label>
-                    Find a session
-                    <input
-                      type="search"
-                      value={query}
-                      onChange={(event) => setQuery(event.currentTarget.value)}
-                    />
-                  </label>
-                  <button
-                    type="button"
-                    className="quiet-action"
-                    aria-pressed={archived}
-                    onClick={() => setArchived((value) => !value)}
-                  >
-                    {archived ? "Show recent" : "Show archived"}
-                  </button>
-                </div>
-              )}
-              {sessions.length > 0 && (
-                <fieldset className={hasCloudSessions ? "filters with-execution" : "filters"}>
-                  <legend className="sr-only">Filter sessions</legend>
-                  <label>
-                    Agent
-                    <select
-                      value={filters.runtime}
-                      onChange={(event) => setFilters({ ...filters, runtime: event.target.value })}
-                    >
-                      <option value="">All</option>
-                      {runtimes.map((runtime) => (
-                        <option value={runtime.id} key={runtime.id}>
-                          {runtime.displayName}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Project
-                    <select
-                      value={filters.project}
-                      onChange={(event) => setFilters({ ...filters, project: event.target.value })}
-                    >
-                      <option value="">All</option>
-                      {projects.map((project) => (
-                        <option value={project.id} key={project.id}>
-                          {project.displayName}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Status
-                    <select
-                      value={filters.status}
-                      onChange={(event) => setFilters({ ...filters, status: event.target.value })}
-                    >
-                      <option value="">All</option>
-                      {[...states]
-                        .sort(([a], [b]) => a.localeCompare(b))
-                        .map(([status, label]) => (
-                          <option value={status} key={status}>
-                            {label}
-                          </option>
-                        ))}
-                    </select>
-                  </label>
-                  {hasCloudSessions && (
-                    <label>
-                      Execution
-                      <select
-                        value={filters.execution}
-                        onChange={(event) =>
-                          setFilters({ ...filters, execution: event.target.value })
-                        }
-                      >
-                        <option value="">All</option>
-                        <option value="local">Local</option>
-                        <option value="cloud">Cloud</option>
-                      </select>
-                    </label>
-                  )}
-                </fieldset>
-              )}
-              <section className="session-list" aria-label="Sessions">
-                {visibleSessions.map((item) => {
-                  const runtime = runtimeById.get(item.runtimeId);
-                  const itemTheme = presentation(
-                    {
-                      ...settings,
-                      scheme: theme.scheme,
-                      mode: settings.mode === "custom" ? "custom" : "unified",
-                    },
-                    systemScheme,
-                    runtime,
-                    item.runtimeId,
-                  );
-                  const project = projectName(item.projectId, projects, item.projectDisplayName);
-                  const preference = sessionPreference(preferences, item.id);
-                  const title =
-                    preference?.name || item.title || storageText(`rac-last-prompt:${item.id}`);
-                  const context = item.cloud?.repository ?? project;
-                  const executionState = item.cloud?.state ?? item.status;
-                  const executionLabel = item.cloud
-                    ? item.cloud.deliveryUnconfirmed
-                      ? "Delivery unconfirmed"
-                      : cloudStateText(item.cloud.state)
-                    : statusText(item.status);
-                  return (
-                    <button
-                      type="button"
-                      className="session-row"
-                      key={item.id}
-                      onClick={() => openSession(item.id)}
-                      style={itemTheme.style}
-                      data-scheme={itemTheme.scheme}
-                    >
-                      <RuntimeMark id={item.runtimeId} />
-                      <span className="session-copy">
-                        <span className="session-runtime">
-                          <span className="runtime-name">
-                            {runtimeName(item.runtimeId, runtime)}
-                          </span>
-                          <span className="execution-location">
-                            {item.cloud ? "Cloud" : "Local"}
-                          </span>
-                        </span>
-                        <strong>
-                          {preference?.pinned && (
-                            <span role="img" aria-label="Pinned">
-                              ✦{" "}
-                            </span>
-                          )}
-                          {title || context}
-                        </strong>
-                        {title && <span className="session-preview">{context}</span>}
-                        <small>
-                          {item.cloud && (item.cloud.lastSyncAt ? "Checked " : "Saved ")}
-                          <time dateTime={item.cloud?.lastSyncAt ?? item.updatedAt}>
-                            {formatDate.format(new Date(item.cloud?.lastSyncAt ?? item.updatedAt))}
-                          </time>
-                          {!item.cloud && runtime && !runtime.installed && " · Runtime unavailable"}
-                        </small>
-                      </span>
-                      <span
-                        className="session-state"
-                        data-status={
-                          hostOnline && !item.cloud?.deliveryUnconfirmed
-                            ? executionState
-                            : undefined
-                        }
-                      >
-                        {hostOnline ? executionLabel : "Status unknown"}
-                      </span>
-                    </button>
-                  );
-                })}
-                {!visibleSessions.length && (
-                  <div className="empty-state">
-                    <strong>{sessions.length ? "No matching sessions" : "No sessions yet"}</strong>
-                    <p>
-                      {sessions.length
-                        ? "Clear a filter to see more sessions."
-                        : "Start a session by choosing a project and an agent."}
-                    </p>
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-        </main>
-      </div>
-      {createDialog}
+      <Dashboard
+        projects={projects}
+        runtimes={runtimes}
+        sessions={sessions}
+        preferences={preferences}
+        hostOnline={hostOnline}
+        hostname={hostname}
+        settings={settings}
+        systemScheme={systemScheme}
+        onSelect={openSession}
+        onNew={() => showOverlay("new")}
+        onResume={() => showOverlay("resume")}
+        onSettings={() => showOverlay("settings")}
+        onRetry={() => setRefresh((value) => value + 1)}
+        browserState={dashboardBrowser}
+        launchNote={createPending ? "Opening session…" : launchFeedback}
+      />
+      {dialogs}
     </div>
   );
 }
@@ -591,294 +417,5 @@ function PairingPage({ theme }: { theme: ReturnType<typeof presentation> }) {
         </section>
       </div>
     </main>
-  );
-}
-
-function RuntimesPanel({ runtimes }: { runtimes: RuntimeSummary[] }) {
-  return (
-    <section className="settings-panel" aria-labelledby="runtimes-title">
-      <h2 id="runtimes-title">Runtimes</h2>
-      {!runtimes.length && <p>Runtime availability will appear when the host connects.</p>}
-      <ul className="runtime-list">
-        {runtimes.map((runtime) => (
-          <li key={runtime.id}>
-            <RuntimeMark id={runtime.id} />
-            <div>
-              <strong>{runtime.displayName}</strong>
-              <p>
-                {runtime.installed
-                  ? (runtime.version ?? "Installed")
-                  : "Executable unavailable on the host"}
-              </p>
-              {runtime.installed && (
-                <p>
-                  {runtime.authentication === "authenticated"
-                    ? "Authenticated"
-                    : runtime.authentication === "required"
-                      ? "Sign in on the host"
-                      : "Sign-in status unavailable"}
-                </p>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-type NativeSummary = { id: string; title: string; updatedAt: string };
-
-function CreateSessionDialog({
-  projects,
-  runtimes,
-  error,
-  pending,
-  onClose,
-  onCreate,
-}: {
-  projects: ProjectSummary[];
-  runtimes: RuntimeSummary[];
-  error: string;
-  pending: boolean;
-  onClose(): void;
-  onCreate(
-    projectId: string,
-    runtimeId: string,
-    nativeSessionId?: string,
-    execution?: CloudCreate,
-    codexExecution?: CodexExecutionSettings,
-  ): void;
-}) {
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  const available = runtimes.filter(
-    (runtime) =>
-      runtime.id === "command-code" || (runtime.installed && runtime.capabilities.sessions.create),
-  );
-  const initialRuntime =
-    available.find((runtime) => runtime.installed && runtime.capabilities.sessions.create) ??
-    available[0];
-  const [runtimeId, setRuntimeId] = useState(initialRuntime?.id ?? "");
-  const [codexExecution, setCodexExecution] = useState<CodexExecutionSettings>();
-  const [location, setLocation] = useState<"local" | "cloud">(
-    initialRuntime?.id === "command-code" && !initialRuntime.installed ? "cloud" : "local",
-  );
-  const dialog = useRef<HTMLElement>(null);
-  useModalFocus(true, dialog);
-  const [nativeSessions, setNativeSessions] = useState<NativeSummary[]>([]);
-  const [nativeId, setNativeId] = useState("");
-  const [browsing, setBrowsing] = useState(false);
-  const [nativeLoading, setNativeLoading] = useState(false);
-  const [nativeError, setNativeError] = useState("");
-  const runtime = available.find((item) => item.id === runtimeId);
-  const cloud = runtimeId === "command-code" && location === "cloud";
-  const canCreateLocal = runtime?.installed && runtime.capabilities.sessions.create;
-  const canResume = Boolean(
-    !cloud &&
-      runtime?.capabilities?.sessions.list &&
-      runtime.capabilities.sessions.resume &&
-      projectId,
-  );
-
-  useEffect(() => {
-    if (!browsing || !canResume) return;
-    const abort = new AbortController();
-    setNativeLoading(true);
-    setNativeError("");
-    setNativeSessions([]);
-    setNativeId("");
-    void client
-      .getNativeSessions(runtimeId, projectId, abort.signal)
-      .then((items) => {
-        if (!abort.signal.aborted) setNativeSessions(items);
-      })
-      .catch((reason) => {
-        if (!abort.signal.aborted)
-          setNativeError(errorMessage(reason, "Could not list CLI sessions"));
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setNativeLoading(false);
-      });
-    return () => abort.abort();
-  }, [browsing, canResume, projectId, runtimeId]);
-
-  return (
-    <div className="dialog-backdrop">
-      <section
-        ref={dialog}
-        className="create-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="create-title"
-        tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !pending) onClose();
-        }}
-      >
-        <button
-          type="button"
-          className="dialog-close"
-          aria-label="Close"
-          disabled={pending}
-          onClick={onClose}
-        >
-          ×
-        </button>
-        <h2 id="create-title">New session</h2>
-        <label>
-          Project
-          <select
-            required
-            value={projectId}
-            disabled={pending}
-            onChange={(event) => {
-              setProjectId(event.target.value);
-              setNativeId("");
-            }}
-          >
-            {projects.map((project) => (
-              <option value={project.id} key={project.id}>
-                {project.displayName}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Runtime
-          <select
-            required
-            value={runtimeId}
-            disabled={pending}
-            onChange={(event) => {
-              setRuntimeId(event.target.value);
-              const next = available.find(({ id }) => id === event.target.value);
-              setLocation(next?.id === "command-code" && !next.installed ? "cloud" : "local");
-              setBrowsing(false);
-              setNativeId("");
-            }}
-          >
-            {available.map((item) => (
-              <option value={item.id} key={item.id}>
-                {item.displayName}
-              </option>
-            ))}
-          </select>
-        </label>
-        {runtimeId === "command-code" && (
-          <label>
-            Execution
-            <select
-              value={location}
-              disabled={pending}
-              onChange={(event) => {
-                setLocation(event.currentTarget.value === "cloud" ? "cloud" : "local");
-                setBrowsing(false);
-                setNativeId("");
-              }}
-            >
-              <option value="local">Local</option>
-              <option value="cloud">Cloud</option>
-            </select>
-          </label>
-        )}
-        {cloud && projectId ? (
-          <CloudCreation
-            key={projectId}
-            projectId={projectId}
-            pending={pending}
-            error={error}
-            onCreate={(execution) => onCreate(projectId, runtimeId, undefined, execution)}
-          />
-        ) : (
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (projectId && runtimeId && canCreateLocal && !pending)
-                onCreate(
-                  projectId,
-                  runtimeId,
-                  browsing && nativeId ? nativeId : undefined,
-                  undefined,
-                  runtimeId === "codex" ? codexExecution : undefined,
-                );
-            }}
-          >
-            {runtimeId === "codex" && (
-              <CodexLaunchSettings
-                value={codexExecution}
-                onChange={setCodexExecution}
-                disabled={pending}
-              />
-            )}
-            {canResume && (
-              <button
-                type="button"
-                className="secondary browse-sessions"
-                disabled={pending}
-                aria-expanded={browsing}
-                onClick={() => setBrowsing(!browsing)}
-              >
-                {browsing ? "Hide CLI sessions" : "Browse existing CLI sessions"}
-              </button>
-            )}
-            {browsing && canResume && (
-              <div className="native-sessions">
-                {nativeLoading && <p role="status">Loading CLI sessions…</p>}
-                {nativeError && (
-                  <p className="error-banner" role="alert">
-                    {nativeError}
-                  </p>
-                )}
-                {!nativeLoading && !nativeError && !nativeSessions.length && (
-                  <p>No CLI sessions found for this project.</p>
-                )}
-                {nativeSessions.length > 0 && (
-                  <label>
-                    CLI conversation
-                    <select
-                      value={nativeId}
-                      disabled={pending || nativeLoading}
-                      onChange={(event) => setNativeId(event.target.value)}
-                    >
-                      <option value="">Start a new conversation</option>
-                      {nativeSessions.map((item) => (
-                        <option value={item.id} key={item.id}>
-                          {item.title} · {formatDate.format(new Date(item.updatedAt))}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </div>
-            )}
-            {!projects.length && (
-              <p className="field-help">Add an allowlisted project on the host.</p>
-            )}
-            {!available.length && (
-              <p className="field-help">No installed runtimes are available.</p>
-            )}
-            {!cloud && runtimeId === "command-code" && !canCreateLocal && (
-              <p className="field-help">The local Command Code runtime is unavailable.</p>
-            )}
-            {error && (
-              <p className="error-banner" role="alert">
-                {error}
-              </p>
-            )}
-            <button
-              className="primary create-submit"
-              type="submit"
-              disabled={!projectId || !runtimeId || !canCreateLocal || pending}
-            >
-              {pending
-                ? "Opening…"
-                : browsing && nativeId
-                  ? "Resume CLI session"
-                  : "Create session"}
-            </button>
-          </form>
-        )}
-      </section>
-    </div>
   );
 }

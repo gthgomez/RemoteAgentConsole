@@ -322,7 +322,9 @@ test("persists unified and reduced activity styles across sessions and theme cha
 }) => {
   const { open, emit, active } = await fixture(page, "command-code");
   await page.goto("/");
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByText("Agent activity", { exact: true }).click();
+  await page.getByText("Appearance", { exact: true }).click();
   await page.getByLabel("Activity motion").selectOption("unified");
   await page.getByLabel("Show elapsed time").check();
   await page.getByLabel("Animate active tool rows").check();
@@ -357,7 +359,9 @@ test("persists unified and reduced activity styles across sessions and theme cha
   await expect(page.locator("details .tool-mark")).toHaveAttribute("data-animate", "true");
   await page.getByRole("button", { name: "Back to sessions" }).click();
   await expect(page.locator("[data-animate='true']")).toHaveCount(0);
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByText("Agent activity", { exact: true }).click();
+  await page.getByText("Appearance", { exact: true }).click();
   await page.getByLabel("Activity motion").selectOption("reduced");
   await expect(page.getByLabel("Animate active tool rows")).toBeDisabled();
   await page.getByLabel("Color scheme").selectOption("dark");

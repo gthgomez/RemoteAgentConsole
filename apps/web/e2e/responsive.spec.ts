@@ -173,13 +173,16 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   const navigation = page.getByRole("button", { name: "Browse sessions" });
   await navigation.click();
   const drawer = page.getByRole("dialog", { name: "Browse sessions" });
+  await drawer.getByRole("button", { name: "Search sessions" }).click();
   await drawer.getByRole("searchbox", { name: "Find a session" }).fill("Workspace review");
   await expect(drawer.getByRole("button", { name: /Workspace review/ })).toBeVisible();
   await expect(drawer.getByRole("button", { name: /Command Code/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
+  await expect(drawer.getByRole("button", { name: "Search sessions" })).toBeFocused();
+  await page.keyboard.press("Escape");
   await expect(navigation).toBeFocused();
   await page.getByRole("button", { name: "Back to sessions" }).click();
-  await page.getByRole("button", { name: /^Codex\s/ }).click();
+  await page.getByRole("button", { name: /Codex/ }).click();
   await expect(page.locator("main.workspace")).toHaveAttribute("data-scheme", "light");
   await expect(composer).toHaveValue("");
   await page.getByRole("button", { name: "Back to sessions" }).click();
@@ -190,10 +193,14 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   await expect(composer).toHaveValue("Keep this draft while switching sessions.");
 
   await page.getByRole("button", { name: "Back to sessions" }).click();
-  await page.getByRole("button", { name: "Appearance" }).click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByText("Appearance", { exact: true }).click();
   await page.getByLabel("Session theme").selectOption("default");
   await page.getByLabel("Color scheme").selectOption("light");
-  await page.getByRole("button", { name: "Sessions", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Settings" })
+    .getByRole("button", { name: "Close" })
+    .click();
   await page.getByRole("button", { name: /OpenCode/ }).click();
   await expect(page.locator("main.workspace")).toHaveCSS("background-color", "rgb(245, 247, 246)");
   for (const [width, height] of [
@@ -247,17 +254,24 @@ test("applies recommended defaults only to unset settings", async ({ page }) => 
     return route.fulfill({ json: name === "updates" ? {} : { [name ?? ""]: [] } });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByText("Agent activity", { exact: true }).click();
   await expect(page.getByLabel("Show elapsed time")).not.toBeChecked();
   await expect(page.getByLabel("Animate active tool rows")).toBeChecked();
   await expect(page.getByLabel("Show tool durations")).toBeChecked();
   await expect(page.getByLabel("Show message timestamps")).toBeChecked();
   await expect(page.getByLabel("Tool activity detail")).toHaveValue("balanced");
   await page.getByLabel("Tool activity detail").selectOption("compact");
+  await page
+    .getByRole("dialog", { name: "Settings" })
+    .getByRole("button", { name: "Close" })
+    .click();
   await page.reload();
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByText("Agent activity", { exact: true }).click();
   await expect(page.getByLabel("Tool activity detail")).toHaveValue("compact");
   await expect(page.getByLabel("Show elapsed time")).not.toBeChecked();
+  await page.getByText("Accessibility", { exact: true }).click();
   await page.getByRole("button", { name: "Reset to recommended defaults" }).click();
   await expect(page.getByLabel("Show elapsed time")).toBeChecked();
   await expect(page.getByLabel("Tool activity detail")).toHaveValue("balanced");

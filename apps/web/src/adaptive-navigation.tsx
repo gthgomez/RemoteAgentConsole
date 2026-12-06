@@ -4,10 +4,10 @@ import type {
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { cloudIsWorking } from "@remote-agent-console/contracts";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { runtimeName } from "./appearance";
 import { cloudStateText } from "./cloud-ui";
-import { projectName, RuntimeMark, statusText } from "./workspace";
+import { projectName, RuntimeMark, statusText, storageText } from "./workspace";
 
 export type SessionOrganizing = { name?: string; pinned?: boolean; archived?: boolean };
 export type SessionPreferences = Record<string, SessionOrganizing>;
@@ -45,18 +45,6 @@ export function saveSessionPreferences(value: SessionPreferences) {
   } catch {
     return false;
   }
-}
-
-export function sessionInArchive(
-  item: SessionSummary,
-  preference: SessionOrganizing | undefined,
-  archive: boolean,
-  hostOnline: boolean,
-) {
-  const active = item.cloud
-    ? cloudIsWorking(item.cloud.state)
-    : ["running", "waiting_permission", "waiting_input", "stopping"].includes(item.status);
-  return Boolean(preference?.archived) === archive || (!archive && hostOnline && active);
 }
 
 export function sessionPreference(value: SessionPreferences, id: string) {
@@ -122,6 +110,420 @@ export function WorkspaceSheet({
   );
 }
 
+const activeLocalStates = new Set(["creating", "running", "stopping"]);
+const localAttentionStates = new Set(["waiting_permission", "waiting_input"]);
+const groupNames = ["Needs attention", "Active", "Pinned", "Recent"] as const;
+
+type SessionGroup = (typeof groupNames)[number];
+type SessionFilters = { runtime: string; project: string; status: string; execution: string };
+const emptyFilters: SessionFilters = { runtime: "", project: "", status: "", execution: "" };
+
+function sessionExecutionLabel(item: SessionSummary) {
+  if (item.cloud) return cloudStateText(item.cloud.state);
+  if (item.status === "waiting_input") return "Input needed";
+  if (item.status === "idle") return "Ready";
+  return statusText(item.status).replace(/^./, (first) => first.toUpperCase());
+}
+
+function describeSession(
+  item: SessionSummary,
+  runtimes: RuntimeSummary[],
+  projects: ProjectSummary[],
+  preference: SessionOrganizing | undefined,
+  hostOnline: boolean,
+) {
+  const runtime = runtimes.find((candidate) => item.runtimeId === candidate.id);
+  const agent = runtimeName(item.runtimeId, runtime);
+  const project = projectName(item.projectId, projects, item.projectDisplayName);
+  const cloudReview = item.cloud?.state === "unknown" && item.cloud.awaitingFollowUp;
+  const attention =
+    hostOnline &&
+    Boolean(
+      item.cloud
+        ? item.cloud.deliveryUnconfirmed ||
+            (item.cloud.state === "unknown" && item.cloud.issue) ||
+            cloudReview
+        : localAttentionStates.has(item.status),
+    );
+  const active =
+    hostOnline &&
+    (item.cloud ? cloudIsWorking(item.cloud.state) : activeLocalStates.has(item.status));
+  const group: SessionGroup = attention
+    ? "Needs attention"
+    : active
+      ? "Active"
+      : preference?.pinned
+        ? "Pinned"
+        : "Recent";
+  const title =
+    preference?.name ||
+    item.title ||
+    storageText(`rac-last-prompt:${item.id}`) ||
+    `${agent} session`;
+  const statusKey = item.cloud?.deliveryUnconfirmed
+    ? "delivery_unconfirmed"
+    : cloudReview
+      ? "review_needed"
+      : (item.cloud?.state ?? item.status);
+  const statusLabel = item.cloud?.deliveryUnconfirmed
+    ? "Delivery unconfirmed"
+    : cloudReview
+      ? "Review needed"
+      : sessionExecutionLabel(item);
+  const status =
+    hostOnline || item.cloud?.deliveryUnconfirmed
+      ? statusLabel
+      : item.cloud
+        ? "Cloud status unconfirmed"
+        : "Status unknown";
+  const execution = item.cloud ? "Cloud" : "Local";
+  return {
+    item,
+    runtime,
+    agent,
+    project,
+    title,
+    statusKey,
+    statusLabel,
+    status,
+    group,
+    attention,
+    active,
+    execution,
+    preference,
+  };
+}
+
+export type SessionListEntry = ReturnType<typeof describeSession>;
+
+const iconPaths = {
+  search: "M15 15l4 4M16 10.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Z",
+  filters: "M4 7h5m4 0h7M4 17h9m4 0h3M9 4v6m4 4v6",
+  settings:
+    "M10 3h4l.6 2.7 2.2 1.3 2.6-.9 2 3.5-2 1.8v2.5l2 1.8-2 3.5-2.6-.9-2.2 1.3L14 22h-4l-.6-2.5-2.2-1.3-2.6.9-2-3.5 2-1.8v-2.5l-2-1.8 2-3.5 2.6.9 2.2-1.3L10 3Zm5 9.3a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+  plus: "M12 5v14M5 12h14",
+  resume: "M4 6v5h5m-5 0a8 8 0 1 1 2.1 6.5M12 8v4l3 2",
+  chevron: "m9 6 6 6-6 6",
+} as const;
+
+export function WorkspaceIcon({ name }: { name: keyof typeof iconPaths }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="20"
+      height="20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <title>{name}</title>
+      <path d={iconPaths[name]} />
+    </svg>
+  );
+}
+
+type BrowserData = {
+  projects: ProjectSummary[];
+  runtimes: RuntimeSummary[];
+  sessions: SessionSummary[];
+  preferences: SessionPreferences;
+  hostOnline: boolean;
+};
+
+export function useSessionBrowserState() {
+  const [query, setQuery] = useState("");
+  const [archived, setArchived] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] = useState(emptyFilters);
+  return {
+    query,
+    setQuery,
+    archived,
+    setArchived,
+    searchOpen,
+    setSearchOpen,
+    filtersOpen,
+    setFiltersOpen,
+    filters,
+    setFilters,
+  };
+}
+export type SessionBrowserState = ReturnType<typeof useSessionBrowserState>;
+
+export function SessionBrowser({
+  projects,
+  runtimes,
+  sessions,
+  preferences,
+  hostOnline,
+  renderEntry,
+  browserState,
+}: BrowserData & {
+  browserState: SessionBrowserState;
+  renderEntry(entry: SessionListEntry): ReactNode;
+}) {
+  const {
+    query,
+    setQuery,
+    archived,
+    setArchived,
+    searchOpen,
+    setSearchOpen,
+    filtersOpen,
+    setFiltersOpen,
+    filters,
+    setFilters,
+  } = browserState;
+  const searchId = useId();
+  const filtersId = useId();
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const term = query.trim().toLocaleLowerCase();
+  const selectedFilters = Object.values(filters).filter(Boolean).length;
+  const filterCount = selectedFilters + Number(archived);
+  const entries = sessions.map((item) =>
+    describeSession(item, runtimes, projects, sessionPreference(preferences, item.id), hostOnline),
+  );
+  const stateChoices = [
+    ...new Map(
+      entries.map(({ statusKey, statusLabel }) => [
+        statusKey,
+        statusKey === "completed" ? "Completed" : statusKey === "failed" ? "Failed" : statusLabel,
+      ]),
+    ).entries(),
+  ].sort(([, a], [, b]) => a.localeCompare(b));
+  if (filters.status && !stateChoices.some(([value]) => value === filters.status)) {
+    stateChoices.push([filters.status, statusText(filters.status)]);
+  }
+  const matching = entries
+    .filter(
+      ({
+        item,
+        preference,
+        attention,
+        active,
+        agent,
+        project,
+        title,
+        execution,
+        statusKey,
+        status,
+      }) =>
+        (Boolean(preference?.archived) === archived || (!archived && (attention || active))) &&
+        (!term ||
+          [title, item.title, project, agent, execution, status, item.cloud?.repository].some(
+            (value) => value?.toLocaleLowerCase().includes(term),
+          )) &&
+        (!filters.runtime || item.runtimeId === filters.runtime) &&
+        (!filters.project || item.projectId === filters.project) &&
+        (!filters.status || statusKey === filters.status) &&
+        (!filters.execution || execution.toLowerCase() === filters.execution),
+    )
+    .sort((a, b) => b.item.updatedAt.localeCompare(a.item.updatedAt));
+
+  useEffect(() => {
+    if (searchOpen) searchInput.current?.focus();
+  }, [searchOpen]);
+
+  function resetFilters() {
+    setFilters(emptyFilters);
+    setArchived(false);
+    filterButton.current?.focus();
+  }
+
+  const filterOptions = [
+    {
+      key: "runtime",
+      label: "Agent",
+      choices: runtimes.map(({ id, displayName }) => [id, displayName]),
+    },
+    {
+      key: "project",
+      label: "Project",
+      choices: projects.map(({ id, displayName }) => [id, displayName]),
+    },
+    { key: "status", label: "Status", choices: stateChoices },
+    {
+      key: "execution",
+      label: "Location",
+      choices: [
+        ["local", "Local"],
+        ["cloud", "Cloud"],
+      ],
+    },
+  ] as const;
+  const sections = archived
+    ? [{ label: "Archived", rows: matching }]
+    : groupNames.map((label) => ({ label, rows: matching.filter(({ group }) => group === label) }));
+  const searching = Boolean(selectedFilters || term);
+
+  return (
+    <section
+      className="session-browser"
+      aria-label="Sessions"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        if (
+          filtersOpen &&
+          (event.target === filterButton.current ||
+            (event.target instanceof Element && event.target.closest("[data-session-filters]")))
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          setFiltersOpen(false);
+          filterButton.current?.focus();
+        } else if (
+          searchOpen &&
+          (event.target === searchInput.current || event.target === searchButton.current)
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSearchOpen(false);
+          searchButton.current?.focus();
+        }
+      }}
+    >
+      <div className="session-browser-tools" hidden={!sessions.length && !filterCount && !term}>
+        <button
+          type="button"
+          ref={searchButton}
+          className="session-tool-button"
+          aria-label={term ? "Search sessions (active)" : "Search sessions"}
+          title="Search sessions"
+          aria-expanded={searchOpen}
+          aria-controls={searchId}
+          data-active={Boolean(term)}
+          onClick={() => setSearchOpen((open) => !open)}
+        >
+          <WorkspaceIcon name="search" />
+        </button>
+        <button
+          type="button"
+          ref={filterButton}
+          className="session-tool-button"
+          aria-label={filterCount ? `Filter sessions (${filterCount} active)` : "Filter sessions"}
+          title="Filter sessions"
+          aria-expanded={filtersOpen}
+          aria-controls={filtersId}
+          data-active={filterCount > 0}
+          onClick={() => setFiltersOpen((open) => !open)}
+        >
+          <WorkspaceIcon name="filters" />
+          {filterCount > 0 && (
+            <span className="session-filter-count" aria-hidden="true">
+              {filterCount}
+            </span>
+          )}
+        </button>
+        {filterCount > 0 && (
+          <button
+            type="button"
+            className="quiet-action session-clear-filters"
+            onClick={resetFilters}
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
+      <div id={searchId} className="session-search" hidden={!searchOpen}>
+        <label className="sr-only" htmlFor={`${searchId}-input`}>
+          Find a session
+        </label>
+        <input
+          id={`${searchId}-input`}
+          ref={searchInput}
+          type="search"
+          placeholder="Find a session"
+          value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+        />
+      </div>
+      <div
+        id={filtersId}
+        className="session-filter-panel"
+        data-session-filters
+        hidden={!filtersOpen}
+      >
+        <fieldset>
+          <legend className="sr-only">Filter sessions</legend>
+          {filterOptions.map(({ key, label, choices }) => (
+            <label key={key}>
+              {label}
+              <select
+                value={filters[key]}
+                onChange={(event) => setFilters({ ...filters, [key]: event.currentTarget.value })}
+              >
+                <option value="">All</option>
+                {choices.map(([value, displayName]) => (
+                  <option key={value} value={value}>
+                    {displayName}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </fieldset>
+        <button
+          type="button"
+          className="quiet-action"
+          aria-pressed={archived}
+          onClick={() => {
+            setArchived((value) => !value);
+            setFiltersOpen(false);
+            filterButton.current?.focus();
+          }}
+        >
+          {archived ? "Back to current sessions" : "Archived sessions"}
+        </button>
+      </div>
+      {archived && (
+        <p className="session-archive-note">Showing sessions archived on this device.</p>
+      )}
+      {matching.length ? (
+        sections.map(
+          ({ label, rows }) =>
+            rows.length > 0 && (
+              <section className="session-group" key={label} aria-label={label}>
+                <h3>{label}</h3>
+                <ul>
+                  {rows.map((entry) => (
+                    <li key={entry.item.id}>{renderEntry(entry)}</li>
+                  ))}
+                </ul>
+              </section>
+            ),
+        )
+      ) : (
+        <div className="session-browser-empty" role="status">
+          <strong>
+            {searching
+              ? "No matching sessions"
+              : archived
+                ? "No archived sessions"
+                : sessions.length
+                  ? "No current sessions"
+                  : "No sessions yet"}
+          </strong>
+          {searching ? (
+            <p>Try a different search or clear your filters.</p>
+          ) : archived ? (
+            <p>Session archives are saved on this device.</p>
+          ) : sessions.length ? (
+            <p>Open Archived sessions from filters to find sessions stored on this device.</p>
+          ) : (
+            <p>Start a new conversation or return to one from your agent.</p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function WorkspaceNavigation({
   projects,
   runtimes,
@@ -132,145 +534,90 @@ export function WorkspaceNavigation({
   onSelect,
   onHome,
   onNew,
-}: {
-  projects: ProjectSummary[];
-  runtimes: RuntimeSummary[];
-  sessions: SessionSummary[];
+  onResume,
+}: BrowserData & {
   sessionId: string;
-  preferences: SessionPreferences;
-  hostOnline: boolean;
   onSelect(id: string): void;
-  onHome(view: "sessions" | "appearance" | "runtimes"): void;
+  onHome(view: "sessions" | "settings"): void;
   onNew(): void;
+  onResume(): void;
 }) {
-  const [query, setQuery] = useState("");
-  const [project, setProject] = useState("");
-  const [archived, setArchived] = useState(false);
-  const term = query.trim().toLocaleLowerCase();
-  const rows = sessions
-    .filter((item) => {
-      const preference = sessionPreference(preferences, item.id);
-      const name = projectName(item.projectId, projects);
-      const title = preference?.name || item.title || name;
-      return (
-        (!project || item.projectId === project) &&
-        sessionInArchive(item, preference, archived, hostOnline) &&
-        (!term ||
-          [title, name, item.cloud?.repository, runtimeName(item.runtimeId)].some((value) =>
-            value?.toLocaleLowerCase().includes(term),
-          ))
-      );
-    })
-    .sort((a, b) => {
-      const attention = (item: SessionSummary) =>
-        hostOnline && ["waiting_permission", "waiting_input"].includes(item.status) ? 1 : 0;
-      return (
-        attention(b) - attention(a) ||
-        Number(Boolean(sessionPreference(preferences, b.id)?.pinned)) -
-          Number(Boolean(sessionPreference(preferences, a.id)?.pinned)) ||
-        b.updatedAt.localeCompare(a.updatedAt)
-      );
-    });
-
+  const browserState = useSessionBrowserState();
   return (
     <nav aria-label="Session navigation" className="adaptive-navigation">
       <button type="button" className="nav-brand" onClick={() => onHome("sessions")}>
-        <span aria-hidden="true">⌘</span> Fieldwork
+        <span className="quiet-brand-mark" aria-hidden="true">
+          F
+        </span>{" "}
+        Fieldwork
       </button>
-      <button type="button" className="nav-new secondary" disabled={!hostOnline} onClick={onNew}>
-        New session <span aria-hidden="true">＋</span>
-      </button>
-      <label className="nav-filter">
-        <span className="sr-only">Find a session</span>
-        <input
-          type="search"
-          placeholder="Find a session"
-          value={query}
-          onChange={(event) => setQuery(event.currentTarget.value)}
-        />
-      </label>
-      <label className="nav-filter">
-        <span className="sr-only">Filter by project</span>
-        <select value={project} onChange={(event) => setProject(event.currentTarget.value)}>
-          <option value="">All projects</option>
-          {projects.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.displayName}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="nav-primary-actions">
+        <button type="button" className="nav-new secondary" disabled={!hostOnline} onClick={onNew}>
+          <WorkspaceIcon name="plus" /> New session
+        </button>
+        <button
+          type="button"
+          className="nav-new quiet-action"
+          disabled={!hostOnline}
+          onClick={onResume}
+        >
+          <WorkspaceIcon name="resume" /> Resume session
+        </button>
+      </div>
       <div className="nav-sessions">
-        <div className="nav-heading">
-          <strong>{archived ? "Archived" : "Recent sessions"}</strong>
-          <button
-            type="button"
-            className="quiet-action"
-            aria-pressed={archived}
-            onClick={() => setArchived((value) => !value)}
-          >
-            {archived ? "Show recent" : "Archive"}
-          </button>
-        </div>
-        {rows.length ? (
-          rows.map((item) => {
-            const preference = sessionPreference(preferences, item.id);
-            const projectLabel = projectName(item.projectId, projects);
-            const runtime = runtimes.find((candidate) => candidate.id === item.runtimeId);
-            const status = hostOnline
-              ? item.cloud
-                ? cloudStateText(item.cloud.state)
-                : statusText(item.status)
-              : "Status unknown";
-            return (
-              <button
-                type="button"
-                className="nav-session"
-                key={item.id}
-                aria-current={item.id === sessionId ? "page" : undefined}
-                onClick={() => onSelect(item.id)}
-              >
-                <RuntimeMark id={item.runtimeId} />
-                <span className="nav-session-text">
-                  <strong>
-                    {preference?.pinned && (
-                      <span role="img" aria-label="Pinned">
-                        ✦{" "}
-                      </span>
-                    )}
-                    {preference?.name || item.title || projectLabel}
-                  </strong>
-                  <small>
-                    {projectLabel} · {runtimeName(item.runtimeId, runtime)}
-                  </small>
-                  <small
-                    data-attention={
-                      hostOnline && ["waiting_permission", "waiting_input"].includes(item.status)
-                    }
-                  >
-                    {item.cloud ? "Cloud" : "Local"} · {status}
-                    {preference?.archived ? " · Archived" : ""}
-                  </small>
-                </span>
-              </button>
-            );
-          })
-        ) : (
-          <p className="field-help">No matching sessions.</p>
-        )}
+        <SessionBrowser
+          browserState={browserState}
+          projects={projects}
+          runtimes={runtimes}
+          sessions={sessions}
+          preferences={preferences}
+          hostOnline={hostOnline}
+          renderEntry={({
+            item,
+            title,
+            project,
+            agent,
+            status,
+            attention,
+            execution,
+            preference,
+          }) => (
+            <button
+              type="button"
+              className="nav-session"
+              aria-current={item.id === sessionId ? "page" : undefined}
+              onClick={() => onSelect(item.id)}
+            >
+              <RuntimeMark id={item.runtimeId} />
+              <span className="nav-session-text">
+                <strong title={title}>
+                  {preference?.pinned && (
+                    <span role="img" aria-label="Pinned">
+                      ✦{" "}
+                    </span>
+                  )}
+                  {title}
+                </strong>
+                <small>
+                  {agent} · {project}
+                </small>
+                <small data-attention={attention}>
+                  {execution} · {status}
+                  {preference?.archived ? " · Archived" : ""}
+                </small>
+              </span>
+            </button>
+          )}
+        />
       </div>
       <footer>
-        <button type="button" className="quiet-action" onClick={() => onHome("runtimes")}>
-          Runtimes
-        </button>
-        <button type="button" className="quiet-action" onClick={() => onHome("appearance")}>
-          Appearance
+        <button type="button" className="quiet-action" onClick={() => onHome("settings")}>
+          Settings
         </button>
       </footer>
     </nav>
   );
 }
-
 export function SessionOrganization({
   preference,
   onChange,

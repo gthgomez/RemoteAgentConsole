@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { PairingAuthService } from "../src/auth/device-auth.js";
 import { SQLiteHostStore } from "../src/store.js";
+import { hostFixtureEnvironment } from "./fixture-environment.js";
 
 const hostRoot = fileURLToPath(new URL("..", import.meta.url));
 const serverEntry = fileURLToPath(new URL("../src/server.ts", import.meta.url));
@@ -52,8 +53,7 @@ describe("production host startup", () => {
     const missingExecutable = join(directory, "missing-cli");
     const child = spawn(process.execPath, ["--import", "tsx", serverEntry], {
       cwd: hostRoot,
-      env: {
-        ...process.env,
+      env: hostFixtureEnvironment({
         NODE_ENV: "test",
         RAC_HOST_PORT: String(port),
         RAC_HOST_DATABASE_PATH: databasePath,
@@ -61,7 +61,7 @@ describe("production host startup", () => {
         RAC_COMMAND_CODE_EXECUTABLE: missingExecutable,
         RAC_OPENCODE_EXECUTABLE: missingExecutable,
         RAC_PROJECTS_JSON: "[]",
-      },
+      }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     children.push(child);
@@ -107,8 +107,7 @@ describe("production host database ownership", () => {
     function start(port: number) {
       const child = spawn(process.execPath, ["--import", "tsx", serverEntry], {
         cwd: hostRoot,
-        env: {
-          ...process.env,
+        env: hostFixtureEnvironment({
           RAC_HOST_PORT: String(port),
           RAC_CONTROL_DIRECTORY: directory,
           RAC_HOST_DATABASE_PATH: join(directory, "host.sqlite"),
@@ -116,7 +115,7 @@ describe("production host database ownership", () => {
           RAC_COMMAND_CODE_EXECUTABLE: missingExecutable,
           RAC_OPENCODE_EXECUTABLE: missingExecutable,
           RAC_PROJECTS_JSON: "[]",
-        },
+        }),
         stdio: ["ignore", "pipe", "pipe"],
       });
       children.push(child);

@@ -141,10 +141,12 @@ export class HostClient {
     });
   }
 
-  async createSession(input: CreateSessionRequest): Promise<SessionCreated> {
+  async createSession(input: CreateSessionRequest, signal?: AbortSignal): Promise<SessionCreated> {
     const value = await this.request<{ session: unknown }>("/api/v1/sessions", {
       method: "POST",
       body: JSON.stringify(input),
+      headers: { [sessionConfigurationHeader]: "1" },
+      ...(signal && { signal }),
     });
     return sessionSchema.parse(value.session);
   }

@@ -1,0 +1,230 @@
+import { expect, test } from "@playwright/test";
+import type { CreateSessionRequest, Session } from "@remote-agent-console/contracts";
+
+const projects = [
+  { id: "first", displayName: "First project" },
+  { id: "target", displayName: "Target project" },
+];
+const date = "2026-12-06T12:00:00.000Z";
+const runtimes = [
+  { id: "codex", displayName: "Codex" },
+  { id: "command-code", displayName: "Command Code" },
+  { id: "opencode", displayName: "OpenCode" },
+].map((runtime) => ({
+  ...runtime,
+  installed: true,
+  capabilities: {
+    sessions: { create: true, list: true, resume: true },
+    interaction: { cancel: true, permissions: true, questions: true },
+    models: { selectable: false, effort: false },
+    modes: false,
+    plans: false,
+    commands: false,
+    images: false,
+    files: false,
+  },
+}));
+
+function session(id: string, status: Session["status"], title: string): Session {
+  return {
+    id,
+    status,
+    title,
+    runtimeId: "codex",
+    machineId: "Laptop fixture",
+    projectId: "target",
+    createdAt: date,
+    updatedAt: date,
+    activeTurnId: status === "running" ? "turn" : null,
+  };
+}
+
+test("launch is explicit and a lost response reuses the same request and selection", async ({
+  page,
+}) => {
+  const requests: CreateSessionRequest[] = [];
+  const result = session("created", "idle", "Selected project session");
+  await page.setViewportSize({ width: 320, height: 510 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => localStorage.setItem("rac-preferred-project", "removed-project"));
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions") && route.request().method() === "POST") {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) return route.abort("connectionreset");
+      return route.fulfill({ status: 201, json: { session: result } });
+    }
+    if (path.endsWith("/sessions"))
+      return route.fulfill({ json: { sessions: requests.length > 1 ? [result] : [] } });
+    if (path.endsWith("/controls")) return route.fulfill({ json: { commands: [] } });
+    if (path.endsWith("/events"))
+      return route.fulfill({ contentType: "text/event-stream", body: "" });
+    return route.fulfill({ json: { session: result } });
+  });
+  await page.goto("/");
+  const launch = page.getByRole("button", { name: "New session" });
+  await launch.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  const start = dialog.getByRole("button", { name: "Start Codex" });
+  await expect(start).toBeDisabled();
+  await expect(dialog.getByRole("status")).toContainText("previous project is no longer available");
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await expect(dialog.getByRole("searchbox", { name: "Find a project" })).toBeFocused();
+  await page.goBack();
+  await expect(dialog.getByRole("button", { name: /^Project/ })).toBeFocused();
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await dialog.getByRole("searchbox", { name: "Find a project" }).fill("target");
+  await dialog.getByRole("button", { name: "Target project" }).click();
+  await expect(dialog.getByRole("button", { name: /^Project/ })).toBeFocused();
+  await dialog.getByRole("button", { name: /Permissions Use host default/ }).click();
+  await dialog.getByRole("button", { name: /^Full access/ }).click();
+  await expect(start).toBeDisabled();
+  await dialog.getByRole("button", { name: /Permissions Full access/ }).click();
+  await dialog.getByRole("button", { name: /^Custom permissions/ }).click();
+  await dialog.getByLabel("Sandbox").selectOption("read-only");
+  await dialog.getByLabel("Approval policy").selectOption("never");
+  await expect(start).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await start.click();
+  await expect(dialog.getByRole("alert")).toContainText("Retry the same selection");
+  await expect(dialog.getByRole("button", { name: /Project Target project/ })).toBeVisible();
+  await expect(dialog.getByLabel("Sandbox")).toHaveValue("read-only");
+  await start.click();
+  await expect(page).toHaveURL(/\/sessions\/created$/);
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toMatchObject({
+    projectId: "target",
+    runtimeId: "codex",
+    codexExecution: { sandbox: "read-only", approvalPolicy: "never", approvalReviewer: "user" },
+  });
+  expect(requests[1]).toEqual(requests[0]);
+  await page.goBack();
+  await launch.click();
+  await expect(dialog.getByRole("button", { name: /Permissions Use host default/ })).toBeVisible();
+  await page.goBack();
+  await expect(dialog).toBeHidden();
+  await expect(launch).toBeFocused();
+});
+
+test("a pending launch can be dismissed and its receipt survives reload", async ({ page }) => {
+  const requests: CreateSessionRequest[] = [];
+  const launched = session("one-launch", "idle", "Only one launch");
+  let finish = () => {};
+  const delayed = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions") && route.request().method() === "POST") {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) {
+        await delayed;
+        return route.abort("connectionreset");
+      }
+      return route.fulfill({ status: 201, json: { session: launched } });
+    }
+    if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions: [] } });
+    if (path.endsWith("/controls")) return route.fulfill({ json: { commands: [] } });
+    if (path.endsWith("/events"))
+      return route.fulfill({ contentType: "text/event-stream", body: "" });
+    return route.fulfill({ json: { session: launched } });
+  });
+  await page.goto("/");
+  const newSession = page.getByRole("button", { name: "New session", exact: true });
+  const launcher = page.getByRole("dialog", { name: "New session" });
+  const start = launcher.getByRole("button", { name: "Start Codex" });
+  try {
+    await newSession.click();
+    await start.click();
+    await expect.poll(() => requests.length).toBe(1);
+    await page.goBack();
+    await expect(launcher).toBeHidden();
+    await expect(page.getByText("Opening session…", { exact: true })).toBeVisible();
+  } finally {
+    finish();
+  }
+  await expect(page.getByText(/Retry the same selection/)).toBeVisible();
+  await page.reload();
+  await newSession.click();
+  await start.click();
+  await expect(page).toHaveURL(/\/sessions\/one-launch$/);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toEqual(requests[0]);
+});
+
+test("groups attention once and resumes a specific native conversation without creating a new one", async ({
+  page,
+}) => {
+  const requests: CreateSessionRequest[] = [];
+  const retained = {
+    ...session("known", "disconnected", "Retained conversation"),
+    nativeSessionId: "known-native",
+  };
+  const active = session("active", "running", "Active conversation");
+  const attention = session("attention", "waiting_input", "Follow-up needed");
+  const result = { ...retained, status: "idle" as const };
+  await page.addInitScript(() => {
+    localStorage.setItem("rac-preferred-project", "target");
+    localStorage.setItem(
+      "rac-organized-sessions-v1",
+      JSON.stringify({ attention: { pinned: true, archived: true } }),
+    );
+  });
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/native-sessions"))
+      return route.fulfill({
+        json: {
+          sessions: [
+            { id: "known-native", title: "Duplicate native label", updatedAt: date },
+            { id: "different-native", title: "Different native conversation", updatedAt: date },
+          ],
+        },
+      });
+    if (path.endsWith("/sessions") && route.request().method() === "POST") {
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, json: { session: result } });
+    }
+    if (path.endsWith("/sessions"))
+      return route.fulfill({ json: { sessions: [active, attention, retained] } });
+    if (path.endsWith("/controls")) return route.fulfill({ json: { commands: [] } });
+    if (path.endsWith("/events"))
+      return route.fulfill({ contentType: "text/event-stream", body: "" });
+    return route.fulfill({ json: { session: result } });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Needs attention" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Follow-up needed/ })).toHaveCount(1);
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Search sessions" }).click();
+  await page.getByRole("searchbox", { name: "Find a session" }).fill("retained");
+  await page.getByRole("button", { name: "Filter sessions" }).click();
+  await page.getByRole("combobox", { name: "Agent", exact: true }).selectOption("opencode");
+  await expect(page.getByRole("button", { name: /Retained conversation/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page.getByRole("button", { name: /Retained conversation/ })).toBeVisible();
+  await page.getByRole("button", { name: "Resume session" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resume session" });
+  const resume = dialog.getByRole("button", { name: "Resume session", exact: true });
+  await expect(resume).toBeDisabled();
+  await expect(dialog.getByRole("radio", { name: /Different native conversation/ })).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: /Duplicate native label/ })).toHaveCount(0);
+  await dialog.getByRole("searchbox", { name: "Find a conversation" }).fill("retained");
+  await dialog.getByRole("radio", { name: /Retained conversation/ }).check();
+  await resume.click();
+  await expect(page).toHaveURL(/\/sessions\/known$/);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({
+    projectId: "target",
+    runtimeId: "codex",
+    nativeSessionId: "known-native",
+    resumeFieldworkId: "known",
+  });
+});

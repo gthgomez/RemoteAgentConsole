@@ -188,6 +188,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         session = await createRuntimeSessionPort(adapter, {
           ...input,
           onEvent(event) {
+            if (failed) return;
             if (event.eventType === "session.error") {
               failed = true;
               if (nativeId) busy.delete(nativeId);
@@ -206,7 +207,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
             try {
               await connection.close();
             } finally {
-              if (nativeId) busy.delete(nativeId);
+              if (!failed && nativeId) busy.delete(nativeId);
               sessions.delete(owned);
             }
           },
