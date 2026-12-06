@@ -1,6 +1,9 @@
+import { mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RuntimeEvent } from "@remote-agent-console/runtime-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAcpRuntimeAdapter } from "../src/index.js";
 
 const fakeAgent = fileURLToPath(new URL("../../testkit/src/fake-agent.js", import.meta.url));
@@ -31,6 +34,109 @@ describe("ACP runtime adapter", () => {
         choices: [{ value: "normal", label: "Normal" }],
       },
     });
+  });
+
+  it.each([
+    { conflict: false, expectedMode: "plan" },
+    { conflict: true, expectedMode: "Unconfirmed" },
+  ])(
+    "blocks prompts until a legacy ACP mode reply agrees with native state ($expectedMode)",
+    async ({ conflict, expectedMode }) => {
+      const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+      const directory = await mkdtemp(join(tmpdir(), "fieldwork-acp-mode-"));
+      const releaseFile = join(directory, "release-mode-ack");
+      try {
+        const connection = await adapter(script, [
+          "--legacy",
+          releaseFile,
+          ...(conflict ? ["--conflict"] : []),
+        ]).connect({
+          projectId: "demo",
+        });
+        const session = await connection.createSession();
+        sessions.push(session);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const rejected = expect(
+          session.setControl?.({ kind: "mode", value: "plan", expectedRevision: 0 }),
+        ).rejects.toThrow("did not confirm");
+        await vi.advanceTimersByTimeAsync(30_000);
+        await rejected;
+        expect(await session.getControls?.()).toMatchObject({ mode: { current: "Unconfirmed" } });
+        await expect(session.prompt("Wait for the mode")).rejects.toThrow("confirm settings");
+        vi.useRealTimers();
+        await writeFile(releaseFile, "");
+        await expect
+          .poll(() => session.getControls?.())
+          .toMatchObject({
+            commands: [{ name: "test-ack" }],
+            mode: { current: expectedMode, revision: 1 },
+          });
+      } finally {
+        vi.useRealTimers();
+        await rm(releaseFile, { force: true });
+        await rmdir(directory);
+      }
+    },
+  );
+
+  it("does not overwrite a native mode update with a conflicting settings reply", async () => {
+    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+    const connection = await adapter(script).connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+
+    await expect(
+      session.setControl?.({ kind: "mode", value: "plan", expectedRevision: 0 }),
+    ).rejects.toThrow("did not select the requested value");
+    expect(await session.getControls?.()).toMatchObject({
+      mode: { current: "Unconfirmed" },
+      modelEffortState: "unconfirmed",
+    });
+    await expect(session.prompt("Review before running")).rejects.toThrow("confirm settings");
+  });
+
+  it("keeps the native effort for a new model and restores explicitly confirmed choices by model", async () => {
+    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+    const connection = await adapter(script).connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+
+    expect(await session.setControl?.({ kind: "effort", value: "high" })).toMatchObject({
+      effort: { current: "high" },
+      effortResolution: "explicit",
+      modelEffortState: "runtime",
+    });
+    expect(await session.setControl?.({ kind: "model", value: "second" })).toMatchObject({
+      model: { current: "second" },
+      effort: { current: "low" },
+      effortResolution: "runtime",
+    });
+    expect(await session.setControl?.({ kind: "model", value: "first" })).toMatchObject({
+      model: { current: "first" },
+      effort: { current: "high" },
+      effortResolution: "remembered",
+    });
+    await expect(session.setControl?.({ kind: "model", value: "rejected" })).rejects.toThrow(
+      "did not select the requested value",
+    );
+    expect(await session.getControls?.()).toMatchObject({
+      model: { current: "first" },
+      effort: { current: "high" },
+      modelEffortState: "runtime",
+    });
+  });
+
+  it("makes conflicting native configuration acknowledgments explicit and blocks prompts", async () => {
+    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+    const connection = await adapter(script).connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+
+    await expect(session.setControl?.({ kind: "model", value: "conflict" })).rejects.toThrow(
+      "did not select the requested value",
+    );
+    expect(await session.getControls?.()).toMatchObject({ modelEffortState: "unconfirmed" });
+    await expect(session.prompt("Must never be sent")).rejects.toThrow("Reconnect the ACP session");
   });
 
   it("normalizes streamed text and tool updates and continues after the chosen permission option", async () => {

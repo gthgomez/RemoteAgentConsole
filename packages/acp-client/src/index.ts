@@ -153,14 +153,28 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
       let config: readonly acp.SessionConfigOption[] = [];
       let modes: acp.SessionModeState | null | undefined;
       let modeRevision = 0;
+      let configurationUnconfirmed = false;
+      let effortResolution: SessionControls["effortResolution"] = "runtime";
+      let effortNotice: string | undefined;
+      const preferredEfforts = new Map<string, string>();
       function controls(): SessionControls {
         const model = selector(config, "model");
         const effort = selector(config, "effort");
         const mode = selector(config, "mode") ?? legacyModeSelector(modes);
         return {
           ...(model && { model }),
-          ...(effort && { effort }),
-          ...(mode && { mode: { ...mode, revision: modeRevision } }),
+          ...(effort && { effort, effortResolution }),
+          ...(effortNotice && { effortNotice }),
+          ...((model || effort || configurationUnconfirmed) && {
+            modelEffortState: configurationUnconfirmed ? "unconfirmed" : "runtime",
+          }),
+          ...(mode && {
+            mode: {
+              ...mode,
+              current: configurationUnconfirmed ? "Unconfirmed" : mode.current,
+              revision: modeRevision,
+            },
+          }),
           commands: sessionId ? (advertised.get(sessionId) ?? []) : [],
         };
       }
@@ -238,8 +252,17 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
         }
         if (update.sessionUpdate === "config_option_update") {
           const oldMode = selector(config, "mode")?.current;
+          const oldModel = selector(config, "model")?.current;
+          const oldEffort = selector(config, "effort")?.current;
           config = update.configOptions;
           if (selector(config, "mode")?.current !== oldMode) modeRevision += 1;
+          if (
+            selector(config, "model")?.current !== oldModel ||
+            selector(config, "effort")?.current !== oldEffort
+          ) {
+            effortResolution = "runtime";
+            effortNotice = undefined;
+          }
           return;
         }
         if (loadingHistory) {
@@ -430,6 +453,57 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           sessionId = created.sessionId;
           config = created.configOptions ?? config;
           modes = created.modes;
+          async function waitForSetting<T>(pending: Promise<T>, accept: (result: T) => boolean) {
+            let result: T;
+            try {
+              result = await withDeadline(
+                pending,
+                30_000,
+                new AcpConfigTimeoutError("Runtime did not confirm its setting"),
+              );
+            } catch (error) {
+              if (error instanceof AcpConfigTimeoutError) {
+                configurationUnconfirmed = true;
+                void pending.then(accept, () => {
+                  if (!ended) configurationUnconfirmed = false;
+                });
+              }
+              throw error;
+            }
+            if (!accept(result)) throw new Error("The runtime did not select the requested value");
+          }
+
+          async function applyConfigOption(kind: "model" | "effort" | "mode", value: string) {
+            const before = config;
+            const entry = before.find(
+              (item) => item.type === "select" && matchesControl(item, kind),
+            );
+            if (!entry) throw new Error("Setting is unavailable for this session");
+            const pending = connection.agent.request(acp.methods.agent.session.setConfigOption, {
+              sessionId: created.sessionId,
+              configId: entry.id,
+              value,
+            });
+            const accept = (result: Awaited<typeof pending>) => {
+              if (ended) return false;
+              if (config === before) {
+                config = result.configOptions;
+                if (selector(config, "mode")?.current !== selector(before, "mode")?.current)
+                  modeRevision += 1;
+              }
+              configurationUnconfirmed =
+                selector(config, "model")?.current !==
+                  selector(result.configOptions, "model")?.current ||
+                selector(config, "effort")?.current !==
+                  selector(result.configOptions, "effort")?.current ||
+                (kind === "mode" &&
+                  selector(config, "mode")?.current !==
+                    selector(result.configOptions, "mode")?.current);
+              return !configurationUnconfirmed && selector(config, kind)?.current === value;
+            };
+            await waitForSetting(pending, accept);
+          }
+
           const sessionCapabilities = { ...capabilities, modes: Boolean(controls().mode) };
           session = {
             id: created.sessionId,
@@ -448,6 +522,8 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
             getControls: controls,
             async setControl(change) {
               if (ended || promptActive) throw new Error("ACP session is busy or disconnected");
+              if (configurationUnconfirmed)
+                throw new Error("Reconnect the ACP session to confirm settings");
               const { kind, value } = change;
               if (kind === "collaboration")
                 throw new Error("This runtime has no Codex collaboration mode");
@@ -456,36 +532,74 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 throw new Error("The native session mode changed");
               if (!selection?.choices.some((choice) => choice.value === value))
                 throw new Error("Setting is unavailable for this session");
+              if (kind !== "mode") {
+                const previousModel = selector(config, "model")?.current;
+                if (kind === "model" && previousModel === value) return controls();
+                effortNotice = undefined;
+                await applyConfigOption(kind, value);
+                if (kind === "effort") {
+                  const model = selector(config, "model")?.current;
+                  if (model !== previousModel) {
+                    effortResolution = "runtime";
+                    throw new Error("The runtime changed the model while selecting effort");
+                  }
+                  if (model) preferredEfforts.set(model, value);
+                  effortResolution = "explicit";
+                  return controls();
+                }
+                effortResolution = "runtime";
+                const remembered = preferredEfforts.get(value);
+                if (remembered === undefined) return controls();
+                const effort = selector(config, "effort");
+                if (effort?.choices.some((choice) => choice.value === remembered)) {
+                  try {
+                    if (effort.current !== remembered)
+                      await applyConfigOption("effort", remembered);
+                    effortResolution = "remembered";
+                  } catch (error) {
+                    effortNotice = "The runtime did not restore the saved reasoning effort.";
+                    throw error;
+                  }
+                } else {
+                  effortNotice =
+                    "The saved effort is unavailable. The current runtime selection is shown.";
+                }
+                return controls();
+              }
               const entry = config.find(
                 (item) => item.type === "select" && matchesControl(item, kind),
               );
               if (entry) {
-                const result = await withDeadline(
-                  connection.agent.request(acp.methods.agent.session.setConfigOption, {
-                    sessionId: created.sessionId,
-                    configId: entry.id,
-                    value,
-                  }),
-                );
-                config = result.configOptions;
-              } else if (kind === "mode" && modes) {
+                await applyConfigOption("mode", value);
+                return controls();
+              }
+              if (modes) {
                 const previous = modes;
-                await withDeadline(
+                await waitForSetting(
                   connection.agent.request(acp.methods.agent.session.setMode, {
                     sessionId: created.sessionId,
                     modeId: value,
                   }),
+                  () => {
+                    if (ended) return false;
+                    if (modes === previous && previous.currentModeId !== value) {
+                      modes = { ...previous, currentModeId: value };
+                      modeRevision += 1;
+                    }
+                    configurationUnconfirmed = modes?.currentModeId !== value;
+                    return !configurationUnconfirmed;
+                  },
                 );
-                if (modes === previous) modes = { ...previous, currentModeId: value };
               } else {
                 throw new Error("Setting is unavailable for this session");
               }
-              if (kind === "mode") modeRevision += 1;
               return controls();
             },
             async prompt(text) {
               if (ended) throw new Error("ACP process is not available");
               if (promptActive) throw new Error("ACP session is already working");
+              if (configurationUnconfirmed)
+                throw new Error("Reconnect the ACP session to confirm settings");
               promptActive = true;
               turnId = `turn-${randomUUID()}`;
               const currentTurnId = turnId;
@@ -569,13 +683,19 @@ function selector(config: readonly acp.SessionConfigOption[], kind: "model" | "e
   return parsed.success ? parsed.data : undefined;
 }
 
-async function withDeadline<T>(pending: Promise<T>, timeout = 30_000): Promise<T> {
+class AcpConfigTimeoutError extends Error {}
+
+async function withDeadline<T>(
+  pending: Promise<T>,
+  timeout = 30_000,
+  timeoutError = new Error("Runtime did not respond"),
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       pending,
       new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("Runtime did not respond")), timeout);
+        timer = setTimeout(() => reject(timeoutError), timeout);
       }),
     ]);
   } finally {

@@ -151,6 +151,120 @@ it("blocks prompts when Codex acknowledges a permission change without confirmin
   }
 });
 
+it("follows native model pages and preserves the selected model and remembered effort through Plan", async () => {
+  function nativeModel(model: string, defaultReasoningEffort = "medium") {
+    return {
+      model,
+      displayName: model,
+      defaultReasoningEffort,
+      supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({
+        reasoningEffort,
+        description: `Native ${reasoningEffort} description`,
+      })),
+    };
+  }
+  const firstPage = [
+    nativeModel("first"),
+    ...Array.from({ length: 59 }, (_, index) => nativeModel(`model-${index}`)),
+  ];
+  const fixtures = rpc.request.getMockImplementation();
+  rpc.request.mockImplementation(async (method, params) => {
+    if (method === "thread/start")
+      return { thread: { id: "thread" }, model: "first", reasoningEffort: "medium", ...workspace };
+    if (method === "model/list")
+      return params.cursor
+        ? {
+            data: [
+              nativeModel("first"),
+              nativeModel("second", "low"),
+              nativeModel("no-default", "unsupported"),
+            ],
+            nextCursor: null,
+          }
+        : { data: firstPage, nextCursor: "second-page" };
+    if (method === "collaborationMode/list") return { data: [{ mode: "plan", name: "Plan" }] };
+    if (method === "turn/start") return { turn: { id: "live-turn", status: "inProgress" } };
+    return fixtures?.(method, params);
+  });
+
+  const session = await start();
+  const initial = await session.getControls?.();
+  expect(initial?.modelCatalogComplete).toBe(true);
+  expect(initial?.model?.choices).toHaveLength(62);
+  expect(rpc.request).toHaveBeenCalledWith("model/list", {
+    limit: 60,
+    includeHidden: false,
+    cursor: "second-page",
+  });
+
+  await session.setControl?.({ kind: "effort", value: "high" });
+  expect(await session.setControl?.({ kind: "model", value: "no-default" })).toMatchObject({
+    effort: { current: "Inherited" },
+    effortResolution: "inherited",
+  });
+  expect(await session.setControl?.({ kind: "model", value: "second" })).toMatchObject({
+    effort: { current: "low" },
+    effortResolution: "default",
+  });
+  expect(await session.setControl?.({ kind: "model", value: "first" })).toMatchObject({
+    effort: { current: "high" },
+    effortResolution: "remembered",
+    modelEffortState: "next-turn",
+  });
+  await session.setControl?.({ kind: "collaboration", value: "plan", expectedRevision: 0 });
+
+  await session.prompt("Plan a harmless change");
+  expect(rpc.request).toHaveBeenLastCalledWith(
+    "turn/start",
+    expect.objectContaining({
+      model: "first",
+      effort: "high",
+      collaborationMode: {
+        mode: "plan",
+        settings: { model: "first", reasoning_effort: "high", developer_instructions: null },
+      },
+    }),
+  );
+  rpc.onEvent({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { id: "live-turn", status: "completed" } },
+  });
+  expect((await session.getControls?.())?.collaboration).toMatchObject({ confirmed: "plan" });
+  rpc.onEvent({
+    method: "thread/settings/updated",
+    params: { threadId: "another-thread", threadSettings: { model: "first", effort: "high" } },
+  });
+  expect((await session.getControls?.())?.modelEffortState).toBe("next-turn");
+  rpc.onEvent({
+    method: "thread/settings/updated",
+    params: { threadId: "thread", threadSettings: { model: "first", effort: "high" } },
+  });
+  expect((await session.getControls?.())?.modelEffortState).toBe("runtime");
+  await session.setControl?.({ kind: "model", value: "second" });
+  await session.prompt("Keep planning with the other model");
+  expect(rpc.request).toHaveBeenLastCalledWith(
+    "turn/start",
+    expect.objectContaining({
+      model: "second",
+      effort: "low",
+      collaborationMode: {
+        mode: "plan",
+        settings: { model: "second", reasoning_effort: "low", developer_instructions: null },
+      },
+    }),
+  );
+});
+
+it("reports a partial catalog when a native pagination cursor repeats", async () => {
+  const fixtures = rpc.request.getMockImplementation();
+  rpc.request.mockImplementation(async (method, params) =>
+    method === "model/list" ? { data: [], nextCursor: "repeated" } : fixtures?.(method, params),
+  );
+  const session = await start();
+  expect((await session.getControls?.())?.modelCatalogComplete).toBe(false);
+  expect(rpc.request.mock.calls.filter(([method]) => method === "model/list")).toHaveLength(2);
+});
+
 it("uses verified command labels and safe workspace file names without retaining raw arguments", async () => {
   rpc.request.mockImplementationOnce(async () => ({
     thread: {
@@ -180,6 +294,19 @@ it("uses verified command labels and safe workspace file names without retaining
               commandActions: [{ type: "read", path: "auth.json" }],
             },
             { id: "test", type: "commandExecution", command: "npm test", exitCode: 1 },
+            { id: "git", type: "commandExecution", command: "git status --short", exitCode: 0 },
+            {
+              id: "edit-safe",
+              type: "fileChange",
+              status: "completed",
+              changes: [{ path: "src/example.ts" }],
+            },
+            {
+              id: "edit-private",
+              type: "fileChange",
+              status: "completed",
+              changes: [{ path: "private-token.txt" }],
+            },
             {
               id: "raw",
               type: "commandExecution",
@@ -198,6 +325,9 @@ it("uses verified command labels and safe workspace file names without retaining
     "Read file",
     "Read file",
     "Run npm test",
+    "Inspect Git working tree · git status --short",
+    "Edit example.ts",
+    "Edit files",
     "Run command",
   ]);
   expect(tools?.find((event) => event.toolCallId === "test")?.details?.exitCode).toBe(1);

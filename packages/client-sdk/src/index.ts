@@ -15,6 +15,7 @@ import {
   eventHeartbeatHeader,
   eventReplayThroughHeader,
   executionControlsHeader,
+  expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
   type NativeSessionSummary,
   nativeSessionSummarySchema,
@@ -25,6 +26,7 @@ import {
   runtimeSummarySchema,
   type Session,
   type SessionControls,
+  sessionConfigurationHeader,
   sessionControlsSchema,
   sessionSchema,
   type UpdateStatus,
@@ -199,7 +201,7 @@ export class HostClient {
 
   async getSessionControls(sessionId: string, signal?: AbortSignal): Promise<SessionControls> {
     const value = await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`, {
-      headers: { [executionControlsHeader]: "1" },
+      headers: { [executionControlsHeader]: "1", [sessionConfigurationHeader]: "1" },
       ...(signal ? { signal } : {}),
     });
     return sessionControlsSchema.parse(value);
@@ -208,10 +210,17 @@ export class HostClient {
   async setSessionControl(
     sessionId: string,
     input: ChangeSessionControl,
+    expectedConfigurationRevision?: string,
   ): Promise<SessionControls> {
     const value = await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`, {
       method: "PUT",
-      headers: { [executionControlsHeader]: "1" },
+      headers: {
+        [executionControlsHeader]: "1",
+        [sessionConfigurationHeader]: "1",
+        ...(expectedConfigurationRevision !== undefined && {
+          [expectedConfigurationRevisionHeader]: expectedConfigurationRevision,
+        }),
+      },
       body: JSON.stringify(input),
     });
     return sessionControlsSchema.parse(value);
@@ -227,13 +236,20 @@ export class HostClient {
     sessionId: string,
     input: PromptRequest,
     expectedModeRevision?: number,
+    expectedConfigurationRevision?: string,
   ): Promise<AcceptedResponse & { turnId: string }> {
     return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompts`, {
       method: "POST",
       body: JSON.stringify(input),
-      ...(expectedModeRevision !== undefined && {
-        headers: { [expectedModeRevisionHeader]: String(expectedModeRevision) },
-      }),
+      headers: {
+        [sessionConfigurationHeader]: "1",
+        ...(expectedModeRevision !== undefined && {
+          [expectedModeRevisionHeader]: String(expectedModeRevision),
+        }),
+        ...(expectedConfigurationRevision !== undefined && {
+          [expectedConfigurationRevisionHeader]: expectedConfigurationRevision,
+        }),
+      },
     });
   }
 

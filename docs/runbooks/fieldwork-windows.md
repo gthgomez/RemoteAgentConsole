@@ -39,7 +39,7 @@ For startup failures, inspect `host.err.log` and `host.out.log` in the data dire
 
 From a session, open **Browse sessions** on a phone or use the session navigation rail on desktop. Search by title, project, or harness. Open **Session details** to name, pin, or archive a session on the current browser. Archiving leaves the remote session and its history intact. Running and attention-needed sessions stay visible in recent while the host is reachable.
 
-Use **Find in conversation** to search retained messages or tool summaries, **Latest issue** to jump to a recorded error, and **Jump to latest** to return to the live end. On desktop, press Enter to send and Shift+Enter for a new line. On a touch keyboard, use the Send button. Drafts stay in the current browser when a session or window closes. Ctrl+Enter or Command+Enter sends from a hardware keyboard. Type a slash to find supported commands and press Down Arrow to move into the suggestions.
+Open **Search conversation** in the session header to search retained messages and tool summaries. Use Previous or Next, or Enter and Shift+Enter, to move between matches. **Latest issue** jumps to the latest recorded error. The down-arrow returns you to the end after you scroll up. On desktop, press Enter to send and Shift+Enter for a new line. On a touch keyboard, use the Send button. Drafts stay in the current browser when a session or window closes. Ctrl+Enter or Command+Enter sends from a hardware keyboard. Type a slash to find supported commands and press Down Arrow to move into the suggestions.
 
 Select **Copy response** below a completed reply to copy its retained Markdown. Interrupted and imported history have separate copy labels. The response menu offers plain text and the original prompt with its response. Individual code blocks and error or tool details have copy actions. If clipboard access fails, the copy dialog provides a selectable text field.
 
@@ -49,7 +49,13 @@ In **Appearance**, select the runtime theme, activity detail, timestamps, elapse
 
 ## Session controls
 
-The model button above the composer opens model search and the reasoning options for the current model. Changes apply to the next prompt. Use **Commands** or type `/` to find supported session commands. Choosing one fills the composer for review before sending. For Codex, `/compact` uses native app-server compaction. OpenCode and Command Code supply commands and settings through ACP.
+Open the model and effort button in the composer to see the current model and its reasoning options. Tap or drag along the track, or use the arrow keys, Home and End. Release to apply the selection. Runtimes that return nonordinal choices use option rows. A model with one available effort shows the value as text.
+
+Select the model name inside the picker to search by name or native identifier. Fieldwork recalls an explicitly selected effort for each model within the same live attachment when the runtime supports it. A new attachment discovers its own settings. Where the runtime supplies a default or inherits the effort, the picker identifies that choice. Review any configuration error before sending. Fieldwork keeps the draft and refreshes settings if another device has changed them.
+
+Codex **Agent behavior** selects Default or Plan for the next prompt when advertised by the runtime. **Permissions** shows the effective sandbox, approval policy, and reviewer. Changing behavior leaves permissions in effect. Command Code and OpenCode display their own advertised modes. **Session details** lists the current session settings. Use its **Technical details** to see the native session ID or disconnect a local idle session.
+
+Use **Commands** or type `/` to find supported session commands. Choosing one fills the composer for review before sending. For Codex, `/compact` uses native app-server compaction. OpenCode and Command Code supply commands and settings through ACP.
 
 ## Appearance
 

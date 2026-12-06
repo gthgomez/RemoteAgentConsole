@@ -1,8 +1,13 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { extname } from "node:path";
 import fastifyStatic from "@fastify/static";
-import type { EventEnvelope, SessionSummary, UpdateStatus } from "@remote-agent-console/contracts";
+import type {
+  EventEnvelope,
+  SessionControls,
+  SessionSummary,
+  UpdateStatus,
+} from "@remote-agent-console/contracts";
 import {
   activityPresentationHeader,
   apiErrorSchema,
@@ -20,6 +25,7 @@ import {
   eventHeartbeatHeader,
   eventReplayThroughHeader,
   executionControlsHeader,
+  expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
   healthResponseSchema,
   nativeSessionSummarySchema,
@@ -30,6 +36,7 @@ import {
   promptRequestSchema,
   runtimeSummarySchema,
   runtimesResponseSchema,
+  sessionConfigurationHeader,
   sessionControlsSchema,
   sessionResponseSchema,
   sessionSchema,
@@ -144,6 +151,84 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     store.close?.();
   });
   const changingControls = new Set<string>();
+  const configurationGenerations = new WeakMap<StoredSession, string>();
+  const negotiatesConfiguration = (request: FastifyRequest, stored: StoredSession) =>
+    request.headers[sessionConfigurationHeader] === "1" &&
+    Boolean(stored.runtimeSession?.getControls && stored.runtimeSession.setControl);
+  function configurationGeneration(stored: StoredSession) {
+    let generation = configurationGenerations.get(stored);
+    if (!generation) {
+      generation = randomUUID();
+      configurationGenerations.set(stored, generation);
+    }
+    return generation;
+  }
+  function configurationRevision(stored: StoredSession, controls: SessionControls) {
+    return createHash("sha256")
+      .update(
+        JSON.stringify([
+          configurationGeneration(stored),
+          controls.modelEffortState,
+          controls.model?.current,
+          controls.effort?.current,
+          controls.mode?.current,
+          controls.mode?.revision,
+          controls.codexExecution,
+          controls.collaboration?.requested,
+          controls.collaboration?.confirmed,
+          controls.collaboration?.revision,
+        ]),
+      )
+      .digest("hex");
+  }
+  function sendControls(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    stored: StoredSession,
+    controls: SessionControls,
+  ) {
+    const {
+      mode,
+      codexExecution,
+      collaboration,
+      modelCatalogComplete,
+      modelEffortState,
+      effortResolution,
+      effortNotice,
+      ...legacy
+    } = sessionControlsSchema.parse(controls);
+    const result: SessionControls = {
+      model: legacy.model,
+      effort: legacy.effort,
+      commands: legacy.commands,
+    };
+    if (request.headers[executionControlsHeader] === "1")
+      Object.assign(result, { mode, codexExecution, collaboration });
+    if (request.headers[sessionConfigurationHeader] === "1")
+      Object.assign(result, {
+        ...(negotiatesConfiguration(request, stored) && {
+          configurationRevision: configurationRevision(stored, controls),
+        }),
+        modelCatalogComplete,
+        modelEffortState,
+        effortResolution,
+        effortNotice,
+      });
+    return reply
+      .header("vary", `${executionControlsHeader}, ${sessionConfigurationHeader}`)
+      .send(result);
+  }
+  const staleConfiguration = (reply: FastifyReply) =>
+    reply
+      .code(409)
+      .send(
+        emptyError(
+          "stale_configuration",
+          "Session settings changed. Review the current settings and try again.",
+        ),
+      );
+  const validConfigurationRevision = (value: unknown): value is string =>
+    typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
   const createInFlight = new Map<
     string,
     { fingerprint: string; promise: Promise<IdempotencyResult> }
@@ -967,24 +1052,23 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId);
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      const runtime = stored.runtimeSession;
+      const negotiated = negotiatesConfiguration(request, stored);
+      const generation = negotiated ? configurationGeneration(stored) : undefined;
+      if (negotiated && changingControls.has(request.params.sessionId))
+        return staleConfiguration(reply);
       try {
-        const controls = (await stored.runtimeSession?.getControls?.()) ?? { commands: [] };
-        if (
-          options.pairingAuth &&
-          !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
-        ) {
+        const controls = (await runtime?.getControls?.()) ?? { commands: [] };
+        if (!isAuthorized(request))
           return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
-        }
-        const { mode, codexExecution, collaboration, ...legacy } =
-          sessionControlsSchema.parse(controls);
-        return reply.header("vary", executionControlsHeader).send({
-          ...legacy,
-          ...(mode && request.headers[executionControlsHeader] === "1" && { mode }),
-          ...(codexExecution &&
-            request.headers[executionControlsHeader] === "1" && { codexExecution }),
-          ...(collaboration &&
-            request.headers[executionControlsHeader] === "1" && { collaboration }),
-        });
+        if (
+          negotiated &&
+          (runtime !== stored.runtimeSession ||
+            changingControls.has(request.params.sessionId) ||
+            generation !== configurationGeneration(stored))
+        )
+          return staleConfiguration(reply);
+        return sendControls(request, reply, stored, controls);
       } catch {
         return reply.code(502).send(emptyError("runtime_error", "Could not load session controls"));
       }
@@ -1015,10 +1099,30 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           .send(emptyError("session_busy", "Wait for the session to finish the current action"));
       }
       if (options.admission?.draining) return drainResponse(reply);
+      const expectedRevision = request.headers[expectedConfigurationRevisionHeader];
+      if (expectedRevision === undefined && negotiatesConfiguration(request, stored))
+        return staleConfiguration(reply);
+      if (expectedRevision !== undefined && !validConfigurationRevision(expectedRevision))
+        return reply
+          .code(400)
+          .send(emptyError("validation_error", "Invalid configuration revision"));
       changingControls.add(sessionId);
       try {
+        const current =
+          expectedRevision !== undefined || input.data.kind === "mode"
+            ? await runtime.getControls?.()
+            : undefined;
+        if (!isAuthorized(request))
+          return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+        if (options.admission?.draining) return drainResponse(reply);
+        if (runtime !== stored.runtimeSession) return staleConfiguration(reply);
+        if (
+          expectedRevision !== undefined &&
+          (!current || expectedRevision !== configurationRevision(stored, current))
+        )
+          return staleConfiguration(reply);
         if (input.data.kind === "mode") {
-          const mode = (await runtime.getControls?.())?.mode;
+          const mode = current?.mode;
           if (!mode)
             return reply
               .code(409)
@@ -1034,27 +1138,15 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
                   "The native mode changed. Review the current setting and try again.",
                 ),
               );
-          if (!isAuthorized(request))
-            return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
           stored.modeRevisionRequired = true;
         }
+        // Even a rejected runtime call can have applied part of a settings change.
+        configurationGenerations.set(stored, randomUUID());
         const controls = await runtime.setControl(input.data);
-        if (
-          options.pairingAuth &&
-          !options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId)
-        ) {
+        if (!isAuthorized(request))
           return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
-        }
-        const { mode, codexExecution, collaboration, ...legacy } =
-          sessionControlsSchema.parse(controls);
-        return reply.header("vary", executionControlsHeader).send({
-          ...legacy,
-          ...(mode && request.headers[executionControlsHeader] === "1" && { mode }),
-          ...(codexExecution &&
-            request.headers[executionControlsHeader] === "1" && { codexExecution }),
-          ...(collaboration &&
-            request.headers[executionControlsHeader] === "1" && { collaboration }),
-        });
+        if (runtime !== stored.runtimeSession) return staleConfiguration(reply);
+        return sendControls(request, reply, stored, controls);
       } catch {
         return reply
           .code(502)
@@ -1143,9 +1235,21 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           .code(409)
           .send(emptyError("session_unavailable", "Session runtime is unavailable"));
       const expectedModeRevision = request.headers[expectedModeRevisionHeader];
+      const expectedConfigurationRevision = request.headers[expectedConfigurationRevisionHeader];
+      if (expectedConfigurationRevision === undefined && negotiatesConfiguration(request, stored))
+        return staleConfiguration(reply);
+      if (
+        expectedConfigurationRevision !== undefined &&
+        !validConfigurationRevision(expectedConfigurationRevision)
+      )
+        return reply
+          .code(400)
+          .send(emptyError("validation_error", "Invalid configuration revision"));
       if (
         stored.runtimeSession &&
-        (stored.modeRevisionRequired || expectedModeRevision !== undefined)
+        (stored.modeRevisionRequired ||
+          expectedModeRevision !== undefined ||
+          expectedConfigurationRevision !== undefined)
       ) {
         const modeChanged = () =>
           reply
@@ -1156,11 +1260,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
                 "Execution mode changed. Review the current mode before sending.",
               ),
             );
-        if (expectedModeRevision === undefined) return modeChanged();
+        if (stored.modeRevisionRequired && expectedModeRevision === undefined) return modeChanged();
         if (
-          typeof expectedModeRevision !== "string" ||
-          !/^\d+$/.test(expectedModeRevision) ||
-          !Number.isSafeInteger(Number(expectedModeRevision))
+          expectedModeRevision !== undefined &&
+          (typeof expectedModeRevision !== "string" ||
+            !/^\d+$/.test(expectedModeRevision) ||
+            !Number.isSafeInteger(Number(expectedModeRevision)))
         ) {
           return reply
             .code(400)
@@ -1169,14 +1274,36 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         const runtime = stored.runtimeSession;
         changingControls.add(request.params.sessionId);
         try {
-          const mode = (await runtime.getControls?.())?.mode;
+          const controls = await runtime.getControls?.();
           if (!isAuthorized(request))
             return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
           if (options.admission?.draining) return drainResponse(reply);
-          if (runtime !== stored.runtimeSession || mode?.revision !== Number(expectedModeRevision))
+          if (
+            expectedModeRevision !== undefined &&
+            (runtime !== stored.runtimeSession ||
+              controls?.mode?.revision !== Number(expectedModeRevision))
+          )
             return modeChanged();
+          if (
+            expectedConfigurationRevision !== undefined &&
+            (runtime !== stored.runtimeSession ||
+              !controls ||
+              expectedConfigurationRevision !== configurationRevision(stored, controls))
+          )
+            return staleConfiguration(reply);
+          if (controls?.modelEffortState === "unconfirmed")
+            return reply
+              .code(409)
+              .send(
+                emptyError(
+                  "settings_unconfirmed",
+                  "The runtime has not confirmed its settings. Refresh or reconnect the session before sending.",
+                ),
+              );
         } catch {
-          return modeChanged();
+          return expectedConfigurationRevision === undefined
+            ? modeChanged()
+            : staleConfiguration(reply);
         } finally {
           changingControls.delete(request.params.sessionId);
         }

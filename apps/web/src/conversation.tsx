@@ -90,7 +90,9 @@ function ToolRow({
   const heading = (
     <>
       <ToolMark glyph={glyph} motion={motion} />
-      <strong className="tool-name">{title}</strong>
+      <strong className="tool-name" title={title}>
+        {title}
+      </strong>
       {duration !== undefined && (
         <time className="tool-duration" dateTime={`PT${duration / 1000}S`}>
           {durationText(duration)}
@@ -120,13 +122,26 @@ function ToolRow({
       }}
     >
       <summary className="tool-heading">{heading}</summary>
-      <dl className="tool-result">
-        {pathTitle && (
-          <div>
-            <dt>Runtime title</dt>
-            <dd>{item.text}</dd>
-          </div>
+      <div className="tool-operation">
+        {(pathTitle || details?.kind === "execute" || item.text.length > 34) && (
+          <>
+            <span className="sr-only">Recorded operation</span>
+            <code>{item.text}</code>
+          </>
         )}
+        {status === "failed" && (
+          <p>
+            {details?.exitCode !== undefined ? (
+              <>
+                <span>Exit code</span> <strong>{details.exitCode}</strong>
+              </>
+            ) : (
+              "The runtime reported that this operation failed."
+            )}
+          </p>
+        )}
+      </div>
+      <dl className="tool-result">
         {details?.kind && details.kind !== "other" && (
           <div>
             <dt>Operation</dt>
@@ -145,7 +160,7 @@ function ToolRow({
             <dd>{details.changedFileCount}</dd>
           </div>
         )}
-        {details?.exitCode !== undefined && (
+        {status !== "failed" && details?.exitCode !== undefined && (
           <div>
             <dt>Exit code</dt>
             <dd>{details.exitCode}</dd>

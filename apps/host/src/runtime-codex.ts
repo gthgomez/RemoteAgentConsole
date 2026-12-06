@@ -44,7 +44,7 @@ type Item = {
   commandActions?: { type: string; path?: string | null }[];
   durationMs?: number | null;
   exitCode?: number | null;
-  changes?: unknown[];
+  changes?: { path?: unknown }[];
 };
 type Turn = { id: string; status: string; items?: Item[] };
 type Thread = {
@@ -69,8 +69,60 @@ type CodexModel = {
   model: string;
   displayName: string;
   defaultReasoningEffort?: string;
-  supportedReasoningEfforts: { reasoningEffort: string }[];
+  hidden?: boolean;
+  supportedReasoningEfforts: { reasoningEffort: string; description?: string }[];
 };
+type CodexModelCatalog = { models: CodexModel[]; complete: boolean };
+const catalogPageSize = 60;
+const catalogLimit = 1_500;
+const catalogPageLimit = 25;
+
+async function listModels(rpc: CodexRpc): Promise<CodexModelCatalog> {
+  const models = new Map<string, CodexModel>();
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < catalogPageLimit; page += 1) {
+    const { data, nextCursor } = await rpc.request<{
+      data: CodexModel[];
+      nextCursor?: string | null;
+    }>("model/list", { includeHidden: false, limit: catalogPageSize, ...(cursor && { cursor }) });
+    for (const entry of data) {
+      if (
+        !entry?.model?.trim() ||
+        entry.model.length > 256 ||
+        entry.hidden ||
+        models.has(entry.model)
+      )
+        continue;
+      if (models.size >= catalogLimit) return { models: [...models.values()], complete: false };
+      models.set(entry.model, entry);
+    }
+    if (nextCursor == null) return { models: [...models.values()], complete: true };
+    if (!nextCursor || nextCursor.length > 4_096 || cursors.has(nextCursor)) break;
+    cursor = nextCursor;
+    cursors.add(cursor);
+  }
+  return { models: [...models.values()], complete: false };
+}
+
+function modelEfforts(model?: CodexModel) {
+  const choices = new Map<string, { value: string; label: string; description?: string }>();
+  for (const option of model?.supportedReasoningEfforts ?? []) {
+    const { reasoningEffort: value, description } = option;
+    if (!value?.trim() || value.length > 256 || choices.has(value)) continue;
+    if (choices.size >= catalogLimit) break;
+    choices.set(value, {
+      value,
+      label:
+        value === "xhigh"
+          ? "Extra high"
+          : value.replace(/^./, (character) => character.toUpperCase()),
+      ...(description?.trim() && { description: description.trim().slice(0, 400) }),
+    });
+  }
+  return [...choices.values()];
+}
+
 const compact = { name: "compact", description: "Summarize earlier conversation context" };
 
 type Approval = { requestId: string | number; options: readonly RuntimePermissionOption[] };
@@ -271,7 +323,7 @@ function describeTool(
             : action === "search"
               ? "Search files"
               : command === "git status" || command === "git status --short"
-                ? "Inspect Git working tree"
+                ? `Inspect Git working tree · ${command}`
                 : command
                   ? `Run ${command}`
                   : "Run command";
@@ -295,9 +347,13 @@ function describeTool(
         },
       };
     }
-    case "fileChange":
+    case "fileChange": {
+      const file =
+        Array.isArray(item.changes) && item.changes.length === 1
+          ? displayFile(item.changes[0]?.path, cwd, cwd)
+          : undefined;
       return {
-        title: "Edit files",
+        title: file ? `Edit ${file}` : "Edit files",
         details: {
           kind: "edit",
           ...(item.status === "completed" &&
@@ -306,6 +362,7 @@ function describeTool(
             }),
         },
       };
+    }
     case "mcpToolCall":
       return { title: "MCP tool", details: { kind: "other" } };
     case "dynamicToolCall":
@@ -371,8 +428,13 @@ function codexSession(
   const { thread } = result;
   let model = result.model;
   let effort = result.reasoningEffort ?? undefined;
-  let overrides: { model?: string; effort?: string } = {};
-  let catalog: Promise<CodexModel[]> | undefined;
+  let nativeModel = model;
+  let nativeEffort = result.reasoningEffort;
+  let effortResolution: SessionControls["effortResolution"] = effort ? "runtime" : "inherited";
+  let effortNotice: string | undefined;
+  const preferredEfforts = new Map<string, string>();
+  let overrides: { model?: string; effort?: string | null } = {};
+  let catalog: Promise<CodexModelCatalog> | undefined;
   let requestedCollaboration: string | undefined;
   let confirmedCollaboration = result.collaborationMode?.mode;
   let collaborationRevision = 0;
@@ -405,15 +467,10 @@ function codexSession(
           );
         })
         .catch(() => []);
-    catalog ??= rpc
-      .request<{ data: CodexModel[] }>("model/list", { includeHidden: false, limit: 60 })
-      .then(
-        ({ data }) => data,
-        (error) => {
-          catalog = undefined;
-          throw error;
-        },
-      );
+    catalog ??= listModels(rpc).catch((error) => {
+      catalog = undefined;
+      throw error;
+    });
     collaborationCatalog ??= rpc
       .request<{ data: { mode?: string | null; name: string }[] }>("collaborationMode/list", {})
       .then(({ data }) =>
@@ -424,7 +481,7 @@ function codexSession(
         ),
       )
       .catch(() => []);
-    const [models, collaborationChoices, executionChoices] = await Promise.all([
+    const [{ models, complete }, collaborationChoices, executionChoices] = await Promise.all([
       catalog,
       collaborationCatalog,
       executionCatalog ?? [],
@@ -433,28 +490,32 @@ function codexSession(
       sameCodexExecution(codexExecution, settings),
     );
     const currentModel = models.find((choice) => choice.model === model);
-    const efforts =
-      currentModel?.supportedReasoningEfforts?.map(({ reasoningEffort }) => ({
-        value: reasoningEffort,
-        label: reasoningEffort.replace(/^./, (character) => character.toUpperCase()),
-      })) ?? [];
+    const efforts = modelEfforts(currentModel);
     return {
+      modelCatalogComplete: complete,
+      ...(model && {
+        modelEffortState:
+          (overrides.model || overrides.effort !== undefined) &&
+          (model !== nativeModel || (effort ?? null) !== nativeEffort)
+            ? "next-turn"
+            : "runtime",
+      }),
+      ...(efforts.length > 0 && { effortResolution }),
+      ...(effortNotice && { effortNotice }),
       ...(model
         ? {
             model: {
               current: model,
-              choices: models.map((m) => ({ value: m.model, label: m.displayName })),
+              choices: models.map((entry) => ({
+                value: entry.model,
+                label: entry.displayName?.trim().slice(0, 256) || entry.model,
+              })),
             },
           }
         : {}),
-      ...(efforts.length && (effort ?? currentModel?.defaultReasoningEffort)
-        ? {
-            effort: {
-              current: effort ?? currentModel?.defaultReasoningEffort ?? "",
-              choices: efforts,
-            },
-          }
-        : {}),
+      ...(efforts.length > 0 && {
+        effort: { current: effort ?? "Inherited", choices: efforts },
+      }),
       ...(codexExecution && { codexExecution }),
       ...(executionChoices.length > 0 && {
         mode: {
@@ -563,9 +624,31 @@ function codexSession(
             approvalPolicy?: unknown;
             approvalsReviewer?: unknown;
             sandboxPolicy?: { type?: string };
+            model?: unknown;
+            effort?: unknown;
           };
         }
       ).threadSettings;
+      if (
+        typeof settings?.model === "string" &&
+        settings.model.trim() &&
+        settings.model.length <= 256
+      ) {
+        const followingEffort = settings.effort;
+        nativeModel = settings.model;
+        nativeEffort =
+          followingEffort === null ||
+          (typeof followingEffort === "string" &&
+            followingEffort.trim() &&
+            followingEffort.length <= 256)
+            ? followingEffort
+            : undefined;
+        if (!overrides.model && overrides.effort === undefined) {
+          model = nativeModel;
+          effort = nativeEffort ?? undefined;
+          effortResolution = effort ? "runtime" : "inherited";
+        }
+      }
       if (!settings?.sandboxPolicy) return;
       const confirmed = confirmedCodexExecution({ ...settings, sandbox: settings.sandboxPolicy });
       if (!sameCodexExecution(confirmed, codexExecution)) {
@@ -633,6 +716,7 @@ function codexSession(
       const { kind, value } = input;
       if (active || lost) throw new Error("Codex is busy or disconnected");
       const controls = await getControls();
+      if (active || lost) throw new Error("Codex is busy or disconnected");
       if (input.kind === "collaboration") {
         if (
           input.expectedRevision !== collaborationRevision ||
@@ -689,12 +773,35 @@ function codexSession(
         throw new Error("Setting is unavailable for this session");
       if (kind === "model") {
         if (model === value) return controls;
+        const next = (await catalog)?.models.find((entry) => entry.model === value);
+        const choices = modelEfforts(next);
+        const remembered = preferredEfforts.get(value);
+        const nativeDefault = next?.defaultReasoningEffort;
+        const restore = choices.some((choice) => choice.value === remembered);
         model = value;
-        const next = (await catalog)?.find((entry) => entry.model === value);
-        effort = next?.defaultReasoningEffort;
-        overrides = { model, ...(effort ? { effort } : {}) };
+        if (restore) {
+          effort = remembered;
+          effortResolution = "remembered";
+          effortNotice = undefined;
+        } else if (choices.some((choice) => choice.value === nativeDefault)) {
+          effort = nativeDefault;
+          effortResolution = "default";
+          effortNotice = remembered
+            ? "The saved effort is unavailable for this model. Using its advertised default."
+            : "Using the advertised default for this model.";
+        } else {
+          effort = undefined;
+          effortResolution = "inherited";
+          effortNotice = choices.length
+            ? "The model did not advertise a supported default. Select an effort to request it explicitly."
+            : undefined;
+        }
+        overrides = { model, effort: effort ?? null };
       } else {
         effort = value;
+        preferredEfforts.set(model, value);
+        effortResolution = "explicit";
+        effortNotice = undefined;
         overrides = { ...overrides, effort };
       }
       return getControls();
@@ -704,7 +811,12 @@ function codexSession(
         throw new Error("Codex is busy, disconnected, or awaiting confirmed permissions");
       active = true;
       seenRequests.clear();
-      const collaboration = text === "/compact" ? undefined : requestedCollaboration;
+      const requestedBehavior = text === "/compact" ? undefined : requestedCollaboration;
+      const collaboration =
+        requestedBehavior ??
+        (text !== "/compact" && model && (overrides.model || overrides.effort)
+          ? confirmedCollaboration
+          : undefined);
       const request =
         text === "/compact"
           ? rpc.request<{ turn?: Turn }>("thread/compact/start", { threadId: thread.id })
@@ -727,8 +839,8 @@ function codexSession(
       void request.then(
         ({ turn }) => {
           if (starting === request && active && turn) activeId ??= turn.id;
-          if (starting === request && collaboration) {
-            confirmedCollaboration = collaboration;
+          if (starting === request && requestedBehavior) {
+            confirmedCollaboration = requestedBehavior;
             requestedCollaboration = undefined;
             collaborationRevision += 1;
           }

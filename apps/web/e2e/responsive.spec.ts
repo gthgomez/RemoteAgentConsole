@@ -198,6 +198,8 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   await expect(page.locator("main.workspace")).toHaveCSS("background-color", "rgb(245, 247, 246)");
   for (const [width, height] of [
     [480, 830],
+    [390, 720],
+    [360, 510],
     [915, 412],
     [1280, 800],
     [1440, 900],
