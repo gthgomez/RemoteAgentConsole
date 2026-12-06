@@ -12,7 +12,7 @@ import { codexExecutionLabel } from "./codex-launch-settings";
 import { LiquidEffort } from "./liquid-effort";
 import { client, errorMessage } from "./workspace";
 
-export type ObservedExecutionMode = { label: string | undefined; revision: number | undefined };
+export type ObservedExecutionMode = { label: string | undefined };
 export type ObservedModel = {
   label: string;
   effort: string | undefined;
@@ -80,10 +80,10 @@ function SelectorSurface({
               Math.max(box.left, viewportLeft + inset),
               viewportLeft + viewportWidth - width - inset,
             );
-      node.style.insetBlockEnd = `${innerHeight - Math.max(above, viewportTop + 64)}px`;
+      node.style.insetBlockEnd = `${innerHeight - above}px`;
       node.style.insetInlineStart = `${left}px`;
       node.style.inlineSize = `${width}px`;
-      node.style.maxBlockSize = `${Math.max(56, above - viewportTop - inset)}px`;
+      node.style.maxBlockSize = `${Math.max(0, above - viewportTop - inset)}px`;
     };
     const dismiss = () => {
       if (!node.matches(":popover-open")) close.current();
@@ -206,7 +206,7 @@ export function SessionTools({
   onMode(mode: ObservedExecutionMode | undefined): void;
   onModel(model: ObservedModel | undefined): void;
   onPending(pending: boolean): void;
-  onConfigurationRevision(revision: string | undefined): void;
+  onConfigurationRevision(revision: string | undefined, modeRevision: number | undefined): void;
   refreshKey: number;
 }) {
   const recentKey = `rac-recent-models:${runtimeId}`;
@@ -217,10 +217,11 @@ export function SessionTools({
     anchor: HTMLButtonElement;
     keepFocus: boolean;
   }>();
+  const activeSurface = useRef(surface);
+  activeSurface.current = surface;
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(modelPageSize);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState<ChangeSessionControl["kind"]>();
   const [dismissedPrefix, setDismissedPrefix] = useState<string>();
@@ -231,7 +232,7 @@ export function SessionTools({
   const acceptControls = useCallback(
     (value: SessionControls) => {
       setControls(value);
-      onConfigurationRevision(value.configurationRevision);
+      onConfigurationRevision(value.configurationRevision, value.mode?.revision);
     },
     [onConfigurationRevision],
   );
@@ -281,7 +282,6 @@ export function SessionTools({
     onPending(true);
     setSaving(input.kind);
     setError("");
-    setNotice("");
     try {
       const result = await client.setSessionControl(
         sessionId,
@@ -306,10 +306,6 @@ export function SessionTools({
         } catch {
           /* Current view still retains the list. */
         }
-        setNotice(
-          result.effortNotice ??
-            (result.effort ? `Next prompt uses ${selectedLabel(result.effort)} effort.` : ""),
-        );
       }
       return true;
     } catch (reason) {
@@ -352,8 +348,8 @@ export function SessionTools({
     collaboration?.choices.find(({ value }) => value === behavior)?.label ?? behavior;
 
   useEffect(() => {
-    onMode(effectiveLabel ? { label: effectiveLabel, revision: mode?.revision } : undefined);
-  }, [effectiveLabel, mode?.revision, onMode]);
+    onMode(effectiveLabel ? { label: effectiveLabel } : undefined);
+  }, [effectiveLabel, onMode]);
   useEffect(() => {
     onModel(
       modelLabel
@@ -392,7 +388,10 @@ export function SessionTools({
   }
 
   function navigate(next: Panel) {
-    setSurface((current) => current && { ...current, panel: next });
+    if (activeSurface.current !== surface) return;
+    setSurface((current) =>
+      current && current === surface ? { ...current, panel: next } : current,
+    );
     setQuery("");
     setLimit(modelPageSize);
   }
@@ -414,6 +413,16 @@ export function SessionTools({
             ? "Slash commands"
             : "Model and effort";
   const primaryText = modelLabel ?? (effortLabel ? "Reasoning effort" : "Session settings");
+  const effortResolution = controls?.effortResolution;
+  const notice =
+    controls?.effortNotice ??
+    (effortResolution === "remembered"
+      ? "Restored the effort you selected for this model."
+      : effortResolution === "default"
+        ? "Using this model’s default effort."
+        : effortResolution === "inherited"
+          ? "The runtime chooses the inherited effort."
+          : undefined);
 
   return (
     <div className="session-tools">
@@ -582,9 +591,6 @@ export function SessionTools({
                 <p className="selector-note" role="status">
                   {notice}
                 </p>
-              )}
-              {!notice && controls?.effortResolution === "inherited" && (
-                <p className="selector-note">The runtime chooses the inherited effort.</p>
               )}
             </>
           )}

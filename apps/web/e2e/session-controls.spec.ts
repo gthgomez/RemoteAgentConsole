@@ -42,6 +42,10 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   let rejectMode: (() => void) | undefined;
   let modeAttempts = 0;
   const effortWrites: string[] = [];
+  let releaseModel: (() => void) | undefined;
+  const modelRequest = new Promise<void>((resolve) => {
+    releaseModel = resolve;
+  });
   const modeRequest = new Promise<void>((resolve) => {
     rejectMode = resolve;
   });
@@ -102,6 +106,7 @@ test("shows confirmed model and effort and inserts an advertised slash command",
           controls.mode.revision += 1;
         }
         if (input.kind === "effort") effortWrites.push(input.value);
+        if (input.kind === "model") await modelRequest;
         if (
           input.kind === "model" &&
           input.value === "provider/deep" &&
@@ -147,9 +152,11 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   await page.mouse.up();
   await expect(effort).toHaveAttribute("aria-valuetext", "High");
   expect(effortWrites).toEqual(["high"]);
-  await effort.press("Home");
+  await effort.focus();
+  await page.keyboard.press("Home");
   await expect(effort).toHaveAttribute("aria-valuetext", "Low");
-  await effort.press("End");
+  await expect(effort).toBeFocused();
+  await page.keyboard.press("End");
   await expect(effort).toHaveAttribute("aria-valuetext", "High");
   expect(effortWrites).toEqual(["high", "low", "high"]);
   const touch = await page.context().newCDPSession(page);
@@ -182,6 +189,16 @@ test("shows confirmed model and effort and inserts an advertised slash command",
     animations: "disabled",
   });
   await catalog.getByRole("button", { name: /Deep model/ }).click();
+  await expect(catalog.getByRole("status")).toContainText("Applying session setting");
+  await catalog.getByRole("button", { name: "Close session controls" }).click();
+  await page.getByRole("button", { name: "Commands", exact: true }).click();
+  const commands = page.getByRole("dialog", { name: "Slash commands" });
+  await commands.getByLabel("Find a command").fill("compact");
+  releaseModel?.();
+  await expect(page.getByRole("button", { name: /Deep model.*High/i })).toBeVisible();
+  await expect(commands.getByLabel("Find a command")).toHaveValue("compact");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /Deep model.*High/i }).click();
   await expect(settings.getByRole("button", { name: /Deep model/ })).toBeVisible();
   await expect(effort).toHaveAttribute("aria-valuetext", "High");
   await settings.getByRole("button", { name: "Use model default" }).click();
@@ -196,6 +213,17 @@ test("shows confirmed model and effort and inserts an advertised slash command",
     path: testInfo.outputPath("session-controls-412.png"),
     animations: "disabled",
   });
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(settings.locator(".liquid-thumb")).toHaveCSS("forced-color-adjust", "none");
+  await expect(settings.locator(".liquid-thumb")).toHaveCSS("border-top-width", "2px");
+  await page.emulateMedia({ forcedColors: "none" });
+  await page.setViewportSize({ width: 412, height: 260 });
+  const overlay = await settings.boundingBox();
+  const composerBox = await page.locator("form.composer").boundingBox();
+  expect(overlay).not.toBeNull();
+  expect(composerBox).not.toBeNull();
+  expect((overlay?.y ?? 0) + (overlay?.height ?? 0)).toBeLessThanOrEqual(composerBox?.y ?? 0);
+  await page.setViewportSize({ width: 412, height: 915 });
   await page.keyboard.press("Escape");
   await expect(settings).toBeHidden();
   await expect(page.getByRole("button", { name: /Deep model.*High/i })).toBeVisible();

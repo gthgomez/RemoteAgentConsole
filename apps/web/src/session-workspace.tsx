@@ -118,7 +118,10 @@ export function SessionWorkspace({
   );
   const [receiptNeedsReview, setReceiptNeedsReview] = useState(false);
   const [busy, setBusy] = useState(false);
-  const configurationRevision = useRef<string | undefined>(undefined);
+  const configuration = useRef<{
+    revision?: string | undefined;
+    modeRevision?: number | undefined;
+  }>({});
   const settingPending = useRef(false);
   const [configurationPending, setConfigurationPending] = useState(false);
   const [configurationRefreshKey, setConfigurationRefreshKey] = useState(0);
@@ -126,9 +129,12 @@ export function SessionWorkspace({
     settingPending.current = pending;
     setConfigurationPending(pending);
   }, []);
-  const onConfigurationRevision = useCallback((revision: string | undefined) => {
-    configurationRevision.current = revision;
-  }, []);
+  const onConfigurationRevision = useCallback(
+    (revision: string | undefined, modeRevision: number | undefined) => {
+      configuration.current = { revision, modeRevision };
+    },
+    [],
+  );
   const [refresh, setRefresh] = useState(0);
   const [followStream, setFollowStream] = useState(() => !restoreReading.current);
   const [navigationOpen, setNavigationOpen] = useState(false);
@@ -601,8 +607,8 @@ export function SessionWorkspace({
           text,
           ...(pending && { reconcileOnly: true as const }),
         },
-        observedMode?.revision,
-        configurationRevision.current,
+        configuration.current.modeRevision,
+        configuration.current.revision,
       );
       savePromptRequest(null, requestId);
       setSentPrompt(text);
@@ -626,7 +632,9 @@ export function SessionWorkspace({
         !missing;
       if (
         reason instanceof HostApiError &&
-        ["stale_configuration", "settings_unconfirmed"].includes(reason.code ?? "")
+        ["stale_configuration", "settings_changed", "settings_unconfirmed"].includes(
+          reason.code ?? "",
+        )
       ) {
         setConfigurationRefreshKey((key) => key + 1);
       }

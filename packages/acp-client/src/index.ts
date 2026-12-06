@@ -447,7 +447,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           sessionId = created.sessionId;
           config = created.configOptions ?? config;
           modes = created.modes;
-          async function applyModelEffort(kind: "model" | "effort", value: string) {
+          async function applyConfigOption(kind: "model" | "effort" | "mode", value: string) {
             const before = config;
             const entry = before.find(
               (item) => item.type === "select" && matchesControl(item, kind),
@@ -469,7 +469,10 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 selector(config, "model")?.current !==
                   selector(result.configOptions, "model")?.current ||
                 selector(config, "effort")?.current !==
-                  selector(result.configOptions, "effort")?.current;
+                  selector(result.configOptions, "effort")?.current ||
+                (kind === "mode" &&
+                  selector(config, "mode")?.current !==
+                    selector(result.configOptions, "mode")?.current);
               return !configurationUnconfirmed && selector(config, kind)?.current === value;
             };
             let result: Awaited<typeof pending>;
@@ -523,7 +526,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 const previousModel = selector(config, "model")?.current;
                 if (kind === "model" && previousModel === value) return controls();
                 effortNotice = undefined;
-                await applyModelEffort(kind, value);
+                await applyConfigOption(kind, value);
                 if (kind === "effort") {
                   const model = selector(config, "model")?.current;
                   if (model !== previousModel) {
@@ -540,7 +543,8 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 const effort = selector(config, "effort");
                 if (effort?.choices.some((choice) => choice.value === remembered)) {
                   try {
-                    if (effort.current !== remembered) await applyModelEffort("effort", remembered);
+                    if (effort.current !== remembered)
+                      await applyConfigOption("effort", remembered);
                     effortResolution = "remembered";
                   } catch (error) {
                     effortNotice = "The runtime did not restore the saved reasoning effort.";
@@ -556,15 +560,10 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 (item) => item.type === "select" && matchesControl(item, kind),
               );
               if (entry) {
-                const result = await withDeadline(
-                  connection.agent.request(acp.methods.agent.session.setConfigOption, {
-                    sessionId: created.sessionId,
-                    configId: entry.id,
-                    value,
-                  }),
-                );
-                config = result.configOptions;
-              } else if (modes) {
+                await applyConfigOption("mode", value);
+                return controls();
+              }
+              if (modes) {
                 const previous = modes;
                 await withDeadline(
                   connection.agent.request(acp.methods.agent.session.setMode, {
@@ -573,6 +572,8 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                   }),
                 );
                 if (modes === previous) modes = { ...previous, currentModeId: value };
+                if (modes.currentModeId !== value)
+                  throw new Error("The runtime retained a different mode");
               } else {
                 throw new Error("Setting is unavailable for this session");
               }

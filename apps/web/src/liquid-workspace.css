@@ -227,7 +227,7 @@
   outline-offset: 2px;
   border-radius: 0.6rem;
 }
-.liquid-control:has(input:disabled) {
+.liquid-control:has(input[aria-disabled="true"]) {
   opacity: 0.62;
 }
 .liquid-rail {
@@ -275,6 +275,35 @@
 }
 .liquid-effort .selector-note {
   margin-inline: 0;
+}
+@media (forced-colors: active) {
+  .liquid-control:has(input:focus-visible) {
+    outline-color: Highlight;
+  }
+  .liquid-rail,
+  .liquid-fill,
+  .liquid-marker,
+  .liquid-thumb {
+    forced-color-adjust: none;
+    box-shadow: none;
+  }
+  .liquid-rail {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .liquid-fill,
+  .liquid-thumb {
+    background: Highlight;
+  }
+  .liquid-marker {
+    background: CanvasText;
+  }
+  .liquid-marker[data-filled="true"] {
+    background: HighlightText;
+  }
+  .liquid-thumb {
+    border: 2px solid CanvasText;
+  }
 }
 @keyframes effort-label-in {
   from {

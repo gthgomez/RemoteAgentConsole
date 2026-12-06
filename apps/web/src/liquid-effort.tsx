@@ -172,7 +172,23 @@ export function LiquidEffort({
           max={last}
           step={1}
           value={selectedIndex}
-          disabled={disabled}
+          aria-disabled={disabled}
+          onKeyDown={(event) => {
+            if (
+              disabled &&
+              [
+                "ArrowLeft",
+                "ArrowRight",
+                "ArrowUp",
+                "ArrowDown",
+                "Home",
+                "End",
+                "PageUp",
+                "PageDown",
+              ].includes(event.key)
+            )
+              event.preventDefault();
+          }}
           onPointerDown={start}
           onPointerMove={move}
           onPointerUp={finish}
@@ -180,7 +196,7 @@ export function LiquidEffort({
           onLostPointerCapture={cancel}
           onChange={(event) => {
             const next = levels[event.currentTarget.valueAsNumber];
-            if (!drag.current && next && next.value !== current) onSelect(next.value);
+            if (!disabled && !drag.current && next && next.value !== current) onSelect(next.value);
           }}
         />
       </div>

@@ -2,10 +2,19 @@ import { createInterface } from "node:readline";
 
 let model = "first";
 let effort = "low";
+let mode = "build";
 const values = (ids) => ids.map((value) => ({ value, name: value }));
 
 function configuration() {
   return [
+    {
+      id: "mode",
+      category: "mode",
+      name: "Agent mode",
+      type: "select",
+      currentValue: mode,
+      options: values(["build", "plan"]),
+    },
     {
       id: "model",
       category: "model",
@@ -56,6 +65,18 @@ input.on("line", (line) => {
         break;
       case "effort":
         effort = params.value;
+        break;
+      case "mode":
+        if (params.value === "plan") {
+          send({
+            method: "session/update",
+            params: {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: "config_option_update", configOptions: configuration() },
+            },
+          });
+        }
+        mode = params.value;
         break;
     }
     send({ id, result: { configOptions: configuration() } });

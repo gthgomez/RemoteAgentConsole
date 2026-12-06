@@ -33,6 +33,22 @@ describe("ACP runtime adapter", () => {
     });
   });
 
+  it("does not overwrite a native mode update with a conflicting settings reply", async () => {
+    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+    const connection = await adapter(script).connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+
+    await expect(
+      session.setControl?.({ kind: "mode", value: "plan", expectedRevision: 0 }),
+    ).rejects.toThrow("did not select the requested value");
+    expect(await session.getControls?.()).toMatchObject({
+      mode: { current: "build" },
+      modelEffortState: "unconfirmed",
+    });
+    await expect(session.prompt("Review before running")).rejects.toThrow("confirm settings");
+  });
+
   it("keeps the native effort for a new model and restores explicitly confirmed choices by model", async () => {
     const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
     const connection = await adapter(script).connect({ projectId: "demo" });
