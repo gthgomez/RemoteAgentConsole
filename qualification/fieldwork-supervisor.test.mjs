@@ -118,7 +118,14 @@ test("an exited Windows launcher is complete while its detached child retains in
         "$ErrorActionPreference = 'Stop'",
         "$node = (Get-Command node.exe -CommandType Application).Source",
         "$script = Join-Path $PSScriptRoot 'child.mjs'",
-        "Start-Process -FilePath $node -ArgumentList ('\"' + $script + '\"') -NoNewWindow",
+        "$stdout = Join-Path $PSScriptRoot 'child.out.log'",
+        "$stderr = Join-Path $PSScriptRoot 'child.err.log'",
+        "try {",
+        "  Start-Process -FilePath $node -ArgumentList ('\"' + $script + '\"') -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr",
+        "} catch {",
+        "  [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'launcher-error'), $_.Exception.Message)",
+        "  throw",
+        "}",
         "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'launcher-pid'), [string]$PID)",
       ].join("\n"),
     );
@@ -144,6 +151,7 @@ test("an exited Windows launcher is complete while its detached child retains in
       49322,
       false,
     );
+    invocation.catch(() => {});
     await waitUntil(() => existsSync(ready) && existsSync(parentPid));
     const pid = Number(readFileSync(parentPid, "utf8"));
     await waitUntil(() => {
@@ -165,9 +173,13 @@ test("an exited Windows launcher is complete while its detached child retains in
       "Supervisor must observe launcher exit before the child is released",
     );
     assert.equal(existsSync(finished), false);
+  } catch (error) {
+    const diagnostic = join(workspace, "launcher-error");
+    if (existsSync(diagnostic)) throw new Error(readFileSync(diagnostic, "utf8"), { cause: error });
+    throw error;
   } finally {
     write(released, "release");
-    if (invocation) await invocation;
+    if (invocation) await invocation.catch(() => {});
     if (existsSync(ready)) await waitUntil(() => existsSync(finished));
     const owned = realpathSync(workspace);
     assert.equal(owned, workspace);
