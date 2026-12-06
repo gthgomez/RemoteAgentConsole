@@ -104,6 +104,27 @@ describe("contracts", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("accepts only host-selected worktree locations for local sessions", () => {
+    const input = { requestId: "open-worktree", projectId: "repo", runtimeId: "codex" };
+    const resume = { mode: "resume", sessionId: "saved" };
+    expect(createSessionRequestSchema.parse({ ...input, workspace: resume }).workspace).toEqual(
+      resume,
+    );
+    expect(
+      createSessionRequestSchema.safeParse({
+        ...input,
+        workspace: { mode: "new", path: "C:\\other" },
+      }).success,
+    ).toBe(false);
+    expect(
+      createSessionRequestSchema.safeParse({
+        ...input,
+        workspace: resume,
+        nativeSessionId: "external-native",
+      }).success,
+    ).toBe(false);
+  });
   it("validates session and prompt requests", () => {
     expect(
       createSessionRequestSchema.safeParse({

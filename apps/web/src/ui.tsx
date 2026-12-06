@@ -3,7 +3,7 @@ import type {
   RuntimeSummary,
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
-import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
+import { HostApiError } from "@remote-agent-console/client-sdk";
 import type { CodexExecutionSettings } from "@remote-agent-console/contracts";
 import { type CloudCreate, cloudIsWorking } from "@remote-agent-console/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
@@ -15,13 +15,16 @@ import { UpdatesPanel } from "./updates-panel";
 import {
   authenticationRequiredEvent,
   client,
+  createSessionWithReceipt,
   errorMessage,
   formatDate,
+  InterruptedWorktreeRequest,
   projectName,
   RuntimeMark,
   statusText,
   storageText,
   useModalFocus,
+  WorktreeRecovery,
 } from "./workspace";
 
 type DashboardView = "sessions" | "runtimes" | "appearance";
@@ -62,6 +65,7 @@ export function App() {
   const [pairingRequired, setPairingRequired] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createPending, setCreatePending] = useState(false);
+  const [interrupted, setInterrupted] = useState<InterruptedWorktreeRequest>();
   const [refresh, setRefresh] = useState(0);
   const { settings, setSettings, systemScheme } = useAppearance();
   const theme = presentation(settings, systemScheme);
@@ -138,24 +142,27 @@ export function App() {
     nativeSessionId?: string,
     execution?: CloudCreate,
     codexExecution?: CodexExecutionSettings,
+    isolated?: boolean,
   ) {
     if (createPending) return;
     setCreatePending(true);
     setError("");
+    setInterrupted(undefined);
     try {
-      const result = await client.createSession({
-        requestId: makeRequestId(),
+      const result = await createSessionWithReceipt({
         projectId,
         runtimeId,
         ...(nativeSessionId ? { nativeSessionId } : {}),
         ...(execution ? { execution } : {}),
         ...(codexExecution && { codexExecution }),
+        ...(isolated && { workspace: { mode: "new" } }),
       });
       setSessions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
       setCreating(false);
       openSession(result.id);
     } catch (reason) {
       setError(errorMessage(reason, "Could not open session"));
+      if (reason instanceof InterruptedWorktreeRequest) setInterrupted(reason);
     } finally {
       setCreatePending(false);
     }
@@ -180,6 +187,10 @@ export function App() {
         settings={settings}
         systemScheme={systemScheme}
         onBack={() => openSession("")}
+        onResume={(resumed) => {
+          setSessions((items) => [resumed, ...items.filter((item) => item.id !== resumed.id)]);
+          openSession(resumed.id);
+        }}
       />
     );
   }
@@ -362,7 +373,7 @@ export function App() {
                             {runtimeName(item.runtimeId, runtime)}
                           </span>
                           <span className="execution-location">
-                            {item.cloud ? "Cloud" : "Local"}
+                            {item.cloud ? "Cloud" : item.workspace ? "Git worktree" : "Local"}
                           </span>
                         </span>
                         <strong>{title || context}</strong>
@@ -409,12 +420,26 @@ export function App() {
           runtimes={runtimes}
           error={error}
           pending={createPending}
+          interrupted={interrupted}
+          onReplacement={() => {
+            setInterrupted(undefined);
+            setError("");
+          }}
           onClose={() => {
             setCreating(false);
             setError("");
+            if (interrupted) setRefresh((value) => value + 1);
+            setInterrupted(undefined);
           }}
-          onCreate={(projectId, runtimeId, nativeSessionId, execution, codexExecution) =>
-            void createSession(projectId, runtimeId, nativeSessionId, execution, codexExecution)
+          onCreate={(projectId, runtimeId, nativeSessionId, execution, codexExecution, isolated) =>
+            void createSession(
+              projectId,
+              runtimeId,
+              nativeSessionId,
+              execution,
+              codexExecution,
+              isolated,
+            )
           }
         />
       )}
@@ -526,6 +551,8 @@ function CreateSessionDialog({
   runtimes,
   error,
   pending,
+  interrupted,
+  onReplacement,
   onClose,
   onCreate,
 }: {
@@ -533,6 +560,8 @@ function CreateSessionDialog({
   runtimes: RuntimeSummary[];
   error: string;
   pending: boolean;
+  interrupted?: InterruptedWorktreeRequest | undefined;
+  onReplacement(): void;
   onClose(): void;
   onCreate(
     projectId: string,
@@ -540,6 +569,7 @@ function CreateSessionDialog({
     nativeSessionId?: string,
     execution?: CloudCreate,
     codexExecution?: CodexExecutionSettings,
+    isolated?: boolean,
   ): void;
 }) {
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
@@ -562,11 +592,16 @@ function CreateSessionDialog({
   const [browsing, setBrowsing] = useState(false);
   const [nativeLoading, setNativeLoading] = useState(false);
   const [nativeError, setNativeError] = useState("");
+  const [isolated, setIsolated] = useState(false);
   const runtime = available.find((item) => item.id === runtimeId);
   const cloud = runtimeId === "command-code" && location === "cloud";
   const canCreateLocal = runtime?.installed && runtime.capabilities.sessions.create;
+  const canIsolate = Boolean(
+    !cloud && canCreateLocal && projects.find((item) => item.id === projectId)?.worktrees,
+  );
   const canResume = Boolean(
     !cloud &&
+      !isolated &&
       runtime?.capabilities?.sessions.list &&
       runtime.capabilities.sessions.resume &&
       projectId,
@@ -626,6 +661,7 @@ function CreateSessionDialog({
             onChange={(event) => {
               setProjectId(event.target.value);
               setNativeId("");
+              setIsolated(false);
             }}
           >
             {projects.map((project) => (
@@ -647,6 +683,7 @@ function CreateSessionDialog({
               setLocation(next?.id === "command-code" && !next.installed ? "cloud" : "local");
               setBrowsing(false);
               setNativeId("");
+              setIsolated(false);
             }}
           >
             {available.map((item) => (
@@ -666,6 +703,7 @@ function CreateSessionDialog({
                 setLocation(event.currentTarget.value === "cloud" ? "cloud" : "local");
                 setBrowsing(false);
                 setNativeId("");
+                setIsolated(false);
               }}
             >
               <option value="local">Local</option>
@@ -692,6 +730,7 @@ function CreateSessionDialog({
                   browsing && nativeId ? nativeId : undefined,
                   undefined,
                   runtimeId === "codex" ? codexExecution : undefined,
+                  canIsolate && isolated,
                 );
             }}
           >
@@ -701,6 +740,32 @@ function CreateSessionDialog({
                 onChange={setCodexExecution}
                 disabled={pending}
               />
+            )}
+            {canIsolate && (
+              <>
+                <label>
+                  Workspace
+                  <select
+                    aria-describedby={isolated ? "worktree-help" : undefined}
+                    disabled={pending}
+                    value={isolated ? "isolated" : "project"}
+                    onChange={(event) => {
+                      setIsolated(event.target.value === "isolated");
+                      setBrowsing(false);
+                      setNativeId("");
+                    }}
+                  >
+                    <option value="project">Project checkout</option>
+                    <option value="isolated">New Git worktree</option>
+                  </select>
+                </label>
+                {isolated && (
+                  <p className="field-help" id="worktree-help">
+                    Starts from committed HEAD on a new branch. Worktrees stay on the host and share
+                    its Git repository and runtime capacity.
+                  </p>
+                )}
+              </>
             )}
             {canResume && (
               <button
@@ -756,6 +821,13 @@ function CreateSessionDialog({
               <p className="error-banner" role="alert">
                 {error}
               </p>
+            )}
+            {interrupted && (
+              <WorktreeRecovery
+                interrupted={interrupted}
+                onReview={onClose}
+                onCleared={onReplacement}
+              />
             )}
             <button
               className="primary create-submit"

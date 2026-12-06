@@ -2,17 +2,16 @@ import type { EventEnvelope, SessionSummary } from "@remote-agent-console/contra
 import Database from "better-sqlite3";
 import type { AuthStore, DeviceRecord, PairingRecord } from "./auth/device-auth.js";
 import type { RuntimeSessionPort } from "./ports.js";
+import type { ConfiguredProject } from "./projects/canonicalize.js";
+import type { WorkspaceRecord } from "./projects/worktree.js";
 
-export interface HostProject {
-  id: string;
-  displayName: string;
-  path: string;
-  cloudRepository?: string;
-}
+export type HostProject = ConfiguredProject;
 
 export interface StoredSession {
   summary: SessionSummary;
   runtimeSession: RuntimeSessionPort | null;
+  workspace?: WorkspaceRecord;
+  workspaceModeReview?: { revision: number; value: string } | null;
   modeRevisionRequired?: boolean;
 }
 
@@ -46,6 +45,7 @@ export interface HostStore {
   readonly idempotency: Map<string, IdempotencyResult>;
   readonly permissions: Map<string, StoredPermission>;
   replaceProjects(projects: readonly HostProject[]): void;
+  qualifyWorkspace(sessionId: string, directoryIdentity: string): void;
   createTurn(turn: StoredTurn): void;
   nextSequence(sessionId: string): number;
   oldestEventSequence(sessionId: string): number | null;
@@ -76,6 +76,12 @@ abstract class BaseHostStore implements HostStore {
   replaceProjects(projects: readonly HostProject[]): void {
     this.projects.clear();
     for (const project of projects) this.projects.set(project.id, project);
+  }
+
+  qualifyWorkspace(sessionId: string, directoryIdentity: string): void {
+    const workspace = this.sessions.get(sessionId)?.workspace;
+    if (!workspace || workspace.directoryIdentity) throw new Error("Cannot qualify this worktree");
+    workspace.directoryIdentity = directoryIdentity;
   }
 
   createTurn(turn: StoredTurn): void {
@@ -197,6 +203,14 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         id TEXT PRIMARY KEY,
         summary_json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS session_workspaces (
+        session_id TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        base_commit TEXT NOT NULL,
+        location_key TEXT NOT NULL,
+        directory_identity TEXT
+      );
       CREATE TABLE IF NOT EXISTS turns (
         id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
@@ -240,6 +254,11 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
       );
     `);
     this.ensureIdempotencyTimestampColumn();
+    const workspaceColumns = this.database.pragma("table_info(session_workspaces)") as Array<{
+      name: string;
+    }>;
+    if (!workspaceColumns.some(({ name }) => name === "directory_identity"))
+      this.database.exec("ALTER TABLE session_workspaces ADD COLUMN directory_identity TEXT");
     this.purgeExpiredIdempotency(Date.now());
     this.load();
     if (options.projects) this.replaceProjects(options.projects);
@@ -268,6 +287,36 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         summary: JSON.parse(row.summary_json) as SessionSummary,
         runtimeSession: null,
       });
+    }
+    const workspaceRows = this.database
+      .prepare(
+        "SELECT session_id, id, branch, base_commit, location_key, directory_identity FROM session_workspaces",
+      )
+      .all() as Array<{
+      session_id: string;
+      id: string;
+      branch: string;
+      base_commit: string;
+      location_key: string;
+      directory_identity: string | null;
+    }>;
+    for (const {
+      session_id,
+      id,
+      branch,
+      base_commit,
+      location_key,
+      directory_identity,
+    } of workspaceRows) {
+      const stored = this.sessions.get(session_id);
+      if (stored)
+        stored.workspace = {
+          id,
+          branch,
+          baseCommit: base_commit,
+          locationKey: location_key,
+          ...(directory_identity && { directoryIdentity: directory_identity }),
+        };
     }
 
     const turnRows = this.database
@@ -369,6 +418,16 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
     return row.oldest_sequence;
   }
 
+  override qualifyWorkspace(sessionId: string, directoryIdentity: string): void {
+    const updated = this.database
+      .prepare(
+        "UPDATE session_workspaces SET directory_identity = ? WHERE session_id = ? AND directory_identity IS NULL",
+      )
+      .run(directoryIdentity, sessionId);
+    if (updated.changes !== 1) throw new Error("Cannot qualify this worktree");
+    super.qualifyWorkspace(sessionId, directoryIdentity);
+  }
+
   override appendEvent(sessionId: string, event: EventEnvelope, receipt?: StoreReceipt): void {
     const expectedSequence = this.nextSequence(sessionId);
     if (event.sequence !== expectedSequence) {
@@ -385,6 +444,15 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         this.database
           .prepare("INSERT OR REPLACE INTO sessions(id, summary_json) VALUES (?, ?)")
           .run(sessionId, JSON.stringify(storedSession.summary));
+        if (event.eventType === "session.created" && storedSession.workspace) {
+          const { id, branch, baseCommit, locationKey, directoryIdentity } =
+            storedSession.workspace;
+          this.database
+            .prepare(
+              "INSERT INTO session_workspaces(session_id, id, branch, base_commit, location_key, directory_identity) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .run(sessionId, id, branch, baseCommit, locationKey, directoryIdentity ?? null);
+        }
       }
       if (event.eventType === "turn.started") {
         const turn = this.turns.get(event.payload.turnId);

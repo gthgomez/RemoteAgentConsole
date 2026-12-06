@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { extname } from "node:path";
 import fastifyStatic from "@fastify/static";
-import type { EventEnvelope, SessionSummary, UpdateStatus } from "@remote-agent-console/contracts";
+import type {
+  EventEnvelope,
+  SessionControls,
+  SessionSummary,
+  UpdateStatus,
+} from "@remote-agent-console/contracts";
 import {
   activityPresentationHeader,
   apiErrorSchema,
@@ -16,6 +21,7 @@ import {
   cloudSettingsSchema,
   cloudStopSchema,
   createSessionRequestSchema,
+  defaultCodexExecution,
   eventEnvelopeSchema,
   eventHeartbeatHeader,
   eventReplayThroughHeader,
@@ -34,6 +40,7 @@ import {
   sessionResponseSchema,
   sessionSchema,
   sessionsResponseSchema,
+  workspacesHeader,
 } from "@remote-agent-console/contracts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import {
@@ -44,6 +51,7 @@ import {
 import { canReadCloud, createCloudSessions } from "./cloud-sessions.js";
 import { CloudError, type CommandCloud } from "./command-cloud.js";
 import type { RuntimeEvent, RuntimeSupervisorPort } from "./ports.js";
+import { createWorktreeManager, WorkspaceError } from "./projects/worktree.js";
 import { RuntimeCapacityError } from "./runtime-supervisor.js";
 import {
   type HostProject,
@@ -133,6 +141,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   store.replaceProjects(options.projects);
   const makeId = options.makeId ?? ((kind: string) => `${kind}-${randomUUID()}`);
   const projects = new Map(options.projects.map((project) => [project.id, project]));
+  const worktrees = createWorktreeManager();
   const cloudSubmissions = new Set<Promise<unknown>>();
   app.addHook("preClose", async () => {
     for (const disconnect of [...activeSseReleases.keys()]) disconnect();
@@ -362,10 +371,22 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     return event;
   };
 
-  const summary = (stored: StoredSession): SessionSummary => sessionSchema.parse(stored.summary);
+  const summary = ({ summary, workspace }: StoredSession): SessionSummary =>
+    sessionSchema.parse({
+      ...summary,
+      ...(workspace && {
+        workspace: { id: workspace.id, branch: workspace.branch, baseCommit: workspace.baseCommit },
+      }),
+    });
   const cloud = options.cloud;
   const cloudSessions = cloud && createCloudSessions(cloud, store, append);
   const optedIn = (request: FastifyRequest) => request.headers[cloudHeader] === "1";
+  const includesWorkspaces = (request: FastifyRequest) => request.headers[workspacesHeader] === "1";
+  const sessionForClient = (request: FastifyRequest, session: SessionSummary) => {
+    const compatible = optedIn(request) ? session : legacySession(session);
+    const { workspace, ...rest } = compatible;
+    return includesWorkspaces(request) && workspace ? { ...rest, workspace } : rest;
+  };
   const isAuthorized = (request: FastifyRequest) =>
     !options.pairingAuth || options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId);
   const availableSession = (id: string, includeCloud = false) => {
@@ -429,9 +450,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         eventType: "turn.failed",
         payload: { turnId: activeTurnId, message: "Host restarted during the active turn" },
       });
+      if (stored.workspace && stored.summary.nativeSessionId)
+        append(sessionId, {
+          eventType: "session.status_changed",
+          payload: { status: "disconnected" },
+        });
     } else if (stored.summary.status === "creating") {
       append(sessionId, { eventType: "session.status_changed", payload: { status: "failed" } });
-    } else if (stored.summary.status === "idle") {
+    } else if (
+      stored.summary.status === "idle" ||
+      (stored.summary.status === "failed" && stored.workspace && stored.summary.nativeSessionId)
+    ) {
       append(sessionId, {
         eventType: "session.status_changed",
         payload: { status: "disconnected" },
@@ -492,11 +521,15 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     },
   );
 
-  app.get("/api/v1/projects", async (_request, reply) => {
+  app.get("/api/v1/projects", async (request, reply) => {
     const result = projectsResponseSchema.parse({
-      projects: [...projects.values()].map(({ id, displayName }) => ({ id, displayName })),
+      projects: [...projects.values()].map(({ id, displayName, worktreeRoot }) => ({
+        id,
+        displayName,
+        ...(includesWorkspaces(request) && worktreeRoot && { worktrees: true }),
+      })),
     });
-    return reply.send(result);
+    return reply.header("vary", workspacesHeader).send(result);
   });
 
   app.get("/api/v1/runtimes", async (request, reply) => {
@@ -603,21 +636,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       availableSession(summary.id, optedIn(request)),
     );
     cloudSessions?.refreshDashboard(entries);
-    return reply.header("vary", cloudHeader).send(
+    return reply.header("vary", `${cloudHeader}, ${workspacesHeader}`).send(
       sessionsResponseSchema.parse({
-        sessions: entries.map((stored) =>
-          optedIn(request) ? summary(stored) : legacySession(summary(stored)),
-        ),
+        sessions: entries.map((stored) => sessionForClient(request, summary(stored))),
       }),
     );
   });
 
   const createdPayload = async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
     if (reply.statusCode !== 201) return payload;
-    reply.header("vary", cloudHeader);
-    return optedIn(request)
-      ? payload
-      : { session: legacySession(sessionResponseSchema.parse(payload).session) };
+    reply.header("vary", `${cloudHeader}, ${workspacesHeader}`);
+    return { session: sessionForClient(request, sessionResponseSchema.parse(payload).session) };
   };
   app.post("/api/v1/sessions", { preSerialization: createdPayload }, async (request, reply) => {
     const parsed = createSessionRequestSchema.safeParse(request.body);
@@ -635,10 +664,6 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const stored = body.success ? availableSession(body.data.session.id, true) : undefined;
       return !!stored?.summary.cloud && stored.summary.projectId === requestedProjectId;
     }
-    const cached = store.getIdempotency(key);
-    if (cached?.fingerprint === fingerprint && !canReturnCloudSession(cached))
-      return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
-    if (replayIdempotency(key, fingerprint, reply)) return;
     const pending = createInFlight.get(key);
     if (pending) {
       if (pending.fingerprint !== fingerprint)
@@ -658,6 +683,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
       return reply.code(result.statusCode).send(result.body);
     }
+    const cached = store.getIdempotency(key);
+    if (cached?.fingerprint === fingerprint && !canReturnCloudSession(cached))
+      return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
+    if (replayIdempotency(key, fingerprint, reply)) return;
     if (options.admission?.draining) return drainResponse(reply);
     const promise = Promise.resolve().then(async (): Promise<IdempotencyResult> => {
       const execution = parsed.data.execution;
@@ -748,7 +777,40 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           statusCode: 409,
           body: emptyError("runtime_unavailable", "Runtime is not installed"),
         };
-      if (parsed.data.nativeSessionId && !runtime.capabilities.sessions.resume) {
+      const requestedWorkspace = parsed.data.workspace;
+      const previous =
+        requestedWorkspace?.mode === "resume"
+          ? availableSession(requestedWorkspace.sessionId)
+          : undefined;
+      if (requestedWorkspace && !project.worktreeRoot)
+        return {
+          fingerprint,
+          statusCode: 409,
+          body: emptyError(
+            "workspace_disabled",
+            "Isolated worktrees are disabled for this project.",
+          ),
+        };
+      if (
+        requestedWorkspace?.mode === "resume" &&
+        (!previous?.workspace ||
+          !previous.summary.nativeSessionId ||
+          previous.summary.projectId !== project.id ||
+          previous.summary.runtimeId !== runtime.id ||
+          previous.runtimeSession ||
+          previous.summary.activeTurnId ||
+          !["failed", "disconnected"].includes(previous.summary.status))
+      )
+        return {
+          fingerprint,
+          statusCode: 409,
+          body: emptyError(
+            "workspace_not_resumable",
+            "This worktree session is unavailable for resume.",
+          ),
+        };
+      const nativeSessionId = previous?.summary.nativeSessionId ?? parsed.data.nativeSessionId;
+      if (nativeSessionId && !runtime.capabilities.sessions.resume) {
         return {
           fingerprint,
           statusCode: 409,
@@ -779,21 +841,73 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           activeTurnId: null,
         }),
         runtimeSession: null,
+        ...(previous?.workspace && { workspace: previous.workspace }),
       };
       store.sessions.set(sessionId, stored);
-      append(sessionId, {
-        eventType: "session.created",
-        payload: { projectId: project.id, runtimeId: runtime.id },
-      });
+      let announced = false;
+      const recordCreation = (receipt?: StoreReceipt) => {
+        if (announced) return;
+        append(
+          sessionId,
+          {
+            eventType: "session.created",
+            payload: { projectId: project.id, runtimeId: runtime.id },
+          },
+          receipt,
+        );
+        announced = true;
+      };
+      if (!requestedWorkspace) recordCreation();
+      const recordUnconfirmedLaunch = () =>
+        recordCreation({
+          key,
+          result: {
+            fingerprint,
+            statusCode: 409,
+            body: emptyError(
+              "workspace_creation_interrupted",
+              "Fieldwork could not confirm this launch. Check the retained worktree in Sessions.",
+            ),
+          },
+        });
+      const checkWorkspaceAuthorization = () => {
+        if (!isAuthorized(request))
+          throw new WorkspaceError("auth_required", "Device access was revoked", 401);
+      };
+      const codexExecution =
+        requestedWorkspace?.mode === "resume" && runtime.id === "codex"
+          ? {
+              ...defaultCodexExecution,
+              sandbox: "read-only" as const,
+              approvalPolicy: "never" as const,
+            }
+          : parsed.data.codexExecution;
       let result: IdempotencyResult;
       try {
-        stored.runtimeSession = await options.supervisor.createSession({
+        const runtimeSession = await options.supervisor.createSession({
           sessionId,
           projectId: project.id,
           projectPath: project.path,
           runtimeId: runtime.id,
-          ...(parsed.data.nativeSessionId ? { nativeSessionId: parsed.data.nativeSessionId } : {}),
-          ...(parsed.data.codexExecution && { codexExecution: parsed.data.codexExecution }),
+          ...(nativeSessionId && { nativeSessionId }),
+          ...(requestedWorkspace && {
+            async resolveWorkspace() {
+              if (requestedWorkspace.mode === "new") {
+                const created = await worktrees.create(project, (record) => {
+                  checkWorkspaceAuthorization();
+                  stored.workspace = record;
+                  recordUnconfirmedLaunch();
+                });
+                store.qualifyWorkspace(sessionId, created.directoryIdentity);
+              }
+              if (!stored.workspace) throw new Error("Worktree registration is missing");
+              const path = await worktrees.reopen(project, stored.workspace);
+              checkWorkspaceAuthorization();
+              recordUnconfirmedLaunch();
+              return path;
+            },
+          }),
+          ...(codexExecution && { codexExecution }),
           onEvent(event) {
             if (event.eventType === "session.error" && stored.runtimeSession?.nativeSessionId) {
               stored.runtimeSession = null;
@@ -807,9 +921,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             }
           },
         });
+        if (requestedWorkspace?.mode === "resume" && runtime.id !== "codex")
+          stored.workspaceModeReview = null;
+        stored.runtimeSession = runtimeSession;
         if (stored.runtimeSession.nativeSessionId) {
           stored.summary.nativeSessionId = stored.runtimeSession.nativeSessionId;
-          stored.summary.nativeOrigin = parsed.data.nativeSessionId ? "resumed" : "created";
+          stored.summary.nativeOrigin = nativeSessionId ? "resumed" : "created";
         }
         stored.summary.status = "idle";
         stored.summary.updatedAt = new Date().toISOString();
@@ -820,24 +937,35 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           body: sessionResponseSchema.parse({ session: summary(stored) }),
         };
       } catch (error) {
+        recordCreation();
         stored.summary.status = "failed";
         stored.summary.updatedAt = new Date().toISOString();
         append(sessionId, { eventType: "session.status_changed", payload: { status: "failed" } });
         result =
-          error instanceof RuntimeCapacityError
+          error instanceof WorkspaceError
             ? {
                 fingerprint,
-                statusCode: 503,
-                body: emptyError(
-                  "runtime_capacity",
-                  "Disconnect an idle session before opening another",
-                ),
+                statusCode: error.status,
+                body: emptyError(error.code, error.message),
               }
-            : {
-                fingerprint,
-                statusCode: 502,
-                body: emptyError("runtime_error", "Runtime could not create a session"),
-              };
+            : error instanceof RuntimeCapacityError
+              ? {
+                  fingerprint,
+                  statusCode: 503,
+                  body: emptyError(
+                    "runtime_capacity",
+                    "Disconnect an idle session before opening another",
+                  ),
+                }
+              : {
+                  fingerprint,
+                  statusCode: 502,
+                  body: emptyError("runtime_error", "Runtime could not create a session"),
+                };
+        if (!(error instanceof WorkspaceError && error.code === "workspace_busy")) {
+          store.saveIdempotency(key, result);
+        }
+        return result;
       }
       store.saveIdempotency(key, result);
       return result;
@@ -864,9 +992,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      return reply.header("vary", cloudHeader).send(
+      return reply.header("vary", `${cloudHeader}, ${workspacesHeader}`).send(
         sessionResponseSchema.parse({
-          session: optedIn(request) ? summary(stored) : legacySession(summary(stored)),
+          session: sessionForClient(request, summary(stored)),
         }),
       );
     },
@@ -977,13 +1105,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         }
         const { mode, codexExecution, collaboration, ...legacy } =
           sessionControlsSchema.parse(controls);
-        return reply.header("vary", executionControlsHeader).send({
+        const workspaceModeReview = includesWorkspaces(request)
+          ? worktreeModeStatus(stored, mode)
+          : undefined;
+        return reply.header("vary", `${executionControlsHeader}, ${workspacesHeader}`).send({
           ...legacy,
           ...(mode && request.headers[executionControlsHeader] === "1" && { mode }),
           ...(codexExecution &&
             request.headers[executionControlsHeader] === "1" && { codexExecution }),
           ...(collaboration &&
             request.headers[executionControlsHeader] === "1" && { collaboration }),
+          ...(workspaceModeReview && { workspaceModeReview }),
         });
       } catch {
         return reply.code(502).send(emptyError("runtime_error", "Could not load session controls"));
@@ -1047,13 +1179,23 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         }
         const { mode, codexExecution, collaboration, ...legacy } =
           sessionControlsSchema.parse(controls);
-        return reply.header("vary", executionControlsHeader).send({
+        if (
+          input.data.kind === "mode" &&
+          mode?.current === input.data.value &&
+          stored.workspaceModeReview !== undefined
+        )
+          stored.workspaceModeReview = { revision: mode.revision, value: mode.current };
+        const workspaceModeReview = includesWorkspaces(request)
+          ? worktreeModeStatus(stored, mode)
+          : undefined;
+        return reply.header("vary", `${executionControlsHeader}, ${workspacesHeader}`).send({
           ...legacy,
           ...(mode && request.headers[executionControlsHeader] === "1" && { mode }),
           ...(codexExecution &&
             request.headers[executionControlsHeader] === "1" && { codexExecution }),
           ...(collaboration &&
             request.headers[executionControlsHeader] === "1" && { collaboration }),
+          ...(workspaceModeReview && { workspaceModeReview }),
         });
       } catch {
         return reply
@@ -1145,7 +1287,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const expectedModeRevision = request.headers[expectedModeRevisionHeader];
       if (
         stored.runtimeSession &&
-        (stored.modeRevisionRequired || expectedModeRevision !== undefined)
+        (stored.modeRevisionRequired ||
+          expectedModeRevision !== undefined ||
+          stored.workspaceModeReview !== undefined)
       ) {
         const modeChanged = () =>
           reply
@@ -1156,11 +1300,20 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
                 "Execution mode changed. Review the current mode before sending.",
               ),
             );
-        if (expectedModeRevision === undefined) return modeChanged();
+        const modeUnavailable = () =>
+          reply
+            .code(409)
+            .send(
+              emptyError(
+                "workspace_mode_unavailable",
+                "Fieldwork needs a confirmed native execution mode before sending prompts in this worktree.",
+              ),
+            );
         if (
-          typeof expectedModeRevision !== "string" ||
-          !/^\d+$/.test(expectedModeRevision) ||
-          !Number.isSafeInteger(Number(expectedModeRevision))
+          expectedModeRevision !== undefined &&
+          (typeof expectedModeRevision !== "string" ||
+            !/^\d+$/.test(expectedModeRevision) ||
+            !Number.isSafeInteger(Number(expectedModeRevision)))
         ) {
           return reply
             .code(400)
@@ -1173,10 +1326,18 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           if (!isAuthorized(request))
             return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
           if (options.admission?.draining) return drainResponse(reply);
-          if (runtime !== stored.runtimeSession || mode?.revision !== Number(expectedModeRevision))
+          if (runtime !== stored.runtimeSession) return modeChanged();
+          const workspaceModeReview = worktreeModeStatus(stored, mode);
+          if (workspaceModeReview === "unavailable") return modeUnavailable();
+          if (workspaceModeReview === "required") return modeChanged();
+          if (
+            !mode ||
+            expectedModeRevision === undefined ||
+            mode.revision !== Number(expectedModeRevision)
+          )
             return modeChanged();
         } catch {
-          return modeChanged();
+          return stored.workspaceModeReview === undefined ? modeChanged() : modeUnavailable();
         } finally {
           changingControls.delete(request.params.sessionId);
         }
@@ -1515,6 +1676,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   );
 
   return app;
+}
+
+function worktreeModeStatus(
+  stored: StoredSession,
+  mode: SessionControls["mode"],
+): SessionControls["workspaceModeReview"] {
+  const confirmed = stored.workspaceModeReview;
+  if (confirmed === undefined) return undefined;
+  if (!mode?.choices.some(({ value }) => value === mode.current)) return "unavailable";
+  if (confirmed?.revision !== mode.revision || confirmed?.value !== mode.current) return "required";
+  return undefined;
 }
 
 function legacySession(session: SessionSummary): SessionSummary {

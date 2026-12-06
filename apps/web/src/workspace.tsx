@@ -1,6 +1,7 @@
 import type { ProjectSummary } from "@remote-agent-console/client-sdk";
-import { HostClient } from "@remote-agent-console/client-sdk";
-import { useEffect } from "react";
+import { HostApiError, HostClient, makeRequestId } from "@remote-agent-console/client-sdk";
+import type { CreateSessionRequest } from "@remote-agent-console/contracts";
+import { useEffect, useState } from "react";
 import { runtimeMark } from "./appearance";
 import { IndexedDbCredentialStore } from "./lib/credential-store";
 
@@ -31,6 +32,94 @@ export function saveText(key: string, value: string) {
   } catch {
     // In-page state remains available if this browser disables storage.
   }
+}
+
+type WorktreeRequest = { requestId: string; interrupted?: true };
+
+function readWorktreeRequest(key: string): WorktreeRequest | undefined {
+  const saved = localStorage.getItem(key);
+  if (saved === null) return undefined;
+  const value = JSON.parse(saved) as WorktreeRequest | null;
+  if (!value || typeof value.requestId !== "string" || !value.requestId)
+    throw new Error("The saved worktree request could not be read.");
+  return value;
+}
+
+export class InterruptedWorktreeRequest extends Error {
+  constructor(readonly allowReplacement: () => void) {
+    super("Fieldwork could not confirm this launch. Review the retained worktree in Sessions.");
+  }
+}
+
+export async function createSessionWithReceipt(input: Omit<CreateSessionRequest, "requestId">) {
+  if (!input.workspace) return client.createSession({ requestId: makeRequestId(), ...input });
+  const key = `rac-worktree-request:${JSON.stringify(input)}`;
+  const saved = readWorktreeRequest(key);
+  const requestId = saved?.requestId ?? makeRequestId();
+  const clear = () => {
+    if (readWorktreeRequest(key)?.requestId === requestId) localStorage.removeItem(key);
+  };
+  if (saved?.interrupted) throw new InterruptedWorktreeRequest(clear);
+  if (!saved) {
+    try {
+      localStorage.setItem(key, JSON.stringify({ requestId }));
+    } catch {
+      throw new Error("Fieldwork could not save this worktree request in the browser.");
+    }
+  }
+  try {
+    const created = await client.createSession({ requestId, ...input });
+    clear();
+    return created;
+  } catch (error) {
+    if (error instanceof HostApiError && error.code === "workspace_creation_interrupted") {
+      if (readWorktreeRequest(key)?.requestId === requestId)
+        localStorage.setItem(key, JSON.stringify({ requestId, interrupted: true }));
+      throw new InterruptedWorktreeRequest(clear);
+    }
+    if (error instanceof HostApiError && error.code && error.code !== "auth_required") clear();
+    throw error;
+  }
+}
+
+export function WorktreeRecovery({
+  interrupted,
+  onReview,
+  onCleared,
+}: {
+  interrupted: InterruptedWorktreeRequest;
+  onReview(): void;
+  onCleared(): void;
+}) {
+  const [error, setError] = useState("");
+  return (
+    <>
+      <div className="worktree-recovery">
+        <button type="button" className="text-button" onClick={onReview}>
+          Review Sessions
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => {
+            try {
+              interrupted.allowReplacement();
+              onCleared();
+            } catch {
+              setError("The previous request could not be cleared from browser storage.");
+            }
+          }}
+        >
+          I reviewed Sessions. Allow a new request
+        </button>
+      </div>
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
 }
 
 export function legacyPrompt(id: string) {

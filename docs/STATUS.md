@@ -1,5 +1,19 @@
 # Status
 
+## Isolated local worktrees candidate
+
+Host-configured Git projects can offer a separate checkout in New session. Fieldwork records
+the workspace and starting commit before provisioning, retains files after disconnects,
+and validates the checkout and Git metadata when reopening a native session. Codex reopens
+read-only. Resumed ACP sessions need a reported and confirmed execution mode before accepting
+prompts. The [Windows runbook](runbooks/fieldwork-windows.md#isolated-git-worktrees)
+covers setup and the shared host limits.
+
+Disposable Windows fixtures verified independent branches and working files, rejected changed
+Git metadata and same-path directory replacements, and exercised exact-workspace resume after a
+SQLite restart. A conditional filter configured only for worktree branches did not execute.
+Live isolated prompts on installed providers and physical-phone acceptance remain open.
+
 ## Autonomy candidate
 
 The host verifies native Codex execution settings on thread start and resume. For sessions that support native settings updates, the execution-mode menu can change Codex presets while the thread is idle. The host waits for a matching settings notification before displaying the change or accepting a prompt under an uncertain policy. The composer exposes
