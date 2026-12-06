@@ -2,7 +2,10 @@ import {
   activityPresentationHeader,
   cloudHeader,
   executionControlsHeader,
+  expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
+  type SessionControls,
+  sessionConfigurationHeader,
 } from "@remote-agent-console/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -134,6 +137,107 @@ describe("host API", () => {
       expect((await app.inject({ url: "/api/v1/health" })).statusCode).toBe(200);
       expect((await app.inject({ url: "/api/v1/projects" })).statusCode).toBe(503);
     } finally {
+      await app.close();
+    }
+  });
+
+  it("fences whole-session settings changes and prompt admission without breaking legacy clients or receipts", async () => {
+    const choices = [
+      { value: "first", label: "First" },
+      { value: "second", label: "Second" },
+    ];
+    let current: SessionControls = {
+      model: { current: "first", choices },
+      effort: { current: "low", choices: [{ value: "low", label: "Low" }] },
+      modelEffortState: "runtime",
+      modelCatalogComplete: true,
+      effortResolution: "runtime",
+      commands: [],
+    };
+    let begin = () => {};
+    let release = () => {};
+    const entered = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const setControl = vi.fn(async () => {
+      begin();
+      await blocked;
+      current = { ...current, model: { current: "second", choices } };
+      return current;
+    });
+    const { app, calls } = harness({ getControls: async () => current, setControl });
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "config-test", projectId: "project-1", runtimeId: "fake" },
+      });
+      const url = `/api/v1/sessions/${created.json().session.id}/controls`;
+      const headers = { [sessionConfigurationHeader]: "1", [executionControlsHeader]: "1" };
+      const legacy = await app.inject({ url, headers: { [executionControlsHeader]: "1" } });
+      expect(legacy.json()).toEqual({
+        model: current.model,
+        effort: current.effort,
+        commands: [],
+      });
+      const initial = (await app.inject({ url, headers })).json();
+      expect(initial).toMatchObject({ modelCatalogComplete: true, effortResolution: "runtime" });
+      const versioned = (token?: string) => ({
+        ...headers,
+        ...(token !== undefined && { [expectedConfigurationRevisionHeader]: token }),
+      });
+      const put = (token?: string, kind = "model", value = "second") =>
+        app.inject({
+          method: "PUT",
+          url,
+          headers: versioned(token),
+          payload: { kind, value },
+        });
+      const prompt = (token?: string, reconcileOnly?: true) =>
+        app.inject({
+          method: "POST",
+          url: url.replace(/controls$/, "prompts"),
+          headers: versioned(token),
+          payload: {
+            requestId: "configured-prompt",
+            text: "Use the selected configuration",
+            ...(reconcileOnly && { reconcileOnly }),
+          },
+        });
+      expect((await put()).json().error.code).toBe("stale_configuration");
+      expect((await prompt()).json().error.code).toBe("stale_configuration");
+      expect((await prompt(undefined, true)).json().error.code).toBe("prompt_receipt_missing");
+      const startingChange = put(initial.configurationRevision).then((response) => response);
+      await entered;
+      expect((await prompt(initial.configurationRevision)).json().error.code).toBe("session_busy");
+      expect((await app.inject({ url, headers })).statusCode).toBe(409);
+      release();
+      const changed = (await startingChange).json();
+      expect(changed.configurationRevision).not.toBe(initial.configurationRevision);
+      expect((await put(initial.configurationRevision, "effort", "low")).json().error.code).toBe(
+        "stale_configuration",
+      );
+      expect((await prompt(initial.configurationRevision)).json().error.code).toBe(
+        "stale_configuration",
+      );
+      expect(setControl).toHaveBeenCalledOnce();
+      expect(calls.prompts).toHaveLength(0);
+      current = { ...current, modelEffortState: "unconfirmed" };
+      const uncertain = (await app.inject({ url, headers })).json();
+      expect((await prompt(uncertain.configurationRevision)).json().error.code).toBe(
+        "settings_unconfirmed",
+      );
+      current = { ...current, modelEffortState: "runtime" };
+      const accepted = await prompt(changed.configurationRevision);
+      expect(accepted.statusCode).toBe(202);
+      expect((await prompt(initial.configurationRevision)).json()).toEqual(accepted.json());
+      expect((await prompt(undefined, true)).json()).toEqual(accepted.json());
+      expect(calls.prompts).toHaveLength(1);
+    } finally {
+      release();
       await app.close();
     }
   });

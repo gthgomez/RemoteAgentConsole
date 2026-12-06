@@ -119,12 +119,19 @@ test("labels imported responses without outcomes and keeps keyboard search focus
     page.getByRole("button", { name: "Copy partial response", exact: true }),
   ).toHaveCount(0);
   const search = page.getByRole("searchbox", { name: "Find in conversation" });
+  const searchButton = page.getByRole("button", { name: "Search conversation" });
+  await expect(search).toHaveCount(0);
+  await searchButton.click();
+  await expect(search).toBeFocused();
   await search.fill("command");
   await search.press("Enter");
   await expect(search).toBeFocused();
   await search.press("Enter");
   await expect(search).toBeFocused();
   await expect(page.getByText("1 match", { exact: true })).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveCount(0);
+  await expect(searchButton).toBeFocused();
 });
 
 test("copies original Markdown and code and previews an exact redacted review report", async ({
@@ -147,7 +154,18 @@ test("copies original Markdown and code and previews an exact redacted review re
   await page.setViewportSize({ width: 412, height: 915 });
   await openFixture(page);
 
-  await page.getByRole("button", { name: "Copy response", exact: true }).click();
+  const copyResponse = page.getByRole("button", { name: "Copy response", exact: true });
+  const reviewButton = page.getByRole("button", { name: "AI review", exact: true });
+  const footerPosition = () =>
+    reviewButton.evaluate((button) => {
+      const footer = button.closest(".response-actions")?.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return { x: box.x - (footer?.x ?? 0), y: box.y - (footer?.y ?? 0), width: box.width };
+    });
+  const reviewPosition = await footerPosition();
+  await copyResponse.click();
+  await expect(copyResponse.locator("[data-copy-visible=true]")).toHaveText("Copied");
+  expect(await footerPosition()).toEqual(reviewPosition);
   // Windows converts line separators when moving text through the OS clipboard.
   const clipboard = () =>
     page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n"));
@@ -157,7 +175,7 @@ test("copies original Markdown and code and previews an exact redacted review re
   await page.getByRole("button", { name: "Copy code", exact: true }).click();
   await expect.poll(delivered).toBe("printf 'λ  '\n");
   await expect.poll(clipboard).toBe("printf 'λ  '\n");
-  const more = page.getByText("More copy options", { exact: true });
+  const more = page.locator('summary[aria-label="More copy options"]');
   await more.click();
   await page.getByRole("button", { name: "Copy plain text", exact: true }).click();
   await expect
@@ -230,5 +248,5 @@ test("offers the original text for manual copying when the browser blocks the cl
   await expect(dialog.getByLabel("Text to copy")).toHaveValue(firstFragment + lastFragment);
   await dialog.getByRole("button", { name: "Select text", exact: true }).click();
   await expect(dialog.getByLabel("Text to copy")).toBeFocused();
-  await expect(page.getByText("Copied", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".copy-label").getByText("Copied", { exact: true })).toBeHidden();
 });

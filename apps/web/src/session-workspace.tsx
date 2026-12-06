@@ -9,7 +9,15 @@ import {
   cloudIsWorking,
   cloudPromptLimit,
 } from "@remote-agent-console/contracts";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ActivityIndicator, type ActivityPhase, Elapsed } from "./activity-motion";
 import {
   SessionOrganization,
@@ -110,11 +118,28 @@ export function SessionWorkspace({
   );
   const [receiptNeedsReview, setReceiptNeedsReview] = useState(false);
   const [busy, setBusy] = useState(false);
+  const configurationRevision = useRef<string | undefined>(undefined);
+  const settingPending = useRef(false);
+  const [configurationPending, setConfigurationPending] = useState(false);
+  const [configurationRefreshKey, setConfigurationRefreshKey] = useState(0);
+  const onConfigurationPending = useCallback((pending: boolean) => {
+    settingPending.current = pending;
+    setConfigurationPending(pending);
+  }, []);
+  const onConfigurationRevision = useCallback((revision: string | undefined) => {
+    configurationRevision.current = revision;
+  }, []);
   const [refresh, setRefresh] = useState(0);
   const [followStream, setFollowStream] = useState(() => !restoreReading.current);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [navigationCollapsed, setNavigationCollapsed] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (searchOpen) searchField.current?.focus({ preventScroll: true });
+  }, [searchOpen]);
   const [search, setSearch] = useState("");
   const [searchIndex, setSearchIndex] = useState(-1);
   const workspace = useRef<HTMLElement>(null);
@@ -328,6 +353,7 @@ export function SessionWorkspace({
   const canSend = Boolean(
     session &&
       reachable &&
+      !configurationPending &&
       !activeTurn &&
       !stopped &&
       (!cloud ||
@@ -410,8 +436,8 @@ export function SessionWorkspace({
           ×
         </button>
       </header>
-      <section className="inspector-section" aria-label="Runtime and workspace">
-        <h3>Runtime and workspace</h3>
+      <section className="inspector-section" aria-label="Session and workspace">
+        <h3>Session and workspace</h3>
         <dl>
           <dt>Harness</dt>
           <dd>{agent}</dd>
@@ -431,6 +457,18 @@ export function SessionWorkspace({
               <dd>{cloud.baseBranch}</dd>
             </>
           )}
+          <dt>Connection</dt>
+          <dd>{connected ? "Live" : "Reconnecting"}</dd>
+        </dl>
+        {sharedDirectory && (
+          <p className="field-help">
+            Another active local session uses this project. Both can affect the same files.
+          </p>
+        )}
+      </section>
+      <section className="inspector-section" aria-label="Runtime configuration">
+        <h3>Runtime configuration</h3>
+        <dl>
           {modeLabel && (
             <>
               <dt>{session?.runtimeId === "codex" ? "Effective permissions" : "Native mode"}</dt>
@@ -439,37 +477,55 @@ export function SessionWorkspace({
           )}
           {selectedModel && (
             <>
-              <dt>Model for next prompt</dt>
+              <dt>
+                {selectedModel.state === "unconfirmed"
+                  ? "Model · unconfirmed"
+                  : selectedModel.state === "runtime"
+                    ? "Runtime model"
+                    : "Model for next prompt"}
+              </dt>
               <dd>
                 {selectedModel.label}
                 {selectedModel.effort && ` · ${selectedModel.effort}`}
               </dd>
             </>
           )}
-          <dt>Connection</dt>
-          <dd>{connected ? "Live" : "Reconnecting"}</dd>
-          {lastEventAt && (
-            <>
-              <dt>Last event</dt>
-              <dd>
-                <time dateTime={lastEventAt}>{new Date(lastEventAt).toLocaleString()}</time>
-              </dd>
-            </>
-          )}
-          {session?.nativeSessionId && (
-            <>
-              <dt>Native session</dt>
-              <dd className="break-anywhere">{session.nativeSessionId}</dd>
-            </>
-          )}
         </dl>
-        {sharedDirectory && (
-          <p className="field-help">
-            Another active local session uses this project. Both can affect the same files.
-          </p>
+        {!modeLabel && !selectedModel && (
+          <p className="field-help">Configuration has not been reported.</p>
         )}
       </section>
-      {session && <SessionOrganization preference={preference} onChange={onOrganize} />}
+      {(lastEventAt || session?.nativeSessionId) && (
+        <details className="inspector-section inspector-technical">
+          <summary>Technical details</summary>
+          <dl>
+            {lastEventAt && (
+              <>
+                <dt>Last event</dt>
+                <dd>
+                  <time dateTime={lastEventAt}>{new Date(lastEventAt).toLocaleString()}</time>
+                </dd>
+              </>
+            )}
+            {session?.nativeSessionId && (
+              <>
+                <dt>Native session</dt>
+                <dd className="break-anywhere">{session.nativeSessionId}</dd>
+              </>
+            )}
+          </dl>
+          {!cloud && (
+            <button
+              type="button"
+              className="quiet-action"
+              disabled={!connected || busy || Boolean(activeTurn) || stopped}
+              onClick={() => void disconnect()}
+            >
+              Disconnect session
+            </button>
+          )}
+        </details>
+      )}
       <section className="inspector-section" aria-label="Recorded outcomes">
         <h3>Recorded outcomes</h3>
         <p>
@@ -484,6 +540,7 @@ export function SessionWorkspace({
         )}
         <p className="field-help">Independent verification is unavailable in the session record.</p>
       </section>
+      {session && <SessionOrganization preference={preference} onChange={onOrganize} />}
       {activity.length > 0 && (
         <section className="inspector-section" aria-label="Export conversation">
           <h3>Export conversation</h3>
@@ -521,7 +578,13 @@ export function SessionWorkspace({
   async function send() {
     const pending = pendingPrompt;
     const text = pending?.text ?? prompt.trim();
-    if (!text || submittingPrompt.current || busy || (pending ? !canCheckPrompt : !canSend)) return;
+    if (
+      !text ||
+      submittingPrompt.current ||
+      busy ||
+      (pending ? !canCheckPrompt : !canSend || settingPending.current)
+    )
+      return;
     const requestId = pending?.requestId ?? makeRequestId();
     if (!pending && !savePromptRequest({ requestId, text })) {
       setError("Fieldwork could not save this submission in the browser. Check browser storage.");
@@ -539,6 +602,7 @@ export function SessionWorkspace({
           ...(pending && { reconcileOnly: true as const }),
         },
         observedMode?.revision,
+        configurationRevision.current,
       );
       savePromptRequest(null, requestId);
       setSentPrompt(text);
@@ -560,6 +624,12 @@ export function SessionWorkspace({
         reason.code !== "cloud_pending" &&
         reason.code !== "idempotency_conflict" &&
         !missing;
+      if (
+        reason instanceof HostApiError &&
+        ["stale_configuration", "settings_unconfirmed"].includes(reason.code ?? "")
+      ) {
+        setConfigurationRefreshKey((key) => key + 1);
+      }
       if (declined && (!pending || reason.code === "cloud_rejected"))
         savePromptRequest(null, requestId);
       setError(
@@ -666,6 +736,7 @@ export function SessionWorkspace({
       className="workspace adaptive-workspace"
       style={theme.style}
       data-scheme={theme.scheme}
+      data-motion={theme.motion.animate}
       data-nav={desktopNavigation && !navigationCollapsed}
       data-inspector={desktopInspector && inspectorOpen}
       inert={modalOpen}
@@ -777,16 +848,40 @@ export function SessionWorkspace({
               )
             )}
           </div>
-          <button
-            type="button"
-            className="quiet-action icon-button"
-            aria-label="Session details"
-            data-inspector-toggle
-            aria-expanded={inspectorOpen}
-            onClick={() => setInspectorOpen((value) => !value)}
-          >
-            <span aria-hidden="true">◫</span>
-          </button>
+          <div className="session-header-actions">
+            <button
+              type="button"
+              className="quiet-action icon-button"
+              ref={searchButton}
+              aria-label="Search conversation"
+              aria-expanded={searchOpen}
+              onClick={() => setSearchOpen((value) => !value)}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                aria-hidden="true"
+              >
+                <title>Search</title>
+                <circle cx="10.5" cy="10.5" r="5.5" />
+                <path d="m15 15 4 4" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="quiet-action icon-button"
+              aria-label="Session details"
+              data-inspector-toggle
+              aria-expanded={inspectorOpen}
+              onClick={() => setInspectorOpen((value) => !value)}
+            >
+              <span aria-hidden="true">◫</span>
+            </button>
+          </div>
           {!connected && (
             <button
               type="button"
@@ -823,195 +918,226 @@ export function SessionWorkspace({
               </button>
             </div>
           )}
-        <div className="transcript-toolbar" inert={showApproval}>
-          <label>
-            <span className="sr-only">Find in conversation</span>
-            <input
-              type="search"
-              placeholder="Search transcript"
-              value={search}
-              onChange={(event) => {
-                setSearch(event.currentTarget.value);
-                setSearchIndex(-1);
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  moveSearch(event.shiftKey ? -1 : 1);
-                }
-              }}
-            />
-          </label>
-          {search.trim() && (
-            <span className="search-results" role="status">
-              {searchResults.length} {searchResults.length === 1 ? "match" : "matches"}
-            </span>
-          )}
-          {searchResults.length > 0 && (
-            <button type="button" className="quiet-action" onClick={() => moveSearch(1)}>
-              Next match
-            </button>
-          )}
-          {latestError && (
+        {searchOpen && (
+          <div className="transcript-toolbar" inert={showApproval}>
+            <label>
+              <span className="sr-only">Find in conversation</span>
+              <input
+                type="search"
+                ref={searchField}
+                placeholder="Search transcript"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.currentTarget.value);
+                  setSearchIndex(-1);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setSearchOpen(false);
+                    searchButton.current?.focus({ preventScroll: true });
+                  }
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    moveSearch(event.shiftKey ? -1 : 1);
+                  }
+                }}
+              />
+            </label>
+            {search.trim() && (
+              <span className="search-results" role="status">
+                {searchIndex >= 0 && searchResults.length > 1
+                  ? `${searchIndex + 1} of ${searchResults.length}`
+                  : `${searchResults.length} ${searchResults.length === 1 ? "match" : "matches"}`}
+              </span>
+            )}
+            {searchResults.length > 0 && (
+              <div className="search-actions">
+                <button
+                  type="button"
+                  className="quiet-action"
+                  aria-label="Previous match"
+                  onClick={() => moveSearch(-1)}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="quiet-action"
+                  aria-label="Next match"
+                  onClick={() => moveSearch(1)}
+                >
+                  ↓
+                </button>
+              </div>
+            )}
+            {latestError && (
+              <button
+                type="button"
+                className="quiet-action"
+                onClick={() => goToActivity(latestError.id)}
+              >
+                Latest issue
+              </button>
+            )}
+          </div>
+        )}
+        <div className="session-reading">
+          <section
+            inert={showApproval}
+            className="activity"
+            aria-label="Session activity"
+            ref={transcript}
+            onScroll={(event) => {
+              const node = event.currentTarget;
+              if (restoreReading.current) return;
+              const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+              savedReading.current = follow ? 0 : Math.max(1, node.scrollTop);
+              setFollowStream(follow);
+            }}
+          >
+            <div className="activity-flow" ref={transcriptContent}>
+              {cloud && <CloudSessionDetails cloud={cloud} nativeId={session?.nativeSessionId} />}
+              {showLegacyPrompt && (
+                <ActivityItem
+                  item={{ id: "past-prompt", kind: "prompt", text: sentPrompt }}
+                  runtimeName={agent}
+                  streaming={false}
+                />
+              )}
+              {!activity.length && !showLegacyPrompt && !phase && (
+                <div className="activity-empty">
+                  <RuntimeMark id={session?.runtimeId ?? ""} />
+                  <h2>{cloud ? "Start a cloud task" : "Start a conversation"}</h2>
+                  <p>
+                    {cloud
+                      ? "Describe a task to run on Command Code Cloud."
+                      : `Send ${agent} a prompt for ${name}.`}
+                  </p>
+                  {!cloud && session && !stopped && !prompt && (
+                    <button
+                      type="button"
+                      className="quiet-action"
+                      onClick={() => {
+                        const draft = "Explain this project and how to run its tests.";
+                        setPrompt(draft);
+                        saveDraft(draftKey, draft);
+                        composer.current?.focus();
+                      }}
+                    >
+                      Draft a project overview request
+                    </button>
+                  )}
+                </div>
+              )}
+              {activityRows.map(({ items, group }) => {
+                const render = (item: (typeof activity)[number]) => (
+                  <div
+                    key={item.id}
+                    className="activity-entry"
+                    data-activity-id={item.id}
+                    data-search-match={searchOpen && searchResults[searchIndex]?.id === item.id}
+                    tabIndex={-1}
+                  >
+                    <ActivityItem
+                      item={item}
+                      timestamps={settings.timestamps}
+                      toolDurations={settings.toolDurations}
+                      activeToolClock={item.id === activeToolClock}
+                      elapsed={settings.motion.elapsed}
+                      detail={settings.detail}
+                      actions={
+                        item.kind === "error" ? (
+                          <CopyText text={item.text} label="Copy error" />
+                        ) : item.kind === "message" &&
+                          latestResponseIds.has(item.id) &&
+                          (item.turnId !== activeTurn ||
+                            (item.turnId && finishedTurns.has(item.turnId))) ? (
+                          <ResponseActions
+                            activity={activity}
+                            item={item}
+                            configuration={reviewConfiguration}
+                            status={
+                              item.turnId
+                                ? (responseStates.get(item.turnId) ?? "recorded")
+                                : "recorded"
+                            }
+                          />
+                        ) : undefined
+                      }
+                      runtimeName={agent}
+                      streaming={Boolean(
+                        phase === "streaming" &&
+                          item.kind === "message" &&
+                          item.turnId === activeTurn &&
+                          item === activity.at(-1),
+                      )}
+                      liveTool={Boolean(
+                        phase && item.kind === "tool" && item.turnId === activeTurn,
+                      )}
+                      toolGlyph={item.kind === "tool" ? theme.motion.profile.glyph : undefined}
+                      toolMotion={
+                        item.kind === "tool" && item.id === animatedTool
+                          ? theme.motion.profile
+                          : undefined
+                      }
+                    />
+                  </div>
+                );
+                return group && items.length > 1 ? (
+                  <details className="activity-group" key={items[0]?.id}>
+                    <summary>{items.length} completed tool calls</summary>
+                    {items.map(render)}
+                  </details>
+                ) : (
+                  items.map(render)
+                );
+              })}
+              {!connected && cloud && (
+                <p className="timeline-note" role="status">
+                  Cloud execution can continue while Fieldwork reconnects.
+                </p>
+              )}
+              {stopped && (
+                <div className="notice">
+                  <span>
+                    {session?.status === "disconnected"
+                      ? "This session is disconnected. Its saved messages are available below."
+                      : "This session is not ready for prompts."}
+                  </span>
+                </div>
+              )}
+              {error && !showApproval && (
+                <p className="error-banner" role="alert">
+                  {error}
+                </p>
+              )}
+              {phase && (
+                <ActivityIndicator
+                  phase={phase}
+                  profile={theme.motion.profile}
+                  animate={theme.motion.animate && !animatedTool}
+                  toolCount={runningTools}
+                  startedAt={theme.motion.elapsed ? work?.startedAt : undefined}
+                />
+              )}
+            </div>
+          </section>
+          {!followStream && !showApproval && (
             <button
               type="button"
-              className="quiet-action"
-              onClick={() => goToActivity(latestError.id)}
+              className="latest-button quiet-action"
+              aria-label="Jump to latest"
+              onClick={() => {
+                restoreReading.current = 0;
+                savedReading.current = 0;
+                setFollowStream(true);
+              }}
             >
-              Latest issue
+              <span aria-hidden="true">↓</span>
             </button>
           )}
         </div>
-        <section
-          inert={showApproval}
-          className="activity"
-          aria-label="Session activity"
-          ref={transcript}
-          onScroll={(event) => {
-            const node = event.currentTarget;
-            if (restoreReading.current) return;
-            const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
-            savedReading.current = follow ? 0 : Math.max(1, node.scrollTop);
-            setFollowStream(follow);
-          }}
-        >
-          <div className="activity-flow" ref={transcriptContent}>
-            {cloud && <CloudSessionDetails cloud={cloud} nativeId={session?.nativeSessionId} />}
-            {showLegacyPrompt && (
-              <ActivityItem
-                item={{ id: "past-prompt", kind: "prompt", text: sentPrompt }}
-                runtimeName={agent}
-                streaming={false}
-              />
-            )}
-            {!activity.length && !showLegacyPrompt && !phase && (
-              <div className="activity-empty">
-                <RuntimeMark id={session?.runtimeId ?? ""} />
-                <h2>{cloud ? "Start a cloud task" : "Start a conversation"}</h2>
-                <p>
-                  {cloud
-                    ? "Describe a task to run on Command Code Cloud."
-                    : `Send ${agent} a prompt for ${name}.`}
-                </p>
-                {!cloud && session && !stopped && !prompt && (
-                  <button
-                    type="button"
-                    className="quiet-action"
-                    onClick={() => {
-                      const draft = "Explain this project and how to run its tests.";
-                      setPrompt(draft);
-                      saveDraft(draftKey, draft);
-                      composer.current?.focus();
-                    }}
-                  >
-                    Draft a project overview request
-                  </button>
-                )}
-              </div>
-            )}
-            {activityRows.map(({ items, group }) => {
-              const render = (item: (typeof activity)[number]) => (
-                <div
-                  key={item.id}
-                  className="activity-entry"
-                  data-activity-id={item.id}
-                  tabIndex={-1}
-                >
-                  <ActivityItem
-                    item={item}
-                    timestamps={settings.timestamps}
-                    toolDurations={settings.toolDurations}
-                    activeToolClock={item.id === activeToolClock}
-                    elapsed={settings.motion.elapsed}
-                    detail={settings.detail}
-                    actions={
-                      item.kind === "error" ? (
-                        <CopyText text={item.text} label="Copy error" />
-                      ) : item.kind === "message" &&
-                        latestResponseIds.has(item.id) &&
-                        (item.turnId !== activeTurn ||
-                          (item.turnId && finishedTurns.has(item.turnId))) ? (
-                        <ResponseActions
-                          activity={activity}
-                          item={item}
-                          configuration={reviewConfiguration}
-                          status={
-                            item.turnId
-                              ? (responseStates.get(item.turnId) ?? "recorded")
-                              : "recorded"
-                          }
-                        />
-                      ) : undefined
-                    }
-                    runtimeName={agent}
-                    streaming={Boolean(
-                      phase === "streaming" &&
-                        item.kind === "message" &&
-                        item.turnId === activeTurn &&
-                        item === activity.at(-1),
-                    )}
-                    liveTool={Boolean(phase && item.kind === "tool" && item.turnId === activeTurn)}
-                    toolGlyph={item.kind === "tool" ? theme.motion.profile.glyph : undefined}
-                    toolMotion={
-                      item.kind === "tool" && item.id === animatedTool
-                        ? theme.motion.profile
-                        : undefined
-                    }
-                  />
-                </div>
-              );
-              return group && items.length > 1 ? (
-                <details className="activity-group" key={items[0]?.id}>
-                  <summary>{items.length} completed tool calls</summary>
-                  {items.map(render)}
-                </details>
-              ) : (
-                items.map(render)
-              );
-            })}
-            {!connected && cloud && (
-              <p className="timeline-note" role="status">
-                Cloud execution can continue while Fieldwork reconnects.
-              </p>
-            )}
-            {stopped && (
-              <div className="notice">
-                <span>
-                  {session?.status === "disconnected"
-                    ? "This session is disconnected. Its saved messages are available below."
-                    : "This session is not ready for prompts."}
-                </span>
-              </div>
-            )}
-            {error && !showApproval && (
-              <p className="error-banner" role="alert">
-                {error}
-              </p>
-            )}
-            {phase && (
-              <ActivityIndicator
-                phase={phase}
-                profile={theme.motion.profile}
-                animate={theme.motion.animate && !animatedTool}
-                toolCount={runningTools}
-                startedAt={theme.motion.elapsed ? work?.startedAt : undefined}
-              />
-            )}
-          </div>
-        </section>
-        {!followStream && !showApproval && (
-          <button
-            type="button"
-            className="latest-button quiet-action"
-            onClick={() => {
-              restoreReading.current = 0;
-              savedReading.current = 0;
-              setFollowStream(true);
-            }}
-          >
-            {activeTurn && connected ? "Return to active turn ↓" : "Jump to latest ↓"}
-          </button>
-        )}
         <div className="sr-only" role="status">
           {announcement}
         </div>
@@ -1170,72 +1296,56 @@ export function SessionWorkspace({
           <label className="sr-only" htmlFor="prompt">
             {cloud ? "Cloud task" : "Message the agent"}
           </label>
-          <textarea
-            id="prompt"
-            ref={composer}
-            value={session ? prompt : ""}
-            onChange={(event) => {
-              setPrompt(event.target.value);
-              saveDraft(draftKey, event.target.value);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown" && /^\/[^\s]*$/.test(event.currentTarget.value)) {
-                const match = event.currentTarget.form?.querySelector<HTMLElement>(
-                  ".slash-suggestions button",
-                );
-                if (match) {
-                  event.preventDefault();
-                  match.focus();
+          <div className="composer-input-row">
+            <textarea
+              id="prompt"
+              ref={composer}
+              value={session ? prompt : ""}
+              onChange={(event) => {
+                setPrompt(event.target.value);
+                saveDraft(draftKey, event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown" && /^\/[^\s]*$/.test(event.currentTarget.value)) {
+                  const match = event.currentTarget.form?.querySelector<HTMLElement>(
+                    ".slash-suggestions button",
+                  );
+                  if (match) {
+                    event.preventDefault();
+                    match.focus();
+                  }
                 }
+                if (
+                  event.key !== "Enter" ||
+                  event.nativeEvent.isComposing ||
+                  event.keyCode === 229 ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.repeat ||
+                  (!event.ctrlKey && !event.metaKey && matchMedia("(pointer: coarse)").matches)
+                )
+                  return;
+                if (event.currentTarget.value.startsWith("/") && !event.ctrlKey && !event.metaKey)
+                  return;
+                event.preventDefault();
+                void send();
+              }}
+              placeholder={
+                cloud
+                  ? session?.nativeSessionId
+                    ? "Draft a cloud follow-up…"
+                    : "Describe a cloud task…"
+                  : stopped
+                    ? "Session unavailable"
+                    : activeTurn
+                      ? "Draft your next message…"
+                      : `Message ${agent}…`
               }
-              if (
-                event.key !== "Enter" ||
-                event.nativeEvent.isComposing ||
-                event.keyCode === 229 ||
-                event.shiftKey ||
-                event.altKey ||
-                event.repeat ||
-                (!event.ctrlKey && !event.metaKey && matchMedia("(pointer: coarse)").matches)
-              )
-                return;
-              if (event.currentTarget.value.startsWith("/") && !event.ctrlKey && !event.metaKey)
-                return;
-              event.preventDefault();
-              void send();
-            }}
-            placeholder={
-              cloud
-                ? session?.nativeSessionId
-                  ? "Draft a cloud follow-up…"
-                  : "Describe a cloud task…"
-                : stopped
-                  ? "Session unavailable"
-                  : activeTurn
-                    ? "Draft your next message…"
-                    : `Message ${agent}…`
-            }
-            rows={2}
-            disabled={!session || stopped}
-            maxLength={cloud ? cloudPromptLimit : undefined}
-            aria-describedby={cloud ? "cloud-composer-note" : undefined}
-          />
-          <div className="adaptive-composer-bar">
-            {!cloud && session?.nativeSessionId && !stopped && !showApproval && (
-              <SessionTools
-                key={session.id}
-                sessionId={id}
-                disabled={busy || Boolean(activeTurn) || !connected}
-                draft={prompt}
-                onDisconnect={disconnect}
-                onMode={setObservedMode}
-                onModel={setSelectedModel}
-                onCommand={(command) => {
-                  setPrompt(command);
-                  saveDraft(draftKey, command);
-                  requestAnimationFrame(() => composer.current?.focus());
-                }}
-              />
-            )}
+              rows={1}
+              disabled={!session || stopped}
+              maxLength={cloud ? cloudPromptLimit : undefined}
+              aria-describedby={cloud ? "cloud-composer-note" : undefined}
+            />
             {!cloud && activeTurn && runtime?.capabilities?.interaction.cancel !== false && (
               <button
                 type="button"
@@ -1271,6 +1381,27 @@ export function SessionWorkspace({
               )
             )}
           </div>
+          {!cloud && session?.nativeSessionId && !stopped && !showApproval && (
+            <div className="adaptive-composer-bar">
+              <SessionTools
+                key={session.id}
+                sessionId={id}
+                runtimeId={session.runtimeId}
+                disabled={busy || Boolean(activeTurn) || !connected}
+                draft={prompt}
+                onMode={setObservedMode}
+                onModel={setSelectedModel}
+                onPending={onConfigurationPending}
+                onConfigurationRevision={onConfigurationRevision}
+                refreshKey={configurationRefreshKey}
+                onCommand={(command) => {
+                  setPrompt(command);
+                  saveDraft(draftKey, command);
+                  requestAnimationFrame(() => composer.current?.focus());
+                }}
+              />
+            </div>
+          )}
         </form>
       </div>
       {desktopInspector && inspectorOpen && !showApproval && (

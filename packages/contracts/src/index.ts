@@ -120,6 +120,16 @@ const sessionSelectorSchema = z
   .strict();
 export const sessionControlsSchema = z
   .object({
+    configurationRevision: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    modelCatalogComplete: z.boolean().optional(),
+    modelEffortState: z.enum(["runtime", "next-turn", "unconfirmed"]).optional(),
+    effortResolution: z
+      .enum(["explicit", "remembered", "default", "inherited", "runtime"])
+      .optional(),
+    effortNotice: nonEmpty.max(400).optional(),
     model: sessionSelectorSchema.optional(),
     codexExecution: codexExecutionSettingsSchema.optional(),
     effort: sessionSelectorSchema.optional(),
@@ -158,6 +168,8 @@ export const changeSessionControlSchema = z.discriminatedUnion("kind", [
 ]);
 export const executionControlsHeader = "x-rac-execution-controls";
 export const expectedModeRevisionHeader = "x-rac-mode-revision";
+export const sessionConfigurationHeader = "x-rac-session-configuration";
+export const expectedConfigurationRevisionHeader = "x-rac-configuration-revision";
 export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
 
 export const promptRequestSchema = z

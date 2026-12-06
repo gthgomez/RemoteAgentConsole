@@ -1,6 +1,14 @@
 # Status
 
-## Adaptive Workspace candidate
+## Adaptive Liquid candidate
+
+The composer opens a capability-driven effort picker first. Select the model name to open the searchable catalog. The picker supports touch and keyboard input and follows Fieldwork and system motion settings. The host checks a configuration revision before accepting a settings change or new prompt from a client that advertises revision support. Codex uses its paginated model catalog and keeps model and effort consistent when applying Default or Plan. Agent behavior, effective permissions, and the ACP runtimes' native modes retain their own semantics.
+
+Conversation search opens on demand. Response copy uses the original Markdown, with stable inline feedback. Tool rows show retained operations and status, including bounded workspace filenames and recognized Codex commands where available. The inspector places the current configuration and recorded outcomes above technical details. Raw tool output remains outside the activity record. See the [operator guide](runbooks/fieldwork-windows.md#session-controls).
+
+ROG-14 production was observed serving managed revision `7a9ede73afddadd8526cd4670d36dc4dae02a6e1` during this campaign. Adaptive Liquid requires a separately authorized activation. Android Lab reported no enabled owner enrollment for the physical phone.
+
+## Adaptive Workspace
 
 The session page offers a collapsible navigation rail on desktop and a session drawer on phones. The optional inspector contains recorded runtime details, session organization, and local transcript export. Names, pins, and archiving are browser preferences. Active and attention-needed sessions remain visible in the recent view while the host is reachable.
 
@@ -20,8 +28,8 @@ approval decisions. Local and Cloud prompt retries use saved request identities 
 The versioned Windows path stages exact Git revisions independently of development. The independent
 supervisor records requests and authorization, validates candidates with isolated state, drains the
 current host, and journals backup, activation, and recovery. The [Windows runbook](runbooks/fieldwork-windows.md#versioned-installation-and-recovery)
-covers operation and the local recovery command. The owner’s currently running installation continues
-to serve the qualified managed revision `4810edfd0b311e8499b04956882000fbfc5dd753` on ROG-14. The Adaptive Workspace candidate requires a separate authorized release.
+covers operation and the local recovery command. The initial managed installation used
+revision `4810edfd0b311e8499b04956882000fbfc5dd753`.
 
 The separate offline adoption command preserves the selected e96361b database and project allowlist
 in a SQLite backup before any managed startup. A Windows disposable fixture exercised rejection

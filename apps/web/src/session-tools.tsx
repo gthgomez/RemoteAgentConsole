@@ -1,49 +1,242 @@
 import type { ChangeSessionControl, SessionControls } from "@remote-agent-console/client-sdk";
-import { type CSSProperties, type MouseEvent, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { codexExecutionLabel } from "./codex-launch-settings";
-import { client, errorMessage, useModalFocus } from "./workspace";
+import { LiquidEffort } from "./liquid-effort";
+import { client, errorMessage } from "./workspace";
 
 export type ObservedExecutionMode = { label: string | undefined; revision: number | undefined };
-export type ObservedModel = { label: string; effort: string | undefined };
+export type ObservedModel = {
+  label: string;
+  effort: string | undefined;
+  state: SessionControls["modelEffortState"];
+};
+type Panel = "effort" | "catalog" | "behavior" | "mode" | "commands";
+type Selector = NonNullable<SessionControls["model"]>;
+const modelPageSize = 60;
+
+function selectedLabel(selector?: Selector) {
+  return (
+    selector?.choices.find(({ value }) => value === selector.current)?.label ?? selector?.current
+  );
+}
+
+function recentModels(key: string): string[] {
+  try {
+    const values: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(values)
+      ? values.filter((value): value is string => typeof value === "string").slice(0, 5)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function SelectorSurface({
+  anchor,
+  keepFocus,
+  title,
+  onClose,
+  onBack,
+  children,
+}: {
+  anchor: HTMLButtonElement;
+  keepFocus: boolean;
+  title: string;
+  onClose(): void;
+  onBack?: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  const surface = useRef<HTMLDivElement>(null);
+  const lastTitle = useRef(title);
+  const close = useRef(onClose);
+  close.current = onClose;
+
+  useLayoutEffect(() => {
+    const node = surface.current;
+    if (!node) return;
+    const viewport = window.visualViewport;
+    const composer = anchor.closest("form");
+    const position = () => {
+      const inset = 8;
+      const viewportTop = viewport?.offsetTop ?? 0;
+      const viewportBottom = viewportTop + (viewport?.height ?? innerHeight);
+      const viewportLeft = viewport?.offsetLeft ?? 0;
+      const viewportWidth = viewport?.width ?? innerWidth;
+      const width = Math.min(viewportWidth - inset * 2, 350);
+      const box = anchor.getBoundingClientRect();
+      const above = Math.min(composer?.getBoundingClientRect().top ?? box.top, viewportBottom) - 6;
+      const left =
+        viewportWidth <= 540
+          ? viewportLeft + (viewportWidth - width) / 2
+          : Math.min(
+              Math.max(box.left, viewportLeft + inset),
+              viewportLeft + viewportWidth - width - inset,
+            );
+      node.style.insetBlockEnd = `${innerHeight - Math.max(above, viewportTop + 64)}px`;
+      node.style.insetInlineStart = `${left}px`;
+      node.style.inlineSize = `${width}px`;
+      node.style.maxBlockSize = `${Math.max(56, above - viewportTop - inset)}px`;
+    };
+    const dismiss = () => {
+      if (!node.matches(":popover-open")) close.current();
+    };
+    position();
+    node.showPopover();
+    if (!keepFocus)
+      node
+        .querySelector<HTMLElement>("[data-selector-focus], .selector-rows button:not(:disabled)")
+        ?.focus({ preventScroll: true });
+    node.addEventListener("toggle", dismiss);
+    viewport?.addEventListener("resize", position);
+    viewport?.addEventListener("scroll", position);
+    window.addEventListener("resize", position);
+    const observer = new ResizeObserver(position);
+    if (composer) observer.observe(composer);
+    return () => {
+      node.removeEventListener("toggle", dismiss);
+      viewport?.removeEventListener("resize", position);
+      viewport?.removeEventListener("scroll", position);
+      window.removeEventListener("resize", position);
+      observer.disconnect();
+      const restore =
+        node.contains(document.activeElement) || document.activeElement === document.body;
+      if (node.matches(":popover-open")) node.hidePopover();
+      if (restore && !keepFocus && anchor.isConnected) anchor.focus({ preventScroll: true });
+    };
+  }, [anchor, keepFocus]);
+
+  useLayoutEffect(() => {
+    if (lastTitle.current === title) return;
+    lastTitle.current = title;
+    surface.current
+      ?.querySelector<HTMLElement>("[data-selector-focus]")
+      ?.focus({ preventScroll: true });
+  }, [title]);
+
+  return (
+    <div className="choice-surface" ref={surface} popover="auto" role="dialog" aria-label={title}>
+      <header className="choice-header">
+        {onBack && (
+          <button
+            type="button"
+            className="quiet-action"
+            aria-label="Back to reasoning effort"
+            onClick={onBack}
+          >
+            ←
+          </button>
+        )}
+        <h2>{title}</h2>
+        <button
+          type="button"
+          className="quiet-action"
+          aria-label="Close session controls"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </header>
+      {children}
+    </div>
+  );
+}
+
+function ChoiceRows({
+  choices,
+  selected,
+  disabled,
+  onChange,
+}: {
+  choices: Selector["choices"];
+  selected?: string | undefined;
+  disabled: boolean;
+  onChange(value: string): void;
+}) {
+  return (
+    <ul className="selector-rows">
+      {choices.map(({ value, label, description }) => (
+        <li key={value}>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={selected === value}
+            onClick={() => onChange(value)}
+          >
+            <span>
+              <strong>{label}</strong>
+              {description && <small>{description}</small>}
+            </span>
+            {selected === value && (
+              <span className="selector-check" aria-hidden="true">
+                ✓
+              </span>
+            )}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function SessionTools({
   sessionId,
+  runtimeId,
   disabled,
   draft,
   onCommand,
-  onDisconnect,
   onMode,
   onModel,
+  onPending,
+  onConfigurationRevision,
+  refreshKey,
 }: {
   sessionId: string;
+  runtimeId: string;
   disabled: boolean;
   draft: string;
   onCommand(command: string): void;
-  onDisconnect(): Promise<void>;
   onMode(mode: ObservedExecutionMode | undefined): void;
   onModel(model: ObservedModel | undefined): void;
+  onPending(pending: boolean): void;
+  onConfigurationRevision(revision: string | undefined): void;
+  refreshKey: number;
 }) {
+  const recentKey = `rac-recent-models:${runtimeId}`;
+  const [recent, setRecent] = useState(() => recentModels(recentKey));
   const [controls, setControls] = useState<SessionControls>();
-  const [panel, setPanel] = useState<"model" | "commands" | "mode">();
+  const [surface, setSurface] = useState<{
+    panel: Panel;
+    anchor: HTMLButtonElement;
+    keepFocus: boolean;
+  }>();
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(modelPageSize);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [loadError, setLoadError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [menuPosition, setMenuPosition] = useState<CSSProperties>();
+  const [saving, setSaving] = useState<ChangeSessionControl["kind"]>();
   const [dismissedPrefix, setDismissedPrefix] = useState<string>();
   const revision = useRef(0);
   const changing = useRef(false);
-  const dialog = useRef<HTMLElement>(null);
-  useModalFocus(Boolean(panel), dialog);
-  useEffect(() => {
-    if (!panel) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPanel(undefined);
-    };
-    document.addEventListener("keydown", closeOnEscape);
-    return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [panel]);
+  const uncertain = useRef(false);
+  const panel = surface?.panel;
+  const acceptControls = useCallback(
+    (value: SessionControls) => {
+      setControls(value);
+      onConfigurationRevision(value.configurationRevision);
+    },
+    [onConfigurationRevision],
+  );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: A rejected prompt explicitly requests a fresh configuration snapshot.
   useEffect(() => {
     const controller = new AbortController();
     let latestRefresh = 0;
@@ -58,129 +251,190 @@ export function SessionTools({
           revision.current === version &&
           request === latestRefresh
         ) {
-          setControls(value);
+          acceptControls(value);
           setLoadError("");
+          uncertain.current = false;
+          onPending(false);
         }
       } catch (reason) {
-        if (
-          !controller.signal.aborted &&
-          revision.current === version &&
-          request === latestRefresh
-        ) {
+        if (!controller.signal.aborted && revision.current === version && request === latestRefresh)
           setLoadError(errorMessage(reason, "Could not load session controls."));
-        }
       }
     }
-    void refresh();
-    const interval = window.setInterval(() => {
+    const resume = () => {
       if (!document.hidden) void refresh();
-    }, 8_000);
+    };
+    void refresh();
+    const interval = window.setInterval(resume, 8_000);
+    window.addEventListener("online", resume);
     return () => {
       controller.abort();
       window.clearInterval(interval);
+      window.removeEventListener("online", resume);
     };
-  }, [sessionId]);
+  }, [sessionId, onPending, acceptControls, refreshKey]);
 
   async function update(input: ChangeSessionControl) {
-    if (disabled || changing.current) return;
+    if (disabled || changing.current || uncertain.current || !controls) return false;
     changing.current = true;
     revision.current += 1;
-    setSaving(true);
+    onPending(true);
+    setSaving(input.kind);
     setError("");
+    setNotice("");
     try {
-      const result = await client.setSessionControl(sessionId, input);
-      setControls(result);
-      if (input.kind === "mode" && result.mode?.current !== input.value)
-        setError("The runtime retained a different mode.");
+      const result = await client.setSessionControl(
+        sessionId,
+        input,
+        controls.configurationRevision,
+      );
+      acceptControls(result);
       setLoadError("");
+      if (input.kind === "mode" && result.mode?.current !== input.value) {
+        setError("The runtime retained a different mode.");
+        return false;
+      }
+      if (input.kind === "model") {
+        if (result.model?.current !== input.value) {
+          setError("The runtime returned a different model.");
+          return false;
+        }
+        const next = [input.value, ...recent.filter((id) => id !== input.value)].slice(0, 5);
+        setRecent(next);
+        try {
+          localStorage.setItem(recentKey, JSON.stringify(next));
+        } catch {
+          /* Current view still retains the list. */
+        }
+        setNotice(
+          result.effortNotice ??
+            (result.effort ? `Next prompt uses ${selectedLabel(result.effort)} effort.` : ""),
+        );
+      }
+      return true;
     } catch (reason) {
       setError(errorMessage(reason, "Could not apply this setting."));
-      if (input.kind === "mode") {
-        try {
-          setControls(await client.getSessionControls(sessionId));
-        } catch {
-          setControls((current) =>
-            current ? { ...current, mode: undefined, codexExecution: undefined } : undefined,
-          );
-        }
+      try {
+        acceptControls(await client.getSessionControls(sessionId));
+        setLoadError("");
+      } catch {
+        uncertain.current = true;
+        setControls(undefined);
+        setLoadError("Configuration is unconfirmed. Fieldwork is reconnecting before sending.");
       }
+      return false;
     } finally {
       changing.current = false;
-      setSaving(false);
+      setSaving(undefined);
+      if (!uncertain.current) onPending(false);
     }
   }
 
-  const nativeMode = controls?.mode;
-  const modeLabel =
-    nativeMode?.choices.find(({ value }) => value === nativeMode.current)?.label ??
-    nativeMode?.current;
-  const executionLabel = controls?.codexExecution
+  const mode = controls?.mode;
+  const nativeModeLabel = selectedLabel(mode);
+  const effectiveLabel = controls?.codexExecution
     ? codexExecutionLabel(controls.codexExecution)
-    : modeLabel;
-  useEffect(() => {
-    onMode(executionLabel ? { label: executionLabel, revision: nativeMode?.revision } : undefined);
-  }, [executionLabel, nativeMode?.revision, onMode]);
+    : nativeModeLabel;
+  const permissionLabel = effectiveLabel === "Automatic review" ? "Auto review" : effectiveLabel;
+  const modeTitle =
+    runtimeId === "opencode"
+      ? "Agent mode"
+      : runtimeId === "command-code"
+        ? "Runtime mode"
+        : "Permissions";
   const model = controls?.model;
   const effort = controls?.effort;
-  const modelLabel =
-    model?.choices.find(({ value }) => value === model.current)?.label ?? model?.current;
-  const effortLabel =
-    effort?.choices.find(({ value }) => value === effort.current)?.label ?? effort?.current;
+  const modelLabel = selectedLabel(model);
+  const effortLabel = selectedLabel(effort);
+  const collaboration = controls?.collaboration;
+  const behavior = collaboration?.requested ?? collaboration?.confirmed;
+  const behaviorLabel =
+    collaboration?.choices.find(({ value }) => value === behavior)?.label ?? behavior;
+
   useEffect(() => {
-    onModel(modelLabel ? { label: modelLabel, effort: effortLabel } : undefined);
-  }, [modelLabel, effortLabel, onModel]);
+    onMode(effectiveLabel ? { label: effectiveLabel, revision: mode?.revision } : undefined);
+  }, [effectiveLabel, mode?.revision, onMode]);
+  useEffect(() => {
+    onModel(
+      modelLabel
+        ? { label: modelLabel, effort: effortLabel, state: controls?.modelEffortState }
+        : undefined,
+    );
+  }, [modelLabel, effortLabel, controls?.modelEffortState, onModel]);
+
   const commands = controls?.commands ?? [];
   const prefix = /^\/([^\s]*)$/.exec(draft)?.[1];
-  const inlineCommands =
+  const inline =
     prefix === undefined ? [] : commands.filter(({ name }) => name.startsWith(prefix)).slice(0, 5);
   const term = query.trim().toLowerCase();
-  const visibleCommands = commands
-    .filter(({ name, description }) => `${name} ${description}`.toLowerCase().includes(term))
-    .slice(0, 40);
-  const visibleModels =
-    model?.choices
-      .filter(
-        ({ value, label }) =>
-          value.toLowerCase().includes(term) || label.toLowerCase().includes(term),
-      )
-      .slice(0, 40) ?? [];
+  const matchingModels = (model?.choices ?? []).filter(
+    ({ value, label }) => value.toLowerCase().includes(term) || label.toLowerCase().includes(term),
+  );
+  if (!term && model) {
+    const rank = (value: string) =>
+      value === model.current ? -1 : recent.includes(value) ? recent.indexOf(value) : recent.length;
+    matchingModels.sort((a, b) => rank(a.value) - rank(b.value));
+  }
 
-  function open(mode: "model" | "commands" | "mode", event: MouseEvent<HTMLButtonElement>) {
-    const anchor = event.currentTarget.getBoundingClientRect();
-    setMenuPosition({
-      "--menu-bottom": `${innerHeight - anchor.top + 6}px`,
-      "--menu-available": `${Math.max(anchor.top, 140)}px`,
-      "--menu-left": `${Math.max(12, Math.min(anchor.left, innerWidth - 390))}px`,
-    } as CSSProperties);
-    setPanel(mode);
+  function open(next: Panel, event: MouseEvent<HTMLButtonElement>) {
+    if (surface?.anchor === event.currentTarget) {
+      setSurface(undefined);
+      return;
+    }
+    const active = document.activeElement;
+    setSurface({
+      panel: next,
+      anchor: event.currentTarget,
+      keepFocus: active instanceof HTMLTextAreaElement,
+    });
     setQuery("");
+    setLimit(modelPageSize);
+  }
+
+  function navigate(next: Panel) {
+    setSurface((current) => current && { ...current, panel: next });
+    setQuery("");
+    setLimit(modelPageSize);
   }
 
   function chooseCommand(command: SessionControls["commands"][number]) {
     onCommand(`/${command.name}${command.hint ? " " : ""}`);
-    setPanel(undefined);
+    setSurface(undefined);
   }
+
+  const unavailable = disabled || Boolean(saving) || !controls;
+  const title =
+    panel === "catalog"
+      ? "Choose model"
+      : panel === "mode"
+        ? modeTitle
+        : panel === "behavior"
+          ? "Agent behavior"
+          : panel === "commands"
+            ? "Slash commands"
+            : "Model and effort";
+  const primaryText = modelLabel ?? (effortLabel ? "Reasoning effort" : "Session settings");
 
   return (
     <div className="session-tools">
-      {inlineCommands.length > 0 && !panel && dismissedPrefix !== prefix && (
+      {inline.length > 0 && !panel && dismissedPrefix !== prefix && (
         <ul
           className="slash-suggestions"
           aria-label="Matching commands"
           onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Escape")
-              return;
+            if (!["ArrowDown", "ArrowUp", "Escape"].includes(event.key)) return;
             event.preventDefault();
             const choices = Array.from(event.currentTarget.querySelectorAll("button"));
-            const current = choices.indexOf(event.target as HTMLButtonElement);
-            const next = current + (event.key === "ArrowDown" ? 1 : -1);
+            const next =
+              choices.indexOf(event.target as HTMLButtonElement) +
+              (event.key === "ArrowDown" ? 1 : -1);
             if (event.key === "Escape" || next < 0) {
               if (event.key === "Escape") setDismissedPrefix(prefix);
               document.getElementById("prompt")?.focus();
             } else choices[next]?.focus();
           }}
         >
-          {inlineCommands.map((command) => (
+          {inline.map((command) => (
             <li key={command.name}>
               <button type="button" onClick={() => chooseCommand(command)}>
                 <strong>/{command.name}</strong>
@@ -190,14 +444,25 @@ export function SessionTools({
           ))}
         </ul>
       )}
-      <div className="session-tools-bar">
+      <div
+        className="session-tools-bar"
+        onPointerDown={(event) => {
+          if (
+            event.pointerType === "touch" &&
+            document.activeElement instanceof HTMLTextAreaElement &&
+            event.target instanceof Element &&
+            event.target.closest("button")
+          )
+            event.preventDefault();
+        }}
+      >
         {commands.length > 0 && (
           <button
             type="button"
-            className="text-button command-launcher"
+            className="command-launcher"
             aria-label="Commands"
-            title="Slash commands"
             aria-haspopup="dialog"
+            aria-expanded={panel === "commands"}
             onClick={(event) => open("commands", event)}
           >
             /
@@ -205,238 +470,284 @@ export function SessionTools({
         )}
         <button
           type="button"
-          className="text-button session-model"
+          className="session-model"
           aria-haspopup="dialog"
-          onClick={(event) => open("model", event)}
+          aria-label={primaryText + (effortLabel ? ` · ${effortLabel}` : "")}
+          aria-expanded={panel === "effort" || panel === "catalog"}
+          onClick={(event) => open("effort", event)}
         >
-          <span>{modelLabel ?? "Session settings"}</span>
+          <span>{primaryText}</span>
           {effortLabel && <small>{effortLabel}</small>}
           <span aria-hidden="true">⌄</span>
         </button>
-        {controls?.collaboration && (
-          <label className="text-button">
-            <span className="sr-only">Collaboration mode</span>
-            <select
-              aria-label="Collaboration mode"
-              value={controls.collaboration.requested ?? controls.collaboration.confirmed ?? ""}
-              disabled={disabled || saving}
-              onChange={(event) => {
-                if (controls.collaboration)
-                  void update({
-                    kind: "collaboration",
-                    value: event.currentTarget.value,
-                    expectedRevision: controls.collaboration.revision,
-                  });
-              }}
-            >
-              <option value="" disabled>
-                Collaboration
-              </option>
-              {controls.collaboration.choices.map(({ value, label }) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {nativeMode && (
+        {collaboration && (
           <button
             type="button"
-            className="text-button session-mode"
-            aria-label={`Execution mode: ${executionLabel ?? "Select mode"}`}
+            className="compact-choice"
             aria-haspopup="dialog"
+            aria-label={
+              "Agent behavior: " +
+              (behaviorLabel ?? "Inherited") +
+              (collaboration.requested ? " for next prompt" : "")
+            }
+            aria-expanded={panel === "behavior"}
+            onClick={(event) => open("behavior", event)}
+          >
+            <span>
+              {behaviorLabel ?? "Inherited"}
+              {collaboration.requested && (
+                <span className="choice-pending" aria-hidden="true">
+                  {" "}
+                  ·
+                </span>
+              )}
+            </span>
+            <span aria-hidden="true">⌄</span>
+          </button>
+        )}
+        {mode && (
+          <button
+            type="button"
+            className="compact-choice session-mode"
+            aria-haspopup="dialog"
+            aria-label={`${modeTitle}: ${effectiveLabel ?? "Unconfirmed"}`}
+            aria-expanded={panel === "mode"}
             onClick={(event) => open("mode", event)}
           >
-            {executionLabel ?? "Select mode"} <span aria-hidden="true">⌄</span>
+            <span>{permissionLabel ?? "Unconfirmed"}</span>
+            <span aria-hidden="true">⌄</span>
           </button>
         )}
       </div>
-      {controls?.collaboration?.requested && (
-        <p className="controls-current" role="status">
-          Collaboration choice requested for the next prompt.
+      {!panel && (error || loadError) && (
+        <p className="selector-error" role="alert">
+          {loadError || error}
         </p>
       )}
-      {!panel && error && (
-        <p className="error-banner" role="alert">
-          {error}
-        </p>
-      )}
-      {panel && (
-        <div
-          className="controls-overlay"
-          style={menuPosition}
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget) setPanel(undefined);
-          }}
+      {surface && (
+        <SelectorSurface
+          anchor={surface.anchor}
+          keepFocus={surface.keepFocus}
+          title={title}
+          onClose={() => setSurface(undefined)}
+          onBack={panel === "catalog" ? () => navigate("effort") : undefined}
         >
-          <section
-            ref={dialog}
-            tabIndex={-1}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="session-controls-title"
-            className="controls-panel"
-          >
-            <header>
-              <h2 id="session-controls-title">
-                {panel === "model"
-                  ? "Model and effort"
-                  : panel === "mode"
-                    ? "Execution mode"
-                    : "Slash commands"}
-              </h2>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Close session controls"
-                onClick={() => setPanel(undefined)}
-              >
-                ×
-              </button>
-            </header>
-            {(error || loadError) && (
-              <p className="error-banner" role="alert">
-                {error || loadError}
-              </p>
-            )}
-            {panel === "mode" && nativeMode ? (
-              <div className="controls-stack">
-                {modeLabel && (
-                  <p className="controls-current">
-                    Effective mode <strong>{executionLabel}</strong>
-                  </p>
-                )}
-                {saving && <p role="status">Waiting for the runtime to confirm the change.</p>}
-                <ul className="control-results" aria-label="Runtime modes">
-                  {nativeMode.choices.map(({ value, label, description }) => (
+          {(error || loadError) && (
+            <p className="selector-error" role="alert">
+              {loadError || error}
+            </p>
+          )}
+          {saving && (
+            <p className="selector-note" role="status">
+              {saving === "mode"
+                ? "Waiting for the runtime to confirm."
+                : "Applying session setting…"}
+            </p>
+          )}
+          {panel === "effort" && (
+            <>
+              {model && (
+                <button
+                  type="button"
+                  className="model-entry"
+                  data-selector-focus
+                  onClick={() => navigate("catalog")}
+                >
+                  <span>
+                    <strong>{modelLabel}</strong>
+                  </span>
+                  <span aria-hidden="true">›</span>
+                </button>
+              )}
+              {effort ? (
+                <LiquidEffort
+                  key={model?.current}
+                  choices={effort.choices}
+                  current={effort.current}
+                  disabled={unavailable}
+                  onSelect={(value) => void update({ kind: "effort", value })}
+                />
+              ) : (
+                <p className="selector-note">
+                  {controls ? "No configurable reasoning effort." : "Loading runtime settings…"}
+                </p>
+              )}
+              {controls?.modelEffortState === "unconfirmed" && (
+                <p className="selector-note">The runtime has not confirmed this configuration.</p>
+              )}
+              {controls?.modelEffortState === "next-turn" && !notice && (
+                <p className="selector-note">Applies to the next prompt.</p>
+              )}
+              {notice && (
+                <p className="selector-note" role="status">
+                  {notice}
+                </p>
+              )}
+              {!notice && controls?.effortResolution === "inherited" && (
+                <p className="selector-note">The runtime chooses the inherited effort.</p>
+              )}
+            </>
+          )}
+          {panel === "catalog" && (
+            <>
+              <label className="selector-search">
+                <span className="sr-only">Find a model</span>
+                <input
+                  type="search"
+                  data-selector-focus
+                  placeholder="Find a model"
+                  value={query}
+                  onChange={(event) => {
+                    setQuery(event.target.value);
+                    setLimit(modelPageSize);
+                  }}
+                />
+              </label>
+              {matchingModels.length ? (
+                <ul className="selector-rows" aria-label="Available models">
+                  {matchingModels.slice(0, limit).map(({ value, label }) => (
                     <li key={value}>
                       <button
                         type="button"
-                        aria-pressed={value === nativeMode.current}
-                        disabled={disabled || saving}
-                        onClick={() =>
-                          void update({
-                            kind: "mode",
-                            value,
-                            expectedRevision: nativeMode.revision,
-                          })
-                        }
+                        title={value}
+                        aria-pressed={value === model?.current}
+                        disabled={unavailable}
+                        onClick={async () => {
+                          if (value === model?.current || (await update({ kind: "model", value })))
+                            navigate("effort");
+                        }}
                       >
-                        <strong>{label}</strong>
-                        {description && <span>{description}</span>}
+                        <span>
+                          <strong>{label}</strong>
+                          {!term && value !== model?.current && recent.includes(value) && (
+                            <small>Recent</small>
+                          )}
+                        </span>
+                        {value === model?.current && (
+                          <span className="selector-check" aria-hidden="true">
+                            ✓
+                          </span>
+                        )}
                       </button>
                     </li>
                   ))}
                 </ul>
-              </div>
-            ) : panel === "model" ? (
-              <>
-                {model ? (
-                  <>
-                    <p className="controls-current">
-                      Selected for next prompt <strong>{modelLabel}</strong>
-                    </p>
-                    {effort && (
-                      <label className="controls-field">
-                        Reasoning effort
-                        <select
-                          value={effort.current}
-                          disabled={disabled || saving}
-                          onChange={(event) =>
-                            void update({ kind: "effort", value: event.currentTarget.value })
-                          }
-                        >
-                          {effort.choices.map(({ value, label }) => (
-                            <option key={value} value={value}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    <label className="controls-field">
-                      Find a model
-                      <input
-                        type="search"
-                        value={query}
-                        onChange={(event) => setQuery(event.currentTarget.value)}
-                      />
-                    </label>
-                    {visibleModels.length ? (
-                      <ul className="control-results" aria-label="Available models">
-                        {visibleModels.map(({ value, label }) => (
-                          <li key={value}>
-                            <button
-                              type="button"
-                              aria-pressed={value === model.current}
-                              disabled={disabled || saving}
-                              onClick={() => void update({ kind: "model", value })}
-                            >
-                              <strong>{label}</strong>
-                              <span>{value}</span>
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p role="status">
-                        {term ? "No matching models." : "This session has no model choices."}
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  <p role="status">
-                    {controls
-                      ? "This session has no model or effort controls."
-                      : loadError
-                        ? "Session settings unavailable."
-                        : "Loading model and effort…"}
-                  </p>
-                )}
-                {disabled && <p role="status">Settings can be changed when the session is idle.</p>}
-                {saving && <p role="status">Applying session setting…</p>}
+              ) : (
+                <p className="selector-note">No matching models.</p>
+              )}
+              {controls?.modelCatalogComplete === false && (
+                <p className="selector-note">The runtime returned part of its model catalog.</p>
+              )}
+              {matchingModels.length > limit && (
                 <button
                   type="button"
-                  className="text-button controls-disconnect"
-                  disabled={disabled || saving}
-                  onClick={() => {
-                    setPanel(undefined);
-                    void onDisconnect();
-                  }}
+                  className="quiet-action"
+                  onClick={() => setLimit((value) => value + modelPageSize)}
                 >
-                  Disconnect session
+                  Show more models ({matchingModels.length - limit})
                 </button>
-              </>
-            ) : (
-              <>
-                <label className="controls-field">
-                  Find a command
-                  <input
-                    type="search"
-                    value={query}
-                    onChange={(event) => setQuery(event.currentTarget.value)}
-                  />
-                </label>
-                {visibleCommands.length ? (
-                  <ul className="control-results" aria-label="Available commands">
-                    {visibleCommands.map((command) => (
-                      <li key={command.name}>
-                        <button type="button" onClick={() => chooseCommand(command)}>
+              )}
+            </>
+          )}
+          {panel === "behavior" && collaboration && (
+            <>
+              <p className="selector-note">
+                {collaboration.requested
+                  ? "Requested for the next prompt."
+                  : collaboration.confirmed
+                    ? "Confirmed by the runtime."
+                    : "The runtime inherited its behavior."}{" "}
+                Permissions apply in every behavior.
+              </p>
+              <ChoiceRows
+                choices={collaboration.choices.map((choice) => ({
+                  ...choice,
+                  description:
+                    choice.value === "plan"
+                      ? "Investigate and prepare a plan before implementation."
+                      : choice.value === "default"
+                        ? "Investigate and implement within the session permissions."
+                        : choice.description,
+                }))}
+                selected={behavior}
+                disabled={unavailable}
+                onChange={(value) =>
+                  void update({
+                    kind: "collaboration",
+                    value,
+                    expectedRevision: collaboration.revision,
+                  })
+                }
+              />
+            </>
+          )}
+          {panel === "mode" && mode && (
+            <>
+              <p className="selector-note">
+                {`Effective ${runtimeId === "codex" ? "permissions" : "mode"}`}{" "}
+                <strong>{effectiveLabel ?? "Unconfirmed"}</strong>
+              </p>
+              <ChoiceRows
+                choices={mode.choices}
+                selected={mode.current}
+                disabled={unavailable}
+                onChange={(value) =>
+                  void update({ kind: "mode", value, expectedRevision: mode.revision })
+                }
+              />
+              {controls?.codexExecution && (
+                <details className="selector-details">
+                  <summary>Technical details</summary>
+                  <dl>
+                    <div>
+                      <dt>Sandbox</dt>
+                      <dd>{controls.codexExecution.sandbox}</dd>
+                    </div>
+                    <div>
+                      <dt>Approval policy</dt>
+                      <dd>{controls.codexExecution.approvalPolicy}</dd>
+                    </div>
+                    <div>
+                      <dt>Approval reviewer</dt>
+                      <dd>{controls.codexExecution.approvalReviewer}</dd>
+                    </div>
+                  </dl>
+                </details>
+              )}
+            </>
+          )}
+          {panel === "commands" && (
+            <>
+              <label className="selector-search">
+                <span className="sr-only">Find a command</span>
+                <input
+                  type="search"
+                  data-selector-focus
+                  placeholder="Find a command"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+              <ul className="selector-rows">
+                {commands
+                  .filter(({ name, description }) =>
+                    `${name} ${description}`.toLowerCase().includes(term),
+                  )
+                  .map((command) => (
+                    <li key={command.name}>
+                      <button type="button" onClick={() => chooseCommand(command)}>
+                        <span>
                           <strong>/{command.name}</strong>
-                          <span>{command.description}</span>
+                          <small>{command.description}</small>
                           {command.hint && <small>{command.hint}</small>}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p role="status">No matching commands.</p>
-                )}
-              </>
-            )}
-          </section>
-        </div>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+              </ul>
+            </>
+          )}
+        </SelectorSurface>
       )}
     </div>
   );

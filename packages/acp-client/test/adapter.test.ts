@@ -33,6 +33,50 @@ describe("ACP runtime adapter", () => {
     });
   });
 
+  it("keeps the native effort for a new model and restores explicitly confirmed choices by model", async () => {
+    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+    const connection = await adapter(script).connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+
+    expect(await session.setControl?.({ kind: "effort", value: "high" })).toMatchObject({
+      effort: { current: "high" },
+      effortResolution: "explicit",
+      modelEffortState: "runtime",
+    });
+    expect(await session.setControl?.({ kind: "model", value: "second" })).toMatchObject({
+      model: { current: "second" },
+      effort: { current: "low" },
+      effortResolution: "runtime",
+    });
+    expect(await session.setControl?.({ kind: "model", value: "first" })).toMatchObject({
+      model: { current: "first" },
+      effort: { current: "high" },
+      effortResolution: "remembered",
+    });
+    await expect(session.setControl?.({ kind: "model", value: "rejected" })).rejects.toThrow(
+      "did not select the requested value",
+    );
+    expect(await session.getControls?.()).toMatchObject({
+      model: { current: "first" },
+      effort: { current: "high" },
+      modelEffortState: "runtime",
+    });
+  });
+
+  it("makes conflicting native configuration acknowledgments explicit and blocks prompts", async () => {
+    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+    const connection = await adapter(script).connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+
+    await expect(session.setControl?.({ kind: "model", value: "conflict" })).rejects.toThrow(
+      "did not select the requested value",
+    );
+    expect(await session.getControls?.()).toMatchObject({ modelEffortState: "unconfirmed" });
+    await expect(session.prompt("Must never be sent")).rejects.toThrow("Reconnect the ACP session");
+  });
+
   it("normalizes streamed text and tool updates and continues after the chosen permission option", async () => {
     const connection = await adapter().connect({ projectId: "demo" });
     const session = await connection.createSession();

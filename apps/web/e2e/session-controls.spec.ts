@@ -41,6 +41,7 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   };
   let rejectMode: (() => void) | undefined;
   let modeAttempts = 0;
+  const effortWrites: string[] = [];
   const modeRequest = new Promise<void>((resolve) => {
     rejectMode = resolve;
   });
@@ -57,6 +58,10 @@ test("shows confirmed model and effort and inserts an advertised slash command",
       current: "provider/fast",
       choices: [
         { value: "provider/fast", label: "Fast model" },
+        ...Array.from({ length: 65 }, (_, index) => ({
+          value: `provider/example-${index}`,
+          label: `Example model ${index}`,
+        })),
         { value: "provider/deep", label: "Deep model" },
       ],
     },
@@ -96,6 +101,14 @@ test("shows confirmed model and effort and inserts an advertised slash command",
           }
           controls.mode.revision += 1;
         }
+        if (input.kind === "effort") effortWrites.push(input.value);
+        if (
+          input.kind === "model" &&
+          input.value === "provider/deep" &&
+          !controls.effort.choices.some(({ value }) => value === "default")
+        ) {
+          controls.effort.choices.push({ value: "default", label: "Default" });
+        }
         controls[input.kind].current = input.value;
       }
       return route.fulfill({ json: controls });
@@ -105,18 +118,90 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   await page.goto("/sessions/controls-fixture");
   await page.getByRole("button", { name: /Fast model.*Low/i }).click();
   const settings = page.getByRole("dialog", { name: "Model and effort" });
-  await settings.getByLabel("Find a model").fill("deep");
-  await settings.getByRole("button", { name: /Deep model/ }).click();
-  await expect(settings.getByText("Selected for next prompt")).toContainText("Deep model");
-  await settings.getByLabel("Reasoning effort").selectOption("high");
-  await expect(settings.getByLabel("Reasoning effort")).toHaveValue("high");
-  await page.screenshot({ path: testInfo.outputPath("session-controls-412.png") });
+  await expect(settings.getByLabel("Find a model")).toHaveCount(0);
+  const effort = settings.getByRole("slider", { name: "Reasoning effort" });
+  await expect(effort).toHaveAttribute("aria-valuetext", "Low");
+  await page.screenshot({
+    path: testInfo.outputPath("adaptive-liquid-412.png"),
+    animations: "disabled",
+  });
+  await expect(settings.locator(".liquid-thumb")).toHaveCSS("transition-duration", "0.28s");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(settings.locator(".liquid-thumb")).toHaveCSS("transition-duration", "0s");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const rail = await settings.locator(".liquid-rail").boundingBox();
+  if (!rail) throw new Error("Reasoning track is missing");
+  const y = rail.y + rail.height / 2;
+  await page.mouse.move(rail.x, y);
+  await page.mouse.down();
+  await page.mouse.move(rail.x + rail.width, y, { steps: 8 });
+  await expect(settings.locator(".effort-caption strong")).toHaveText("High");
+  expect(effortWrites).toEqual([]);
+  await effort.dispatchEvent("pointercancel");
+  await page.mouse.up();
+  await expect(effort).toHaveAttribute("aria-valuetext", "Low");
+  expect(effortWrites).toEqual([]);
+  await page.mouse.move(rail.x, y);
+  await page.mouse.down();
+  await page.mouse.move(rail.x + rail.width, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(effort).toHaveAttribute("aria-valuetext", "High");
+  expect(effortWrites).toEqual(["high"]);
+  await effort.press("Home");
+  await expect(effort).toHaveAttribute("aria-valuetext", "Low");
+  await effort.press("End");
+  await expect(effort).toHaveAttribute("aria-valuetext", "High");
+  expect(effortWrites).toEqual(["high", "low", "high"]);
+  const touch = await page.context().newCDPSession(page);
+  try {
+    const point = (x: number) => [{ x, y }];
+    await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: point(rail.x + rail.width),
+    });
+    await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(rail.x) });
+    await expect(settings.locator(".effort-caption strong")).toHaveText("Low");
+    expect(effortWrites).toEqual(["high", "low", "high"]);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(effort).toHaveAttribute("aria-valuetext", "Low");
+    expect(effortWrites).toEqual(["high", "low", "high", "low"]);
+  } finally {
+    await touch.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await touch.detach();
+  }
+  await effort.press("End");
+  await expect(effort).toHaveAttribute("aria-valuetext", "High");
+  await settings.getByRole("button", { name: /Fast model/ }).click();
+  const catalog = page.getByRole("dialog", { name: "Choose model" });
+  await catalog.getByRole("button", { name: /^Show more models/ }).click();
+  await expect(catalog.getByRole("button", { name: "Deep model", exact: true })).toBeAttached();
+  await catalog.getByLabel("Find a model").fill("provider/deep");
+  await page.screenshot({
+    path: testInfo.outputPath("model-catalog-412.png"),
+    animations: "disabled",
+  });
+  await catalog.getByRole("button", { name: /Deep model/ }).click();
+  await expect(settings.getByRole("button", { name: /Deep model/ })).toBeVisible();
+  await expect(effort).toHaveAttribute("aria-valuetext", "High");
+  await settings.getByRole("button", { name: "Use model default" }).click();
+  await expect(effort).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: "Default", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await settings.getByRole("button", { name: "High", exact: true }).click();
+  await expect(effort).toHaveAttribute("aria-valuetext", "High");
+  await page.screenshot({
+    path: testInfo.outputPath("session-controls-412.png"),
+    animations: "disabled",
+  });
   await page.keyboard.press("Escape");
   await expect(settings).toBeHidden();
   await expect(page.getByRole("button", { name: /Deep model.*High/i })).toBeVisible();
 
-  await page.getByRole("button", { name: /^Execution mode:/ }).click();
-  const modePanel = page.getByRole("dialog", { name: "Execution mode" });
+  await page.getByRole("button", { name: /^Agent mode:/ }).click();
+  const modePanel = page.getByRole("dialog", { name: "Agent mode" });
   const plan = modePanel.getByRole("button", { name: "Plan" });
   await plan.click();
   await expect(modePanel.getByRole("status")).toContainText("Waiting for the runtime");

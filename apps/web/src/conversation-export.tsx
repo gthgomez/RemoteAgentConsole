@@ -1,4 +1,12 @@
-import { type FormEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   conversationDocument,
   originalResponse,
@@ -98,15 +106,22 @@ export function CopyText({
   text,
   label,
   checkSensitive = true,
+  compact = false,
 }: {
   text: CopySource;
   label: string;
   checkSensitive?: boolean;
+  compact?: boolean;
 }) {
   const [panel, setPanel] = useState<CopyPanel>();
   const [feedback, setFeedback] = useState("");
   const running = useRef(false);
   const manualText = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (feedback !== "Copied") return;
+    const timeout = window.setTimeout(() => setFeedback(""), 1800);
+    return () => window.clearTimeout(timeout);
+  }, [feedback]);
 
   async function copy(value: string, dialog?: HTMLDialogElement | null) {
     if (await writeClipboard(value)) {
@@ -147,10 +162,27 @@ export function CopyText({
 
   return (
     <div className="copy-action">
-      <button className="text-button copy-button" type="button" onClick={startCopy}>
-        {label}
+      <button
+        className="text-button copy-button"
+        type="button"
+        onClick={startCopy}
+        aria-label={label}
+      >
+        {compact ? (
+          <>
+            <span className="response-icon" aria-hidden="true">
+              ⧉
+            </span>
+            <span className="copy-label" aria-hidden="true">
+              <span data-copy-visible={feedback !== "Copied"}>{label}</span>
+              <span data-copy-visible={feedback === "Copied"}>Copied</span>
+            </span>
+          </>
+        ) : (
+          label
+        )}
       </button>
-      <span className="copy-feedback" role="status">
+      <span className={compact ? "sr-only" : "copy-feedback"} role="status">
         {feedback}
       </span>
       {panel && (
@@ -319,12 +351,16 @@ export function ResponseActions({
       <CopyText
         label={status === "complete" ? "Copy response" : `Copy ${status} response`}
         text={response}
+        compact
       />
       <button
         className="text-button"
         type="button"
         onClick={() => setReview({ activity, configuration })}
       >
+        <span className="response-icon" aria-hidden="true">
+          ◇
+        </span>
         AI review
       </button>
       <details
@@ -336,7 +372,9 @@ export function ResponseActions({
           event.currentTarget.querySelector("summary")?.focus();
         }}
       >
-        <summary>More copy options</summary>
+        <summary aria-label="More copy options" title="More copy options">
+          <span aria-hidden="true">⋯</span>
+        </summary>
         <div>
           <CopyText
             label="Copy plain text"
