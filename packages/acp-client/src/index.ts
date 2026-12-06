@@ -586,8 +586,8 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                       modes = { ...previous, currentModeId: value };
                       modeRevision += 1;
                     }
-                    configurationUnconfirmed = false;
-                    return modes?.currentModeId === value;
+                    configurationUnconfirmed = modes?.currentModeId !== value;
+                    return !configurationUnconfirmed;
                   },
                 );
               } else {

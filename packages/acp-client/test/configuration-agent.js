@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const legacy = process.argv.includes("--legacy");
+const reportConflictingMode = process.argv.includes("--conflict");
 let model = "first";
 let effort = "low";
 let mode = "build";
@@ -54,19 +55,38 @@ input.on("line", (line) => {
           ? {
               modes: {
                 currentModeId: mode,
-                availableModes: ["build", "plan"].map((id) => ({ id, name: id })),
+                availableModes: ["build", "plan", "review"].map((id) => ({ id, name: id })),
               },
             }
           : { configOptions: configuration() }),
       },
     });
   } else if (method === "session/set_mode" && legacy) {
+    if (reportConflictingMode) {
+      send({
+        method: "session/update",
+        params: {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "current_mode_update", currentModeId: "review" },
+        },
+      });
+    }
     mode = params.modeId;
     const releaseFile = process.argv[3];
     const timer = setInterval(() => {
       if (!releaseFile || !existsSync(releaseFile)) return;
       clearInterval(timer);
       send({ id, result: {} });
+      send({
+        method: "session/update",
+        params: {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "available_commands_update",
+            availableCommands: [{ name: "test-ack", description: "Legacy test response sent" }],
+          },
+        },
+      });
     }, 25);
   } else if (method === "session/set_config_option") {
     switch (params.configId) {

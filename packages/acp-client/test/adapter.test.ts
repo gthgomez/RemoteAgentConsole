@@ -36,37 +36,48 @@ describe("ACP runtime adapter", () => {
     });
   });
 
-  it("blocks prompts while a legacy ACP mode change has an uncertain acknowledgment", async () => {
-    const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
-    const directory = await mkdtemp(join(tmpdir(), "fieldwork-acp-mode-"));
-    const releaseFile = join(directory, "release-mode-ack");
-    try {
-      const connection = await adapter(script, ["--legacy", releaseFile]).connect({
-        projectId: "demo",
-      });
-      const session = await connection.createSession();
-      sessions.push(session);
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const rejected = expect(
-        session.setControl?.({ kind: "mode", value: "plan", expectedRevision: 0 }),
-      ).rejects.toThrow("did not confirm");
-      await vi.advanceTimersByTimeAsync(30_000);
-      await rejected;
-      expect(await session.getControls?.()).toMatchObject({ mode: { current: "Unconfirmed" } });
-      await expect(session.prompt("Wait for the mode")).rejects.toThrow("confirm settings");
-      vi.useRealTimers();
-      await writeFile(releaseFile, "");
-      await expect
-        .poll(() => session.getControls?.())
-        .toMatchObject({
-          mode: { current: "plan", revision: 1 },
+  it.each([
+    { conflict: false, expectedMode: "plan" },
+    { conflict: true, expectedMode: "Unconfirmed" },
+  ])(
+    "blocks prompts until a legacy ACP mode reply agrees with native state ($expectedMode)",
+    async ({ conflict, expectedMode }) => {
+      const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
+      const directory = await mkdtemp(join(tmpdir(), "fieldwork-acp-mode-"));
+      const releaseFile = join(directory, "release-mode-ack");
+      try {
+        const connection = await adapter(script, [
+          "--legacy",
+          releaseFile,
+          ...(conflict ? ["--conflict"] : []),
+        ]).connect({
+          projectId: "demo",
         });
-    } finally {
-      vi.useRealTimers();
-      await rm(releaseFile, { force: true });
-      await rmdir(directory);
-    }
-  });
+        const session = await connection.createSession();
+        sessions.push(session);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const rejected = expect(
+          session.setControl?.({ kind: "mode", value: "plan", expectedRevision: 0 }),
+        ).rejects.toThrow("did not confirm");
+        await vi.advanceTimersByTimeAsync(30_000);
+        await rejected;
+        expect(await session.getControls?.()).toMatchObject({ mode: { current: "Unconfirmed" } });
+        await expect(session.prompt("Wait for the mode")).rejects.toThrow("confirm settings");
+        vi.useRealTimers();
+        await writeFile(releaseFile, "");
+        await expect
+          .poll(() => session.getControls?.())
+          .toMatchObject({
+            commands: [{ name: "test-ack" }],
+            mode: { current: expectedMode, revision: 1 },
+          });
+      } finally {
+        vi.useRealTimers();
+        await rm(releaseFile, { force: true });
+        await rmdir(directory);
+      }
+    },
+  );
 
   it("does not overwrite a native mode update with a conflicting settings reply", async () => {
     const script = fileURLToPath(new URL("./configuration-agent.js", import.meta.url));
