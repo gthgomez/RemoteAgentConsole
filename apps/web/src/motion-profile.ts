@@ -11,8 +11,8 @@ export type ActivityMotionSettings = {
 
 export const defaultActivityMotion: ActivityMotionSettings = {
   mode: "runtime",
-  elapsed: false,
-  animatedTools: false,
+  elapsed: true,
+  animatedTools: true,
 };
 
 type Glyph = "ring" | "cursor" | "blocks" | "dot";

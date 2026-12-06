@@ -10,11 +10,29 @@ export type ToolActivity = {
   text: string;
   status: ToolPayload["status"];
   details?: ToolDetails;
+  startedAt?: string;
+  finishedAt?: string;
 };
 export type Activity =
-  | { id: string; kind: "message" | "prompt"; turnId?: string; messageId?: string; text: string }
+  | {
+      id: string;
+      kind: "message" | "prompt";
+      turnId?: string;
+      messageId?: string;
+      text: string;
+      timestamp?: string;
+    }
   | ToolActivity
-  | { id: string; kind: "complete" | "error" | "interrupted" | "notice"; text: string };
+  | {
+      id: string;
+      kind: "complete" | "error" | "interrupted" | "notice";
+      text: string;
+      turnId?: string;
+      timestamp?: string;
+      durationMs?: number;
+    };
+
+type ActivePermission = Permission & { requestedAt: string };
 
 type Work = {
   turnId: string;
@@ -26,11 +44,12 @@ type Work = {
 export type Conversation = {
   session?: SessionSummary;
   activity: Activity[];
-  permissions: Permission[];
+  permissions: ActivePermission[];
   work: Work | undefined;
   finishedTurns: ReadonlySet<string>;
   outcome: "complete" | "error" | "interrupted" | undefined;
   announcement: string;
+  lastEventAt?: string;
 };
 
 export const unavailableStates = new Set(["disconnected", "closed", "creating"]);
@@ -69,7 +88,14 @@ function addText(
   if (!text) return state;
   const kind = event.eventType === "message.user" ? "prompt" : "message";
   const last = state.activity.at(-1);
-  const item: Activity = { kind, id: event.eventId, turnId, text, ...(messageId && { messageId }) };
+  const item: Activity = {
+    kind,
+    id: event.eventId,
+    turnId,
+    text,
+    timestamp: event.timestamp,
+    ...(messageId && { messageId }),
+  };
   // Only adjacent chunks of the same message can share a row. A tool starts
   // its own row, even when the assistant continues speaking in the same turn.
   const activity =
@@ -83,7 +109,7 @@ function addText(
   return { ...state, activity, work };
 }
 
-function updateTool(state: Conversation, payload: ToolPayload) {
+function updateTool(state: Conversation, payload: ToolPayload, timestamp: string) {
   const id = JSON.stringify([payload.turnId, payload.toolCallId]);
   const index = state.activity.findIndex((item) => item.kind === "tool" && item.id === id);
   const previous = state.activity[index];
@@ -98,6 +124,10 @@ function updateTool(state: Conversation, payload: ToolPayload) {
     : priorTool?.details || payload.details
       ? { ...priorTool?.details, ...payload.details }
       : undefined;
+  const startedAt = priorTool?.startedAt ?? (status === "running" ? timestamp : undefined);
+  const finishedAt =
+    priorTool?.finishedAt ??
+    (status === "completed" || status === "failed" ? timestamp : undefined);
   const item: ToolActivity = {
     id,
     kind: "tool",
@@ -110,6 +140,8 @@ function updateTool(state: Conversation, payload: ToolPayload) {
         : payload.title,
     status,
     ...(details && { details }),
+    ...(startedAt && { startedAt }),
+    ...(finishedAt && { finishedAt }),
   };
 
   // Keep a tool at its first observed position. Later updates fill in its result.
@@ -137,7 +169,14 @@ export function settlePermission(state: Conversation, permissionId: string): Con
   return { ...next, permissions };
 }
 
-export function applyEvent(state: Conversation, event: EventEnvelope): Conversation {
+export function durationBetween(start: string | undefined, end: string | undefined) {
+  if (!start || !end) return undefined;
+  const duration = Date.parse(end) - Date.parse(start);
+  return Number.isFinite(duration) && duration >= 0 ? duration : undefined;
+}
+
+export function applyEvent(previous: Conversation, event: EventEnvelope): Conversation {
+  const state = { ...previous, lastEventAt: event.timestamp };
   switch (event.eventType) {
     case "cloud.updated": {
       if (!state.session?.cloud) return state;
@@ -162,7 +201,7 @@ export function applyEvent(state: Conversation, event: EventEnvelope): Conversat
     case "message.delta":
       return addText(state, event);
     case "tool.updated":
-      return updateTool(state, event.payload);
+      return updateTool(state, event.payload, event.timestamp);
     case "permission.requested": {
       if (
         state.session?.activeTurnId !== event.payload.turnId ||
@@ -173,7 +212,7 @@ export function applyEvent(state: Conversation, event: EventEnvelope): Conversat
         state.session.status === "stopping" ? state : changeStatus(state, "waiting_permission");
       return {
         ...next,
-        permissions: [...state.permissions, event.payload],
+        permissions: [...state.permissions, { ...event.payload, requestedAt: event.timestamp }],
         work: next.work && { ...next.work, streaming: false },
       };
     }
@@ -183,6 +222,7 @@ export function applyEvent(state: Conversation, event: EventEnvelope): Conversat
     case "turn.started":
       if (state.session?.cloud) return state;
       if (state.finishedTurns.has(event.payload.turnId)) return state;
+      if (state.work?.turnId === event.payload.turnId && state.work.startedAt) return state;
       return {
         ...changeStatus(state, "running", event.payload.turnId),
         permissions: [],
@@ -206,6 +246,10 @@ export function applyEvent(state: Conversation, event: EventEnvelope): Conversat
             ? "interrupted"
             : "error";
       const latest = state.activity.at(-1);
+      const durationMs =
+        state.work?.turnId === turnId
+          ? durationBetween(state.work?.startedAt, event.timestamp)
+          : undefined;
       return {
         ...changeStatus(state, kind === "complete" ? "idle" : "failed", null),
         permissions: [],
@@ -214,7 +258,17 @@ export function applyEvent(state: Conversation, event: EventEnvelope): Conversat
         activity:
           kind === "error" && latest?.kind === "error" && latest.text === text
             ? state.activity
-            : [...state.activity, { id: event.eventId, kind, text }],
+            : [
+                ...state.activity,
+                {
+                  id: event.eventId,
+                  kind,
+                  text,
+                  timestamp: event.timestamp,
+                  ...(turnId && { turnId }),
+                  ...(durationMs !== undefined && { durationMs }),
+                },
+              ],
         announcement:
           kind === "complete"
             ? "The agent completed the turn."

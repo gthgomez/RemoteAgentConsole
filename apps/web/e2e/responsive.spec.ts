@@ -159,6 +159,25 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   const composer = page.getByLabel("Message the agent");
   await composer.fill("Keep this draft while switching sessions.");
   await screenshot("opencode-cli-dark-412");
+  const details = page.getByRole("button", { name: "Session details" });
+  await details.focus();
+  await page.keyboard.press("Enter");
+  const inspector = page.getByRole("dialog", { name: "Session details" });
+  await expect(inspector).toBeVisible();
+  await inspector.getByLabel("Session name on this device").fill("Workspace review");
+  await inspector.getByRole("button", { name: "Save name" }).click();
+  await inspector.getByRole("button", { name: "Pin session" }).click();
+  await page.keyboard.press("Escape");
+  await expect(details).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Workspace review", exact: true })).toBeVisible();
+  const navigation = page.getByRole("button", { name: "Browse sessions" });
+  await navigation.click();
+  const drawer = page.getByRole("dialog", { name: "Browse sessions" });
+  await drawer.getByRole("searchbox", { name: "Find a session" }).fill("Workspace review");
+  await expect(drawer.getByRole("button", { name: /Workspace review/ })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: /Command Code/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(navigation).toBeFocused();
   await page.getByRole("button", { name: "Back to sessions" }).click();
   await page.getByRole("button", { name: /^Codex\s/ }).click();
   await expect(page.locator("main.workspace")).toHaveAttribute("data-scheme", "light");
@@ -166,6 +185,7 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   await page.getByRole("button", { name: "Back to sessions" }).click();
   await page.getByRole("button", { name: /OpenCode/ }).click();
   await expect(composer).toHaveValue("Keep this draft while switching sessions.");
+  await page.evaluate(() => sessionStorage.removeItem("rac-draft:fixture-opencode"));
   await page.reload();
   await expect(composer).toHaveValue("Keep this draft while switching sessions.");
 
@@ -180,6 +200,10 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
     [480, 830],
     [915, 412],
     [1280, 800],
+    [1440, 900],
+    [1024, 640],
+    [768, 660],
+    [320, 510],
   ]) {
     if (!width || !height) continue;
     await page.setViewportSize({ width, height });
@@ -188,6 +212,18 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
     expect(box).not.toBeNull();
     expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(height);
   }
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  await screenshot("opencode-enlarged-320");
+  await expect(composer).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("region", { name: "Session activity" })).toBeInViewport({ ratio: 1 });
+  const reflow = await page.locator(".adaptive-workspace").evaluate((element) => ({
+    header: element.querySelector(".session-topbar")?.getBoundingClientRect().height ?? 0,
+    transcript: element.querySelector(".activity")?.getBoundingClientRect().height ?? 0,
+  }));
+  expect(reflow.header).toBeLessThan(180);
+  expect(reflow.transcript).toBeGreaterThan(65);
   expect(consoleErrors).toEqual([]);
 
   async function screenshot(label: string) {
@@ -196,4 +232,31 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
     );
     await page.screenshot({ path: testInfo.outputPath(`${label}.png`) });
   }
+});
+
+test("applies recommended defaults only to unset settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("rac-appearance")) {
+      localStorage.setItem("rac-appearance", JSON.stringify({ motion: { elapsed: false } }));
+    }
+  });
+  await page.route("**/api/v1/**", async (route) => {
+    const name = new URL(route.request().url()).pathname.split("/").at(-1);
+    return route.fulfill({ json: name === "updates" ? {} : { [name ?? ""]: [] } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await expect(page.getByLabel("Show elapsed time")).not.toBeChecked();
+  await expect(page.getByLabel("Animate active tool rows")).toBeChecked();
+  await expect(page.getByLabel("Show tool durations")).toBeChecked();
+  await expect(page.getByLabel("Show message timestamps")).toBeChecked();
+  await expect(page.getByLabel("Tool activity detail")).toHaveValue("balanced");
+  await page.getByLabel("Tool activity detail").selectOption("compact");
+  await page.reload();
+  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  await expect(page.getByLabel("Tool activity detail")).toHaveValue("compact");
+  await expect(page.getByLabel("Show elapsed time")).not.toBeChecked();
+  await page.getByRole("button", { name: "Reset to recommended defaults" }).click();
+  await expect(page.getByLabel("Show elapsed time")).toBeChecked();
+  await expect(page.getByLabel("Tool activity detail")).toHaveValue("balanced");
 });

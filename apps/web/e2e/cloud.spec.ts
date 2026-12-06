@@ -259,7 +259,9 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
     },
   });
   await expect(page.locator(".cloud-state")).toContainText("Running");
-  await expect(page.getByText(task, { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Session activity" }).getByText(task, { exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await expect(page.getByText("Agent started working.")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("cloud-375.png") });

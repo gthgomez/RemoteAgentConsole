@@ -35,17 +35,29 @@ pwsh -File scripts/fieldwork.ps1 Start
 
 For startup failures, inspect `host.err.log` and `host.out.log` in the data directory. Check that the loopback listener is available and each runtime can report its version locally. For an authentication error, check sign-in from that CLI directly on Windows. Keep the data directory during upgrades and recovery. If an interrupted submission has an uncertain result, review its history before sending another prompt. Select a native session from the project's session list when offered.
 
+## Adaptive Workspace
+
+From a session, open **Browse sessions** on a phone or use the session navigation rail on desktop. Search by title, project, or harness. Open **Session details** to name, pin, or archive a session on the current browser. Archiving leaves the remote session and its history intact. Running and attention-needed sessions stay visible in recent while the host is reachable.
+
+Use **Find in conversation** to search retained messages or tool summaries, **Latest issue** to jump to a recorded error, and **Jump to latest** to return to the live end. On desktop, press Enter to send and Shift+Enter for a new line. On a touch keyboard, use the Send button. Drafts stay in the current browser when a session or window closes. Ctrl+Enter or Command+Enter sends from a hardware keyboard. Type a slash to find supported commands and press Down Arrow to move into the suggestions.
+
+Select **Copy response** below a completed reply to copy its retained Markdown. Interrupted and imported history have separate copy labels. The response menu offers plain text and the original prompt with its response. Individual code blocks and error or tool details have copy actions. If clipboard access fails, the copy dialog provides a selectable text field.
+
+**AI review** prepares a report locally. Select sections, inspect the exact preview, then copy or download it. Fieldwork masks recognizable secrets and common local paths by default. Inspect the preview before sharing. Recorded tool outcomes and agent statements have separate labels. Independently verified artifacts and historical execution settings appear only when retained evidence supports them. Under **Session details**, select Markdown, plain text, or JSON to export the retained transcript.
+
+In **Appearance**, select the runtime theme, activity detail, timestamps, elapsed time, and tool motion. Balanced detail is the recommended default. Compact folds adjacent completed tool calls and keeps failures visible. Detailed opens available tool details. **Reset to recommended defaults** applies appearance defaults without changing runtime permissions.
+
 ## Session controls
 
 The model button above the composer opens model search and the reasoning options for the current model. Changes apply to the next prompt. Use **Commands** or type `/` to find supported session commands. Choosing one fills the composer for review before sending. For Codex, `/compact` uses native app-server compaction. OpenCode and Command Code supply commands and settings through ACP.
 
 ## Appearance
 
-Follow CLI uses allowlisted color tokens and supplements them with contrast-checked application colors. Command Code supplies its explicit light or dark preference. Codex custom TextMate themes affect syntax colors. OpenCode uses its explicit mode, a supported custom V2 palette, or the built-in Night Owl mapping verified against OpenCode 2.4.4. System mode follows the browser's preferred appearance. An unavailable palette falls back to Fieldwork's runtime treatment. Settings also offers Runtime default and Custom.
+Follow CLI uses allowlisted color tokens and supplements them with contrast-checked application colors. Command Code supplies its explicit light or dark preference. Codex custom TextMate themes affect syntax colors. OpenCode uses its explicit mode, a supported custom V2 palette, or the built-in Night Owl mapping verified against OpenCode 2.4.4. System mode follows the browser's preferred appearance. An unavailable palette falls back to Fieldwork's runtime treatment. Settings also offers Runtime default, Fieldwork unified, and Custom.
 
 ### Activity motion
 
-Open **Appearance → Activity motion** to choose **Runtime default**, **Fieldwork unified**, or **Reduced motion**. Show elapsed time and Animate active tool rows are optional. When tool animation is enabled, one running tool carries the animation, and the activity row shows the count. System reduced motion overrides both animated styles.
+Open **Appearance → Activity motion** to choose **Runtime default**, **Fieldwork unified**, or **Reduced motion**. Show elapsed time and Animate active tool rows are enabled for unset preferences. Previously saved choices stay in effect. When tool animation is enabled, one running tool carries the animation, and the activity row shows the count. System reduced motion overrides both animated styles.
 
 - Codex uses a web recreation of the native working shimmer and ring. Runtime default honors `[tui].animations = false`. [Codex 0.173.0 motion](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/tui/src/motion.rs) · [Status row](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/tui/src/status_indicator_widget.rs)
 - Command Code uses a working shimmer and a Fieldwork `>_` cursor in the session palette. Runtime default honors `reducedMotion`. [Command Code settings](https://commandcode.ai/docs/settings) · [Mod UI reference](https://commandcode.ai/docs/mods#restyle-built-in-rows)

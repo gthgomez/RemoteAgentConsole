@@ -115,7 +115,7 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   await expect(settings).toBeHidden();
   await expect(page.getByRole("button", { name: /Deep model.*High/i })).toBeVisible();
 
-  await page.getByRole("button", { name: "Mode", exact: true }).click();
+  await page.getByRole("button", { name: /^Execution mode:/ }).click();
   const modePanel = page.getByRole("dialog", { name: "Execution mode" });
   const plan = modePanel.getByRole("button", { name: "Plan" });
   await plan.click();

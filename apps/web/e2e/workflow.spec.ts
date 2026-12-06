@@ -208,7 +208,11 @@ test("creates a session, streams activity, responds to permission, and restores 
   await allowOnce.click();
   await expect(page.getByText("Turn completed")).toBeVisible();
   await page.reload();
-  await expect(page.getByText("Review this project")).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Session activity" })
+      .getByText("Review this project", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(events.length).toBeGreaterThan(0);
 });
@@ -253,7 +257,8 @@ test("shows reconnect state when the event stream disconnects", async ({ page })
   );
   await page.route("**/api/v1/sessions/session-1/events", (route) => route.abort());
   await page.goto("/sessions/session-1");
-  await expect(page.getByText("Reconnecting to session…")).toBeVisible();
+  await expect(page.getByText("Reconnecting", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry connection", exact: true })).toBeVisible();
 });
 
 test("cancels a turn from the permission sheet and clears the pending request", async ({
@@ -358,7 +363,7 @@ test("cancels a turn from the permission sheet and clears the pending request", 
   await expect.poll(() => cancelReceived).toBe(true);
   await expect(page.getByText("Cancelled by user")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("dialog", { name: "Allow this action?" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
 });
 
 test("shows session errors and clears the active turn", async ({ page }) => {
@@ -419,6 +424,6 @@ test("shows session errors and clears the active turn", async ({ page }) => {
 
   await page.goto("/sessions/session-error");
   await expect(page.getByText("Agent process exited unexpectedly")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await expect(page.getByText("failed", { exact: true })).toBeVisible();
 });

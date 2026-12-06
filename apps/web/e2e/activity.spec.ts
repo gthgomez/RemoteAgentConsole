@@ -161,7 +161,7 @@ test("keeps interleaved output, overlapping tools, and late results in sequence"
     { eventType: "turn.started", payload: { turnId: "first" } },
     { eventType: "message.user", payload: { turnId: "first", text: "Check the fixture" } },
   );
-  await expect(active).toHaveText("Waiting for output");
+  await expect(active.locator(".work-label")).toHaveText("Waiting for output");
   await expect(active.locator(".work-shine")).toHaveCSS("animation-name", "work-shimmer");
   await emit(
     {
@@ -170,7 +170,7 @@ test("keeps interleaved output, overlapping tools, and late results in sequence"
     },
     { eventType: "message.delta", payload: { turnId: "first", messageId: "intro", text: " now." } },
   );
-  await expect(active).toHaveText("Streaming response");
+  await expect(active.locator(".work-label")).toHaveText("Streaming response");
   await emit(
     {
       eventType: "tool.updated",
@@ -193,7 +193,7 @@ test("keeps interleaved output, overlapping tools, and late results in sequence"
       },
     },
   );
-  await expect(active).toHaveText("Running 2 tools");
+  await expect(active.locator(".work-label")).toHaveText("Running 2 tools");
   await emit(
     {
       eventType: "tool.updated",
@@ -210,7 +210,7 @@ test("keeps interleaved output, overlapping tools, and late results in sequence"
       payload: { turnId: "first", messageId: "result", text: "The file is present." },
     },
   );
-  await expect(active).toHaveText("Running a tool");
+  await expect(active.locator(".work-label")).toHaveText("Running a tool");
   await emit({
     eventType: "tool.updated",
     payload: {
@@ -221,7 +221,7 @@ test("keeps interleaved output, overlapping tools, and late results in sequence"
       details: { kind: "execute", exitCode: 7, durationMs: 1_250 },
     },
   });
-  await expect(active).toHaveText("Streaming response");
+  await expect(active.locator(".work-label")).toHaveText("Streaming response");
   await expect(
     page.locator(".activity-flow").locator("article p, .tool-name, .work-label"),
   ).toHaveText([
@@ -252,7 +252,7 @@ test("keeps interleaved output, overlapping tools, and late results in sequence"
     },
     { eventType: "turn.completed", payload: { turnId: "first" } },
   );
-  await expect(active).toHaveText("Waiting for output");
+  await expect(active.locator(".work-label")).toHaveText("Waiting for output");
   await expect(result.locator(".tool-status")).toHaveText("failed");
   await expect(result.getByText("7", { exact: true })).toBeVisible();
   await expect(page.locator(".completion")).toHaveCount(1);
@@ -311,10 +311,10 @@ test("stays still during replay, approval, stop, a hidden tab, and reduced motio
   await expect(active.locator(".work-label")).toHaveText("Stopping turn");
   await expect(active).not.toHaveAttribute("data-animate", "true");
   await emit({ eventType: "turn.failed", payload: { turnId: "first", message: "Turn cancelled" } });
-  await expect(page.locator('[data-outcome="interrupted"]')).toHaveText("Turn cancelled");
+  await expect(page.locator('[data-outcome="interrupted"] p')).toHaveText("Turn cancelled");
   await expect(active).toHaveCount(0);
   await expect(composer).toHaveValue("Save this draft");
-  await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
 });
 
 test("persists unified and reduced activity styles across sessions and theme changes", async ({

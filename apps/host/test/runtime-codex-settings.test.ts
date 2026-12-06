@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createCodexAdapter } from "../src/runtime-codex.js";
 
@@ -148,4 +149,57 @@ it("blocks prompts when Codex acknowledges a permission change without confirmin
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("uses verified command labels and safe workspace file names without retaining raw arguments", async () => {
+  rpc.request.mockImplementationOnce(async () => ({
+    thread: {
+      id: "thread",
+      cwd: process.cwd(),
+      turns: [
+        {
+          id: "recorded",
+          status: "completed",
+          items: [
+            {
+              id: "read",
+              type: "commandExecution",
+              cwd: process.cwd(),
+              commandActions: [{ type: "read", path: "src/fixture.ts" }],
+            },
+            {
+              id: "outside",
+              type: "commandExecution",
+              cwd: dirname(process.cwd()),
+              commandActions: [{ type: "read", path: "confidential.txt" }],
+            },
+            {
+              id: "credential",
+              type: "commandExecution",
+              cwd: process.cwd(),
+              commandActions: [{ type: "read", path: "auth.json" }],
+            },
+            { id: "test", type: "commandExecution", command: "npm test", exitCode: 1 },
+            {
+              id: "raw",
+              type: "commandExecution",
+              command: "npm test && echo USER_PRIVATE_FIXTURE",
+            },
+          ],
+        },
+      ],
+    },
+    ...workspace,
+  }));
+  const session = await start();
+  const tools = session.history?.filter((event) => event.type === "tool.updated");
+  expect(tools?.map((event) => event.title)).toEqual([
+    "Read fixture.ts",
+    "Read file",
+    "Read file",
+    "Run npm test",
+    "Run command",
+  ]);
+  expect(tools?.find((event) => event.toolCallId === "test")?.details?.exitCode).toBe(1);
+  expect(JSON.stringify(tools)).not.toContain("USER_PRIVATE_FIXTURE");
 });

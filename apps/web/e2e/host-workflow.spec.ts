@@ -21,7 +21,11 @@ test("real host streams the fake ACP workflow and replays it after reload", asyn
   await expect(page.getByText("Turn completed")).toBeVisible();
 
   await page.reload();
-  await expect(page.getByText("inspect the first request", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Session activity" })
+      .getByText("inspect the first request", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText("Fake response to: inspect the first request")).toBeVisible();
   await expect(page.getByText("Turn completed")).toBeVisible();
 
@@ -49,7 +53,7 @@ test("real host cancels a fake ACP turn while permission is pending", async ({ p
   await page.getByRole("button", { name: "Cancel this turn" }).click();
   await expect(page.getByText("Turn cancelled")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("dialog", { name: "Read project status" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
 });
 
 test("real host reports a crashed fake ACP process and clears the running turn", async ({
@@ -69,7 +73,7 @@ test("real host reports a crashed fake ACP process and clears the running turn",
   const failureMessage = "The runtime could not complete the prompt.";
   await expect(page.getByText(failureMessage)).toBeVisible({ timeout: 10_000 });
   await expect(page.locator("article.event-error")).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await expect(page.getByText("failed", { exact: true })).toBeVisible();
 });
 

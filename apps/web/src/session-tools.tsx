@@ -1,9 +1,10 @@
 import type { ChangeSessionControl, SessionControls } from "@remote-agent-console/client-sdk";
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, type MouseEvent, useEffect, useRef, useState } from "react";
 import { codexExecutionLabel } from "./codex-launch-settings";
 import { client, errorMessage, useModalFocus } from "./workspace";
 
 export type ObservedExecutionMode = { label: string | undefined; revision: number | undefined };
+export type ObservedModel = { label: string; effort: string | undefined };
 
 export function SessionTools({
   sessionId,
@@ -12,6 +13,7 @@ export function SessionTools({
   onCommand,
   onDisconnect,
   onMode,
+  onModel,
 }: {
   sessionId: string;
   disabled: boolean;
@@ -19,6 +21,7 @@ export function SessionTools({
   onCommand(command: string): void;
   onDisconnect(): Promise<void>;
   onMode(mode: ObservedExecutionMode | undefined): void;
+  onModel(model: ObservedModel | undefined): void;
 }) {
   const [controls, setControls] = useState<SessionControls>();
   const [panel, setPanel] = useState<"model" | "commands" | "mode">();
@@ -26,6 +29,8 @@ export function SessionTools({
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [menuPosition, setMenuPosition] = useState<CSSProperties>();
+  const [dismissedPrefix, setDismissedPrefix] = useState<string>();
   const revision = useRef(0);
   const changing = useRef(false);
   const dialog = useRef<HTMLElement>(null);
@@ -121,6 +126,9 @@ export function SessionTools({
     model?.choices.find(({ value }) => value === model.current)?.label ?? model?.current;
   const effortLabel =
     effort?.choices.find(({ value }) => value === effort.current)?.label ?? effort?.current;
+  useEffect(() => {
+    onModel(modelLabel ? { label: modelLabel, effort: effortLabel } : undefined);
+  }, [modelLabel, effortLabel, onModel]);
   const commands = controls?.commands ?? [];
   const prefix = /^\/([^\s]*)$/.exec(draft)?.[1];
   const inlineCommands =
@@ -137,7 +145,13 @@ export function SessionTools({
       )
       .slice(0, 40) ?? [];
 
-  function open(mode: "model" | "commands" | "mode") {
+  function open(mode: "model" | "commands" | "mode", event: MouseEvent<HTMLButtonElement>) {
+    const anchor = event.currentTarget.getBoundingClientRect();
+    setMenuPosition({
+      "--menu-bottom": `${innerHeight - anchor.top + 6}px`,
+      "--menu-available": `${Math.max(anchor.top, 140)}px`,
+      "--menu-left": `${Math.max(12, Math.min(anchor.left, innerWidth - 390))}px`,
+    } as CSSProperties);
     setPanel(mode);
     setQuery("");
   }
@@ -149,8 +163,23 @@ export function SessionTools({
 
   return (
     <div className="session-tools">
-      {inlineCommands.length > 0 && !panel && (
-        <ul className="slash-suggestions" aria-label="Matching commands">
+      {inlineCommands.length > 0 && !panel && dismissedPrefix !== prefix && (
+        <ul
+          className="slash-suggestions"
+          aria-label="Matching commands"
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Escape")
+              return;
+            event.preventDefault();
+            const choices = Array.from(event.currentTarget.querySelectorAll("button"));
+            const current = choices.indexOf(event.target as HTMLButtonElement);
+            const next = current + (event.key === "ArrowDown" ? 1 : -1);
+            if (event.key === "Escape" || next < 0) {
+              if (event.key === "Escape") setDismissedPrefix(prefix);
+              document.getElementById("prompt")?.focus();
+            } else choices[next]?.focus();
+          }}
+        >
           {inlineCommands.map((command) => (
             <li key={command.name}>
               <button type="button" onClick={() => chooseCommand(command)}>
@@ -162,7 +191,24 @@ export function SessionTools({
         </ul>
       )}
       <div className="session-tools-bar">
-        <button type="button" className="text-button session-model" onClick={() => open("model")}>
+        {commands.length > 0 && (
+          <button
+            type="button"
+            className="text-button command-launcher"
+            aria-label="Commands"
+            title="Slash commands"
+            aria-haspopup="dialog"
+            onClick={(event) => open("commands", event)}
+          >
+            /
+          </button>
+        )}
+        <button
+          type="button"
+          className="text-button session-model"
+          aria-haspopup="dialog"
+          onClick={(event) => open("model", event)}
+        >
           <span>{modelLabel ?? "Session settings"}</span>
           {effortLabel && <small>{effortLabel}</small>}
           <span aria-hidden="true">⌄</span>
@@ -195,13 +241,14 @@ export function SessionTools({
           </label>
         )}
         {nativeMode && (
-          <button type="button" className="text-button" onClick={() => open("mode")}>
-            Mode
-          </button>
-        )}
-        {commands.length > 0 && (
-          <button type="button" className="text-button" onClick={() => open("commands")}>
-            Commands
+          <button
+            type="button"
+            className="text-button session-mode"
+            aria-label={`Execution mode: ${executionLabel ?? "Select mode"}`}
+            aria-haspopup="dialog"
+            onClick={(event) => open("mode", event)}
+          >
+            {executionLabel ?? "Select mode"} <span aria-hidden="true">⌄</span>
           </button>
         )}
       </div>
@@ -216,7 +263,13 @@ export function SessionTools({
         </p>
       )}
       {panel && (
-        <div className="controls-overlay">
+        <div
+          className="controls-overlay"
+          style={menuPosition}
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) setPanel(undefined);
+          }}
+        >
           <section
             ref={dialog}
             tabIndex={-1}
