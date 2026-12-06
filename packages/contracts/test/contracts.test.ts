@@ -108,6 +108,16 @@ describe("contracts", () => {
   it("accepts only host-selected worktree locations for local sessions", () => {
     const input = { requestId: "open-worktree", projectId: "repo", runtimeId: "codex" };
     const resume = { mode: "resume", sessionId: "saved" };
+    expect(
+      createSessionRequestSchema.safeParse({
+        ...input,
+        workspace: resume,
+        reconcileOnly: true,
+      }).success,
+    ).toBe(true);
+    expect(createSessionRequestSchema.safeParse({ ...input, reconcileOnly: true }).success).toBe(
+      false,
+    );
     expect(createSessionRequestSchema.parse({ ...input, workspace: resume }).workspace).toEqual(
       resume,
     );

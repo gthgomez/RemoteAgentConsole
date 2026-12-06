@@ -304,6 +304,10 @@ describe("isolated Git worktrees", () => {
           workspace: { mode: "resume", sessionId: originalId },
         },
       });
+      const reconcile = (input: typeof createInput) => ({
+        ...input,
+        payload: { ...input.payload, reconcileOnly: true },
+      });
       try {
         const projects = await app.inject({ url: "/api/v1/projects", headers });
         expect(projects.json()).toEqual({
@@ -319,6 +323,9 @@ describe("isolated Git worktrees", () => {
         ]);
         expect(first.statusCode).toBe(201);
         expect(retry.json()).toEqual(first.json());
+        const savedReceipt = await app.inject(reconcile(createInput));
+        expect(savedReceipt.statusCode).toBe(201);
+        expect(savedReceipt.json()).toEqual(first.json());
         expect(first.body).not.toContain("locationKey");
         expect(first.body).not.toContain("approved & worktrees");
         const { session } = sessionResponseSchema.parse(first.json());
@@ -338,17 +345,34 @@ describe("isolated Git worktrees", () => {
       } finally {
         await app.close();
       }
+      const receiptDatabase = new Database(database);
+      try {
+        expect(
+          receiptDatabase
+            .prepare("UPDATE idempotency_keys SET created_at = 1 WHERE request_key = ?")
+            .run("create-session:new-worktree").changes,
+        ).toBe(1);
+      } finally {
+        receiptDatabase.close();
+      }
       const restarted = startHost();
       try {
-        const replay = await restarted.inject(createInput);
-        expect(replay.statusCode).toBe(201);
-        expect(replay.json().session.id).toBe(originalId);
+        const expiredCreation = await restarted.inject(reconcile(createInput));
+        const missingResume = await restarted.inject(reconcile(resumeInput()));
+        for (const result of [expiredCreation, missingResume]) {
+          expect(result.statusCode).toBe(409);
+          expect(result.json().error.code).toBe("workspace_creation_interrupted");
+        }
+        expect(starts).toEqual([{ path: originalPath }]);
+        expect(await readdir(worktreeRoot)).toHaveLength(1);
+        const existing = await restarted.inject({ url: `/api/v1/sessions/${originalId}`, headers });
+        expect(existing.statusCode).toBe(200);
         const resumed = await restarted.inject(resumeInput());
         expect(resumed.statusCode).toBe(201);
         expect(resumed.json().session).toMatchObject({
           nativeOrigin: "resumed",
           nativeSessionId: "fixture-native",
-          workspace: replay.json().session.workspace,
+          workspace: existing.json().session.workspace,
         });
         expect(starts).toEqual([
           { path: originalPath },

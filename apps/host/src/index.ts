@@ -648,13 +648,19 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     reply.header("vary", `${cloudHeader}, ${workspacesHeader}`);
     return { session: sessionForClient(request, sessionResponseSchema.parse(payload).session) };
   };
+  const interruptedWorkspaceLaunch = () =>
+    emptyError(
+      "workspace_creation_interrupted",
+      "Fieldwork could not confirm this launch. Review Sessions before starting a new request.",
+    );
   app.post("/api/v1/sessions", { preSerialization: createdPayload }, async (request, reply) => {
     const parsed = createSessionRequestSchema.safeParse(request.body);
     if (!parsed.success)
       return reply.code(400).send(emptyError("validation_error", "Invalid session request"));
-    const { execution: requestedExecution, projectId: requestedProjectId } = parsed.data;
+    const { reconcileOnly, ...intent } = parsed.data;
+    const { execution: requestedExecution, projectId: requestedProjectId } = intent;
     const key = idemKey("create-session", parsed.data.requestId);
-    const fingerprint = JSON.stringify(parsed.data);
+    const fingerprint = JSON.stringify(intent);
     const project = projects.get(parsed.data.projectId);
     if (!project)
       return reply.code(404).send(emptyError("project_not_found", "Project is not allowlisted"));
@@ -687,6 +693,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     if (cached?.fingerprint === fingerprint && !canReturnCloudSession(cached))
       return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
     if (replayIdempotency(key, fingerprint, reply)) return;
+    if (reconcileOnly) return reply.code(409).send(interruptedWorkspaceLaunch());
     if (options.admission?.draining) return drainResponse(reply);
     const promise = Promise.resolve().then(async (): Promise<IdempotencyResult> => {
       const execution = parsed.data.execution;
@@ -864,10 +871,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           result: {
             fingerprint,
             statusCode: 409,
-            body: emptyError(
-              "workspace_creation_interrupted",
-              "Fieldwork could not confirm this launch. Check the retained worktree in Sessions.",
-            ),
+            body: interruptedWorkspaceLaunch(),
           },
         });
       const checkWorkspaceAuthorization = () => {

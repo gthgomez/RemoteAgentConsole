@@ -41,6 +41,7 @@ test("selects a new Git worktree and resumes its saved conversation", async ({
   };
   const requests: Array<{
     requestId: string;
+    reconcileOnly?: true;
     workspace: { mode: "new" | "resume"; sessionId?: string };
   }> = [];
   let modeRevision = 0;
@@ -164,7 +165,9 @@ test("selects a new Git worktree and resumes its saved conversation", async ({
     runtimeId: "opencode",
     workspace: { mode: "new" },
   });
+  expect(requests[0]?.reconcileOnly).toBeUndefined();
   expect(requests[1]?.requestId).toBe(requests[0]?.requestId);
+  expect(requests[1]?.reconcileOnly).toBe(true);
   const recovered = await selectWorktree();
   await recovered.getByRole("button", { name: "Create session" }).click();
   await expect(
@@ -176,6 +179,7 @@ test("selects a new Git worktree and resumes its saved conversation", async ({
   await recovered.getByRole("button", { name: "Create session" }).click();
   await expect(page).toHaveURL(/\/sessions\/launched-worktree$/);
   expect(requests[2]?.requestId).not.toBe(requests[0]?.requestId);
+  expect(requests[2]?.reconcileOnly).toBeUndefined();
   await expect(page.getByText(workspace.branch, { exact: true })).toBeVisible();
 
   await page.goto("/sessions/saved-worktree");
@@ -189,7 +193,9 @@ test("selects a new Git worktree and resumes its saved conversation", async ({
     runtimeId: "opencode",
     workspace: { mode: "resume", sessionId: saved.id },
   });
+  expect(requests[3]?.reconcileOnly).toBeUndefined();
   expect(requests[4]?.requestId).toBe(requests[3]?.requestId);
+  expect(requests[4]?.reconcileOnly).toBe(true);
   await expect(
     page.getByRole("status").filter({ hasText: "confirm the runtime's execution mode" }),
   ).toBeVisible();

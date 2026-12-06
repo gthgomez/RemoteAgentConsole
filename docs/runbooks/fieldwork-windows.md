@@ -34,9 +34,9 @@ after disconnects, host restarts, and failed launches. Review their contents on 
 retiring them.
 
 If Fieldwork loses a launch response, retry the same selection to recover its receipt,
-including after closing and reopening the app. If the receipt reports an interruption,
-review the retained worktree in Sessions and acknowledge the review before starting a
-fresh request.
+including after closing and reopening the app. A retry only checks for a receipt.
+If the receipt is missing, expired, or interrupted, review Sessions and acknowledge
+the review before starting a fresh request.
 
 Codex reopens in read-only mode with approvals off. Change the mode from the session
 toolbar when the task needs broader permissions. For Command Code and OpenCode, confirm

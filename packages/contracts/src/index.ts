@@ -93,6 +93,7 @@ export const createSessionRequestSchema = z
     nativeSessionId: nonEmpty.max(256).optional(),
     execution: cloudCreateSchema.optional(),
     codexExecution: codexExecutionSettingsSchema.optional(),
+    reconcileOnly: z.literal(true).optional(),
     workspace: z
       .discriminatedUnion("mode", [
         z.object({ mode: z.literal("new") }).strict(),
@@ -112,6 +113,10 @@ export const createSessionRequestSchema = z
   .refine((input) => input.workspace?.mode !== "resume" || !input.codexExecution, {
     message: "Change Codex execution settings after reopening a worktree session",
     path: ["codexExecution"],
+  })
+  .refine((input) => !input.reconcileOnly || input.workspace !== undefined, {
+    message: "Launch receipt reconciliation requires a worktree request",
+    path: ["reconcileOnly"],
   });
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
 export const workspacesHeader = "x-rac-workspaces";

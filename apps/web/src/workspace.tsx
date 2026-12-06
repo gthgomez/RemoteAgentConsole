@@ -47,11 +47,15 @@ function readWorktreeRequest(key: string): WorktreeRequest | undefined {
 
 export class InterruptedWorktreeRequest extends Error {
   constructor(readonly allowReplacement: () => void) {
-    super("Fieldwork could not confirm this launch. Review the retained worktree in Sessions.");
+    super(
+      "Fieldwork could not confirm this launch. Review Sessions before starting a new request.",
+    );
   }
 }
 
-export async function createSessionWithReceipt(input: Omit<CreateSessionRequest, "requestId">) {
+export async function createSessionWithReceipt(
+  input: Omit<CreateSessionRequest, "requestId" | "reconcileOnly">,
+) {
   if (!input.workspace) return client.createSession({ requestId: makeRequestId(), ...input });
   const key = `rac-worktree-request:${JSON.stringify(input)}`;
   const saved = readWorktreeRequest(key);
@@ -68,7 +72,11 @@ export async function createSessionWithReceipt(input: Omit<CreateSessionRequest,
     }
   }
   try {
-    const created = await client.createSession({ requestId, ...input });
+    const created = await client.createSession({
+      requestId,
+      ...input,
+      ...(saved && { reconcileOnly: true }),
+    });
     clear();
     return created;
   } catch (error) {
