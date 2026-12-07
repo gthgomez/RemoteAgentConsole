@@ -165,10 +165,10 @@ foreach ($name in ($tracked | Sort-Object -CaseSensitive)) {
     if ($archived.Contains($name)) { $sourceHashes[$name] = Get-Sha256 (Join-Path $release $name) }
 }
 
-$inheritedFieldwork = @(Get-ChildItem Env: | Where-Object Name -Match '^(?:RAC_|VITE_API_BASE_URL$)')
+$inheritedLaunch = @(Get-ChildItem Env: | Where-Object Name -Match '^(?:RAC_|(?:VITE_API_BASE_URL|NODE_OPTIONS|NODE_PATH|TSX_TSCONFIG_PATH)$)')
 Push-Location -LiteralPath $release
 try {
-    foreach ($entry in $inheritedFieldwork) {
+    foreach ($entry in $inheritedLaunch) {
         Remove-Item -LiteralPath ('Env:' + $entry.Name) -ErrorAction SilentlyContinue
     }
     $packageManager = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).packageManager
@@ -185,45 +185,49 @@ try {
     Invoke-Checked $pnpm $installArgs
     Invoke-Checked $pnpm @('verify')
     Invoke-Checked $pnpm @('build')
+
+    Push-Location -LiteralPath (Join-Path $release 'apps/host')
+    try {
+        Invoke-Checked $node @(
+            '--import', 'tsx', '--input-type=module', '-e',
+            "import Database from 'better-sqlite3'; const database = new Database(':memory:'); database.close();"
+        )
+    } finally {
+        Pop-Location
+    }
+    foreach ($entry in $sourceHashes.GetEnumerator()) {
+        $path = Get-PlainAbsolutePath (Join-Path $release $entry.Key)
+        if ((Get-Sha256 $path) -cne $entry.Value) {
+            throw 'The staged Git source changed during validation.'
+        }
+    }
+    if ((Get-Sha256 $archive) -cne $archiveHash) {
+        throw 'The staged Git archive changed during validation.'
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $release $webRelative) -PathType Leaf)) {
+        throw 'The Fieldwork build did not produce its PWA index.'
+    }
+    $webDirectory = Get-PlainAbsolutePath (Join-Path $release 'apps/web/dist')
+    $webFiles = @(
+        Get-ChildItem -LiteralPath $webDirectory -Recurse -Force | ForEach-Object {
+            if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw 'The PWA build contains a symbolic link or junction.'
+            }
+            if (!$_.PSIsContainer) {
+                $path = [IO.Path]::GetRelativePath($release, $_.FullName).Replace('\', '/')
+                [ordered]@{ path = $path; sha256 = (Get-Sha256 $_.FullName) }
+            }
+        } | Sort-Object -Property { $_.path }
+    )
+    $sealCode = 'import { pathToFileURL } from "node:url"; const { releaseArtifactTree } = await import(pathToFileURL(process.argv[2])); console.log(JSON.stringify(await releaseArtifactTree(process.argv[1])));'
+    $sealComputer = Get-PlainAbsolutePath (Join-Path $PSScriptRoot 'fieldwork-supervisor.mjs')
+    $artifactTree = (Invoke-Checked $node @('--no-warnings', '--input-type=module', '-e', $sealCode, $release, $sealComputer)) | ConvertFrom-Json
 } finally {
-    foreach ($entry in $inheritedFieldwork) {
+    foreach ($entry in $inheritedLaunch) {
         [Environment]::SetEnvironmentVariable($entry.Name, $entry.Value, 'Process')
     }
     Pop-Location
 }
-if (!(Test-Path -LiteralPath (Join-Path $release $webRelative) -PathType Leaf)) {
-    throw 'The Fieldwork build did not produce its PWA index.'
-}
-foreach ($entry in $sourceHashes.GetEnumerator()) {
-    $path = Get-PlainAbsolutePath (Join-Path $release $entry.Key)
-    if ((Get-Sha256 $path) -cne $entry.Value) {
-        throw 'The staged Git source changed during validation.'
-    }
-}
-
-Push-Location -LiteralPath (Join-Path $release 'apps/host')
-try {
-    Invoke-Checked $node @(
-        '--import', 'tsx', '--input-type=module', '-e',
-        "import Database from 'better-sqlite3'; const database = new Database(':memory:'); database.close();"
-    )
-} finally {
-    Pop-Location
-}
-
-$webDirectory = Get-PlainAbsolutePath (Join-Path $release 'apps/web/dist')
-$webFiles = @(
-    Get-ChildItem -LiteralPath $webDirectory -Recurse -Force | ForEach-Object {
-        if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw 'The PWA build contains a symbolic link or junction.'
-        }
-        if (!$_.PSIsContainer) {
-            $path = [IO.Path]::GetRelativePath($release, $_.FullName).Replace('\', '/')
-            [ordered]@{ path = $path; sha256 = (Get-Sha256 $_.FullName) }
-        }
-    } | Sort-Object -Property { $_.path }
-)
-
 $manifest = [ordered]@{
     schemaVersion = 1
     revision = $Revision
@@ -234,6 +238,7 @@ $manifest = [ordered]@{
         build = 'passed'
         runtimeDependencies = 'passed'
     }
+    artifactTree = $artifactTree
     archive = [ordered]@{ path = $archiveName; sha256 = $archiveHash }
     webFiles = $webFiles
     webIndex = [ordered]@{ path = $webRelative; sha256 = (Get-Sha256 (Join-Path $release $webRelative)) }

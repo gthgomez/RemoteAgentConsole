@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -13,11 +13,14 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { opendir } from "node:fs/promises";
+import { createServer } from "node:http";
 import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
@@ -106,6 +109,147 @@ async function hash(path) {
   return digest.digest("hex");
 }
 
+const maximumArtifactEntries = 60_000;
+const maximumArtifactFileBytes = 128 * 1024 * 1024;
+const maximumArtifactBytes = 1024 * 1024 * 1024;
+const artifactReadConcurrency = 32;
+const maximumArtifactChunkBytes = 1024 * 1024;
+
+function artifactPathSegment(name) {
+  return (
+    name.length <= 255 &&
+    !/[\p{Cc}<>:"/\\|?*]/u.test(name) &&
+    !/[. ]$/.test(name) &&
+    !/^(?:CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3])(?:\.|$)/i.test(
+      name,
+    )
+  );
+}
+
+export async function releaseArtifactTree(directory) {
+  const root = realpathSync.native(directory);
+  const records = new Map();
+  const files = [];
+  const links = [];
+  const key = (path) => path.toLowerCase();
+  async function visit(folder, prefix, depth) {
+    if (depth > 64) throw new Error("The release artifact tree is too deeply nested");
+    for await (const entry of await opendir(folder)) {
+      if (!prefix.length && entry.name === "release.json") continue;
+      const parts = [...prefix, entry.name];
+      const path = parts.join("/");
+      const recordKey = key(path);
+      if (
+        !artifactPathSegment(entry.name) ||
+        path.length > 4_096 ||
+        records.has(recordKey) ||
+        records.size >= maximumArtifactEntries ||
+        (!prefix.length && recordKey === "release.json")
+      ) {
+        throw new Error("The release artifact tree exceeds its limits or has an ambiguous path");
+      }
+      const diskPath = join(folder, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (!parts.slice(0, -1).includes("node_modules")) {
+          throw new Error("Unexpected release junction or symbolic link");
+        }
+        records.set(recordKey, [path, "link"]);
+        links.push({ recordKey, diskPath });
+      } else if (entry.isDirectory()) {
+        records.set(recordKey, [path, "directory"]);
+        await visit(diskPath, parts, depth + 1);
+      } else if (entry.isFile()) {
+        records.set(recordKey, [path, "file"]);
+        files.push({ recordKey, diskPath });
+      } else {
+        throw new Error("The release contains an unsupported artifact file type");
+      }
+    }
+  }
+  await visit(root, [], 0);
+
+  for (const { recordKey, diskPath } of links) {
+    const raw = readlinkSync(diskPath);
+    // Windows can return a drive path in the Win32 namespace form.
+    const linkPath = /^\\\\\?\\[a-z]:[\\/]/i.test(raw) ? raw.slice(4) : raw;
+    const target = resolve(dirname(diskPath), linkPath);
+    const targetRelative = relative(root, target).split(sep).join("/");
+    const dest = within(target, root) && records.get(key(targetRelative));
+    if (
+      !dest ||
+      dest[1] === "link" ||
+      relative(join(root, dest[0]), realpathSync.native(diskPath)) !== ""
+    ) {
+      throw new Error(
+        "Release junction or symbolic link must target a file or directory in the sealed tree",
+      );
+    }
+    records.get(recordKey).push(dest[0]);
+  }
+
+  let total = 0;
+  for (let offset = 0; offset < files.length; offset += artifactReadConcurrency) {
+    const batch = files.slice(offset, offset + artifactReadConcurrency);
+    const results = await Promise.allSettled(
+      batch.map(async ({ recordKey, diskPath }) => {
+        const info = lstatSync(diskPath);
+        total += info.size;
+        if (
+          !info.isFile() ||
+          info.nlink !== 1 ||
+          info.size > maximumArtifactFileBytes ||
+          total > maximumArtifactBytes
+        ) {
+          throw new Error("The release has an unsafe or over-limit artifact file");
+        }
+        const digest = createHash("sha256");
+        let readBytes = 0;
+        for await (const chunk of createReadStream(diskPath, {
+          flags: constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+          highWaterMark: Math.max(1, Math.min(info.size, maximumArtifactChunkBytes)),
+          end: info.size,
+        })) {
+          readBytes += chunk.length;
+          if (readBytes > info.size)
+            throw new Error("An artifact file changed during verification");
+          digest.update(chunk);
+        }
+        if (readBytes !== info.size)
+          throw new Error("An artifact file changed during verification");
+        records.get(recordKey).push(info.size, digest.digest("hex"));
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+    }
+  }
+
+  const digest = createHash("sha256");
+  digest.update("fieldwork-release-artifact-tree-v1\n");
+  for (const path of Array.from(records.keys()).sort()) {
+    digest.update(`${JSON.stringify(records.get(path))}\n`);
+  }
+  return { schemaVersion: 1, sha256: digest.digest("hex"), entries: records.size };
+}
+
+async function verifyArtifactTree(directory, expected) {
+  if (expected === undefined) return "legacy";
+  if (
+    expected?.schemaVersion !== 1 ||
+    !digestPattern.test(expected.sha256) ||
+    !Number.isSafeInteger(expected.entries) ||
+    expected.entries < 1 ||
+    expected.entries > maximumArtifactEntries
+  ) {
+    throw new Error("Invalid release artifact tree manifest");
+  }
+  const actual = await releaseArtifactTree(directory);
+  if (actual.sha256 !== expected.sha256 || actual.entries !== expected.entries) {
+    throw new Error("The release artifact tree differs from its validation manifest");
+  }
+  return "complete";
+}
+
 async function verifyWeb(directory, manifest) {
   const root = plainPath(join(directory, "apps", "web", "dist"));
   const files = new Map();
@@ -167,10 +311,15 @@ async function verifyWeb(directory, manifest) {
   return { route: `/${entry[2]}`, digest: files.get(`apps/web/dist/${entry[2]}`) };
 }
 
-async function release(root, id) {
+function readReleaseManifest(root, id) {
   const directory = plainPath(join(root, "releases", revision(id)));
-  const path = join(directory, "release.json");
-  const manifest = read(path);
+  const path = plainPath(join(directory, "release.json"));
+  const info = existsSync(path) ? lstatSync(path) : null;
+  if (info && (!info.isFile() || info.size > 1024 * 1024)) {
+    throw new Error("Invalid release validation manifest");
+  }
+  const content = info ? readFileSync(path) : null;
+  const manifest = content && JSON.parse(content);
   if (
     manifest?.schemaVersion !== 1 ||
     manifest.revision !== id ||
@@ -180,6 +329,16 @@ async function release(root, id) {
   ) {
     throw new Error("The release has no completed validation manifest");
   }
+  return {
+    directory,
+    id,
+    manifest,
+    manifestDigest: createHash("sha256").update(content).digest("hex"),
+  };
+}
+
+async function release(root, id) {
+  const { directory, manifest, manifestDigest } = readReleaseManifest(root, id);
   for (const [name, expected] of [
     ["archive", ".fieldwork-source.tar"],
     ["webIndex", "apps/web/dist/index.html"],
@@ -194,6 +353,7 @@ async function release(root, id) {
       throw new Error("The release no longer matches its validation manifest");
     }
   }
+  const integrity = await verifyArtifactTree(directory, manifest.artifactTree);
   const entryAsset = await verifyWeb(directory, manifest);
   const launcherPath = "scripts/fieldwork.ps1";
   const launcher = plainPath(join(directory, launcherPath));
@@ -208,7 +368,8 @@ async function release(root, id) {
   return {
     directory,
     id,
-    manifestDigest: await hash(path),
+    manifestDigest,
+    integrity,
     webDigest: manifest.webIndex.sha256,
     entryAsset,
     webManifest: manifest,
@@ -224,6 +385,7 @@ function dirs(root) {
     config: plainPath(join(root, "supervisor", "config.json")),
     journal: plainPath(join(root, "supervisor", "journal.json")),
     status: plainPath(join(root, "supervisor", "status.json")),
+    maintenance: plainPath(join(root, "supervisor", "owner-maintenance.json")),
     approvals: plainPath(join(root, "supervisor", "grants")),
     requests: plainPath(join(root, "supervisor", "requests")),
     results: plainPath(join(root, "supervisor", "results")),
@@ -447,7 +609,7 @@ async function invoke(artifact, action, data, localPort, hold, layout) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
-        !/^RAC_/i.test(key) ||
+        !/^(?:RAC_|(?:NODE_OPTIONS|NODE_PATH|TSX_TSCONFIG_PATH)$)/i.test(key) ||
         (layout &&
           /^RAC_(?:CODEX_EXECUTABLE|COMMAND_CODE(?:_CLOUD)?_EXECUTABLE|OPENCODE_EXECUTABLE|MACHINE_ID|EVENT_HISTORY_LIMIT|IDEMPOTENCY_RETENTION_MS)$/i.test(
             key,
@@ -518,7 +680,14 @@ async function start(artifact, data, localPort, hold, layout) {
   if (!(await quarantineOfflineMarker(data, localPort))) {
     return ready(data, localPort, artifact);
   }
-  await verifyWeb(artifact.directory, artifact.webManifest);
+  if (artifact.integrity === "complete") {
+    await verifyArtifactTree(artifact.directory, artifact.webManifest.artifactTree);
+    if ((await hash(join(artifact.directory, "release.json"))) !== artifact.manifestDigest) {
+      throw new Error("The release manifest changed before startup");
+    }
+  } else {
+    await verifyWeb(artifact.directory, artifact.webManifest);
+  }
   await invoke(artifact, "Start", data, localPort, hold, layout);
   return ready(data, localPort, artifact);
 }
@@ -1213,9 +1382,10 @@ async function step(layout, config, recovery = false) {
     for (const item of readdirSync(layout.requests)) {
       const id = item.slice(0, -5);
       if (!item.endsWith(".json") || !revisionPattern.test(id) || id === current.id) continue;
-      if (read(objectPath(layout.results, id))) continue;
+      const outcome = read(objectPath(layout.results, id));
       const request = read(objectPath(layout.requests, id));
       const grant = read(objectPath(layout.approvals, id));
+      if (outcome && !queuedRetry(grant, outcome)) continue;
       if (!request || request.installation !== config.id || request.id !== id) continue;
       if (
         !grant ||
@@ -1226,6 +1396,13 @@ async function step(layout, config, recovery = false) {
         queued ??= id;
         continue;
       }
+      if (grant.notBefore !== undefined) {
+        const earliest = Date.parse(grant.notBefore);
+        if (!Number.isFinite(earliest) || earliest > Date.now()) {
+          queued ??= id;
+          continue;
+        }
+      }
       state.pending = {
         id,
         manifestDigest: grant.manifestDigest,
@@ -1233,6 +1410,7 @@ async function step(layout, config, recovery = false) {
         validation: "pending",
         nonce: randomUUID(),
         prior: state.current,
+        ...(grant.attempt && { attempt: grant.attempt }),
       };
       save();
       break;
@@ -1257,6 +1435,7 @@ async function step(layout, config, recovery = false) {
       detail,
       at: new Date().toISOString(),
       validation,
+      ...(pending.attempt && { attempt: pending.attempt }),
     });
     state.lastResult = { revision: pending.id, status, validation };
     state.pending = null;
@@ -1371,13 +1550,14 @@ async function step(layout, config, recovery = false) {
   }
 }
 
-function submit(layout, config, action, artifact) {
+function submit(layout, config, action, artifact, notBefore) {
   const directory = action === "authorize" ? layout.approvals : layout.requests;
   const path = objectPath(directory, artifact.id);
   const record = {
     installation: config.id,
     id: artifact.id,
     manifestDigest: artifact.manifestDigest,
+    ...(notBefore && { notBefore }),
   };
   const existing = read(path);
   if (existing) {
@@ -1393,6 +1573,329 @@ function submit(layout, config, action, artifact) {
     }
   }
   return { ...record, status: action === "authorize" ? "authorized" : "requested" };
+}
+
+function maintenanceOrigin(value) {
+  const url = new URL(value);
+  if (url.origin !== value || url.protocol !== "https:" || !url.hostname.endsWith(".ts.net")) {
+    throw new Error("Enter the exact private Tailscale HTTPS origin, without a trailing slash");
+  }
+  return url;
+}
+
+function maintenanceSettings(layout, config) {
+  const settings = read(layout.maintenance);
+  if (!settings) return null;
+  if (
+    settings.schemaVersion !== 1 ||
+    settings.installation !== config.id ||
+    !digestPattern.test(settings.credentialDigest) ||
+    port(settings.port) === config.productionPort ||
+    settings.port === config.validationPort
+  ) {
+    throw new Error("Invalid owner maintenance settings");
+  }
+  maintenanceOrigin(settings.origin);
+  return settings;
+}
+
+function enrollMaintenance(layout, config, origin, localPort) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error("Enroll owner maintenance from an interactive Windows owner terminal");
+  }
+  maintenanceOrigin(origin);
+  const endpoint = port(localPort);
+  if ([config.productionPort, config.validationPort].includes(endpoint)) {
+    throw new Error("Owner maintenance needs a separate loopback port");
+  }
+  const credential = randomBytes(32).toString("base64url");
+  writeJson(layout.maintenance, {
+    schemaVersion: 1,
+    installation: config.id,
+    origin,
+    port: endpoint,
+    credentialDigest: createHash("sha256").update(credential).digest("hex"),
+  });
+  return { origin, localPort: endpoint, credential };
+}
+
+function queuedRetry(grant, outcome) {
+  return (
+    outcome?.status === "rolled-back" &&
+    instancePattern.test(grant?.attempt ?? "") &&
+    grant.attempt !== outcome.attempt
+  );
+}
+
+function maintenanceRequests(layout, config) {
+  return readdirSync(layout.requests)
+    .filter((name) => /^[a-f0-9]{40}\.json$/.test(name))
+    .slice(-64)
+    .flatMap((name) => {
+      const request = read(join(layout.requests, name));
+      if (
+        request?.installation !== config.id ||
+        request.id !== name.slice(0, -5) ||
+        !digestPattern.test(request.manifestDigest)
+      )
+        return [];
+      const grant = read(objectPath(layout.approvals, request.id));
+      const result = read(objectPath(layout.results, request.id));
+      const scheduled =
+        grant?.installation === config.id && grant.manifestDigest === request.manifestDigest;
+      return [
+        {
+          revision: request.id,
+          manifestDigest: request.manifestDigest,
+          state:
+            (scheduled && queuedRetry(grant, result) ? "authorized" : result?.status) ??
+            (scheduled ? "authorized" : "requested"),
+          ...(scheduled && grant.notBefore && { notBefore: grant.notBefore }),
+        },
+      ];
+    });
+}
+
+const maintenancePage = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fieldwork maintenance</title>
+<style nonce="NONCE">:root{color-scheme:light dark;font:1rem system-ui}body{margin:auto;padding:1.25rem;max-width:38rem}
+fieldset,article{margin:1rem 0;padding:1rem;border:1px solid GrayText;border-radius:.65rem}
+input,button{font:inherit;min-height:44px;margin:.25rem 0}input{max-width:100%;box-sizing:border-box}
+button{padding:.35rem .85rem}code{overflow-wrap:anywhere}label{display:block}main{display:block}</style>
+<main><h1>Fieldwork maintenance</h1>
+<form id="unlock"><label for="owner">Owner maintenance credential</label>
+<input id="owner" type="password" autocomplete="current-password" required>
+<button>Unlock and refresh</button></form>
+<p role="status" id="status"></p><section id="requests" aria-label="Maintenance requests"></section></main>
+<script nonce="NONCE">
+const byId=id=>document.getElementById(id);
+const status=byId("status"), requests=byId("requests"), owner=byId("owner");
+const create=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;return el};
+async function call(path,value){
+ const response=await fetch(path,{method:value?"POST":"GET",credentials:"omit",cache:"no-store",
+ headers:{Authorization:"Bearer "+owner.value,"Content-Type":"application/json"},body:value?JSON.stringify(value):undefined});
+ const data=await response.json();
+ if(!response.ok) throw new Error(data.error);
+ return data;
+}
+async function refresh(){
+ const snapshot=await call("/maintenance/status");
+ status.textContent="Installed "+(snapshot.status?.installedRevision??"unknown")+" · "+(snapshot.status?.phase??"unknown");
+ requests.replaceChildren();
+ for(const row of snapshot.requests){
+  const card=create("article","");
+  card.append(create("h2",row.state),create("p",row.revision),create("p","Artifact SHA-256"),create("code",row.manifestDigest));
+  if(row.notBefore) card.append(create("p","Scheduled for "+new Date(row.notBefore).toLocaleString()));
+  if(row.state==="requested"||row.state==="rolled-back"||(row.state==="authorized"&&row.notBefore)){
+   const retry=row.state==="rolled-back";
+   const label=create("label","Optional activation time");
+   const time=document.createElement("input");time.type="datetime-local";label.append(time);
+   if(row.state!=="authorized") card.append(label);
+   const operations=retry?[["retry","Authorize a retry"]]:row.state==="authorized"?[["cancel","Cancel request"]]:[["authorize","Authorize this release"],["cancel","Cancel request"]];
+   for(const [action,label] of operations){
+    const control=create("button",label);control.type="button";card.append(control);
+    control.onclick=async()=>{
+      control.disabled=true;
+      try {
+        const value={revision:row.revision,manifestDigest:row.manifestDigest};
+        if(action!=="cancel"&&time.value) value.notBefore=new Date(time.value).toISOString();
+        await call("/maintenance/"+action,value);await refresh();
+      } catch(error){status.textContent=error.message;control.disabled=false;}
+    };
+   }
+  }
+  requests.append(card);
+ }
+}
+byId("unlock").onsubmit=async event=>{event.preventDefault();try{await refresh()}catch(error){requests.replaceChildren();status.textContent=error.message}};
+</script></html>`;
+
+async function maintenanceInput(request) {
+  if (request.headers["content-type"] !== "application/json") throw new Error("Expected JSON");
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 2048) throw new Error("Maintenance request is too large");
+    chunks.push(chunk);
+  }
+  const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("Invalid request");
+  revision(value.revision);
+  if (typeof value.manifestDigest !== "string" || !digestPattern.test(value.manifestDigest))
+    throw new Error("Invalid artifact digest");
+  if (value.notBefore !== undefined) {
+    const date = Date.parse(value.notBefore);
+    if (!Number.isFinite(date) || date < Date.now() || date > Date.now() + 7 * 86_400_000)
+      throw new Error("Choose an activation time within the next seven days");
+    value.notBefore = new Date(date).toISOString();
+  }
+  return value;
+}
+
+function matchingMaintenanceRequest(layout, config, { revision: id, manifestDigest }, action) {
+  const journal = requireJournal(layout);
+  const result = read(objectPath(layout.results, id));
+  const grant = read(objectPath(layout.approvals, id));
+  if (
+    journal.pending?.id === id ||
+    journal.current.id === id ||
+    (action === "retry"
+      ? result?.status !== "rolled-back" ||
+        result.installation !== config.id ||
+        queuedRetry(grant, result)
+      : Boolean(result) && !(action === "cancel" && queuedRetry(grant, result)))
+  ) {
+    throw new Error("This request has reached the supervisor");
+  }
+  const request = read(objectPath(layout.requests, id));
+  if (
+    request?.installation !== config.id ||
+    request.id !== id ||
+    request.manifestDigest !== manifestDigest
+  ) {
+    throw new Error("The stored request no longer matches");
+  }
+  return { request, result };
+}
+
+function authorizeRetry(layout, config, artifact, result, notBefore) {
+  const archive = plainPath(join(layout.control, "maintenance-history"));
+  mkdirSync(archive, { recursive: true });
+  const attempt = randomUUID();
+  writeJson(join(archive, `${artifact.id}-${attempt}.json`), result, true);
+  writeJson(objectPath(layout.approvals, artifact.id), {
+    installation: config.id,
+    id: artifact.id,
+    manifestDigest: artifact.manifestDigest,
+    attempt,
+    ...(notBefore && { notBefore }),
+  });
+  return { status: "authorized", attempt };
+}
+
+async function startMaintenance(layout, config) {
+  const initial = maintenanceSettings(layout, config);
+  if (!initial) return;
+  let changing = false;
+  const server = createServer(
+    { requestTimeout: 8_000, headersTimeout: 5_000 },
+    async (request, response) => {
+      const json = (code, value) => {
+        response.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
+        response.end(JSON.stringify(value));
+      };
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Referrer-Policy", "no-referrer");
+      try {
+        const settings = maintenanceSettings(layout, config);
+        const origin = settings && maintenanceOrigin(settings.origin);
+        if (!origin || origin.host !== request.headers.host || settings.port !== initial.port) {
+          return json(421, { error: "This is not the configured maintenance origin." });
+        }
+        if (request.method === "GET" && request.url === "/") {
+          const nonce = randomBytes(18).toString("base64");
+          response.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Security-Policy": `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+          });
+          return response.end(maintenancePage.replaceAll("NONCE", nonce));
+        }
+        const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.authorization ?? "")?.[1];
+        if (
+          !token ||
+          !timingSafeEqual(
+            createHash("sha256").update(token).digest(),
+            Buffer.from(settings.credentialDigest, "hex"),
+          )
+        ) {
+          return json(401, { error: "Enter the owner maintenance credential." });
+        }
+        if (request.method === "GET" && request.url === "/maintenance/status") {
+          return json(200, {
+            status: read(layout.status),
+            requests: maintenanceRequests(layout, config),
+          });
+        }
+        if (
+          request.method !== "POST" ||
+          !["/maintenance/authorize", "/maintenance/retry", "/maintenance/cancel"].includes(
+            request.url,
+          )
+        ) {
+          return json(404, { error: "Unknown maintenance operation." });
+        }
+        if (request.headers.origin !== origin.origin) {
+          return json(403, { error: "Open maintenance directly at its private HTTPS address." });
+        }
+        if (changing) return json(409, { error: "A maintenance operation is being checked." });
+        changing = true;
+        try {
+          const input = await maintenanceInput(request);
+          const action = request.url.slice("/maintenance/".length);
+          const ownerStillAuthorized = () =>
+            maintenanceSettings(layout, config)?.credentialDigest === settings.credentialDigest;
+          if (!ownerStillAuthorized()) throw new Error("The owner credential changed");
+          const { request: stored, result } = matchingMaintenanceRequest(
+            layout,
+            config,
+            input,
+            action,
+          );
+          if (request.url === "/maintenance/cancel") {
+            const grant = read(objectPath(layout.approvals, stored.id));
+            if (grant && !grant.notBefore)
+              throw new Error("Immediate authorization has already been issued");
+            writeJson(
+              objectPath(layout.results, stored.id),
+              {
+                installation: config.id,
+                revision: stored.id,
+                status: "cancelled",
+                at: new Date().toISOString(),
+                validation: "pending",
+              },
+              !result,
+            );
+            return json(200, { status: "cancelled" });
+          }
+          // Bind the exact manifest here. The supervisor verifies its complete
+          // artifact tree before it validates the release or drains production.
+          const artifact = readReleaseManifest(layout.root, stored.id);
+          if (
+            artifact.manifest.artifactTree?.schemaVersion !== 1 ||
+            !digestPattern.test(artifact.manifest.artifactTree.sha256) ||
+            artifact.manifestDigest !== stored.manifestDigest
+          ) {
+            throw new Error("Remote authorization requires an unchanged, fully sealed release");
+          }
+          return json(
+            200,
+            action === "retry"
+              ? authorizeRetry(layout, config, artifact, result, input.notBefore)
+              : submit(layout, config, "authorize", artifact, input.notBefore),
+          );
+        } finally {
+          changing = false;
+        }
+      } catch {
+        return json(409, {
+          error:
+            "The candidate or maintenance authority changed. Refresh the request and verify its artifact.",
+        });
+      }
+    },
+  );
+  server.maxConnections = 16;
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(initial.port, "127.0.0.1", resolve);
+  });
+  server.unref();
+  return server;
 }
 
 async function prepareLegacy(root, selectedSource, sourcePort) {
@@ -1412,6 +1915,8 @@ async function main([action, root, ...args]) {
   const config = configuration(layout);
   checkInstalled(layout);
   if (action === "status" && args.length === 0) return read(layout.status);
+  if (action === "maintenance-enroll" && args.length === 2)
+    return enrollMaintenance(layout, config, args[0], args[1]);
   if ((action === "request" || action === "authorize") && args.length === 1) {
     if (action === "authorize" && (!process.stdin.isTTY || !process.stdout.isTTY)) {
       throw new Error("Authorize the exact Fieldwork release in an interactive owner terminal");
@@ -1454,6 +1959,14 @@ async function main([action, root, ...args]) {
           await sleep(2_000);
         }
       }
+      try {
+        await startMaintenance(layout, config);
+      } catch (error) {
+        console.error(
+          "Fieldwork owner maintenance could not bind its configured loopback port",
+          error.code ?? "configuration",
+        );
+      }
       let lastError;
       for (;;) {
         try {
@@ -1475,7 +1988,7 @@ async function main([action, root, ...args]) {
     });
   }
   throw new Error(
-    "Use initialize, adopt-legacy, abort-legacy, status, authorize, request, run, or recover",
+    "Use initialize, adopt-legacy, abort-legacy, status, maintenance-enroll, authorize, request, run, or recover",
   );
 }
 

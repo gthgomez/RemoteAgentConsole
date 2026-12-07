@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -13,7 +13,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as httpRequestWithHost } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -89,6 +89,190 @@ function reservePort() {
 function close(listener) {
   return new Promise((done, fail) => listener.close((error) => (error ? fail(error) : done())));
 }
+
+test("owner maintenance binds scoped authorization to the exact sealed request while the app is offline", {
+  skip: process.platform !== "win32",
+  timeout: 30_000,
+}, async () => {
+  const parent = realpathSync(resolve(process.env.RAC_SUPERVISOR_FIXTURE_ROOT ?? tmpdir()));
+  const root = mkdtempSync(join(parent, "fieldwork-owner-maintenance-"));
+  const library = join(root, "library.mjs");
+  const portReservation = await reservePort();
+  const endpoint = portReservation.address().port;
+  await close(portReservation);
+  const origin = "https://fixture.tail.test.ts.net:8444";
+  const config = { id: randomUUID(), productionPort: 49318, validationPort: 49319 };
+  const credential = randomBytes(32).toString("base64url");
+  write(library, `${readFileSync(supervisor, "utf8")}\nexport { dirs, startMaintenance };\n`);
+  const { dirs, startMaintenance, releaseArtifactTree } = await import(pathToFileURL(library).href);
+  const layout = dirs(root);
+  mkdirSync(layout.approvals, { recursive: true });
+  mkdirSync(layout.results, { recursive: true });
+  write(
+    layout.maintenance,
+    JSON.stringify({
+      schemaVersion: 1,
+      installation: config.id,
+      origin,
+      port: endpoint,
+      credentialDigest: createHash("sha256").update(credential).digest("hex"),
+    }),
+  );
+  write(
+    layout.journal,
+    JSON.stringify({
+      schemaVersion: 1,
+      phase: "managed",
+      current: {
+        id: baseline,
+        manifestDigest: "a".repeat(64),
+      },
+      previous: null,
+      pending: null,
+      lastResult: null,
+    }),
+  );
+  write(layout.status, JSON.stringify({ installedRevision: baseline, phase: "recovery-needed" }));
+  await fixtureRelease(root, candidate);
+  const artifact = join(root, "releases", candidate);
+  const manifestPath = join(artifact, "release.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.artifactTree = await releaseArtifactTree(artifact);
+  write(manifestPath, JSON.stringify(manifest));
+  const manifestDigest = createHash("sha256").update(readFileSync(manifestPath)).digest("hex");
+  write(
+    join(layout.requests, `${candidate}.json`),
+    JSON.stringify({
+      installation: config.id,
+      id: candidate,
+      manifestDigest,
+    }),
+  );
+  const http = await startMaintenance(layout, config);
+  try {
+    const httpRequest = (path, { token, post, from = origin, host = new URL(origin).host } = {}) =>
+      new Promise((resolve, reject) => {
+        const req = httpRequestWithHost(
+          {
+            hostname: "127.0.0.1",
+            port: endpoint,
+            path,
+            method: post ? "POST" : "GET",
+            headers: {
+              Host: host,
+              Connection: "close",
+              ...(token && { Authorization: `Bearer ${token}` }),
+              ...(post && { Origin: from, "Content-Type": "application/json" }),
+            },
+            signal: AbortSignal.timeout(5000),
+          },
+          (response) => {
+            const chunks = [];
+            response.on("data", (chunk) => chunks.push(chunk));
+            response.once("error", reject);
+            response.once("end", () =>
+              resolve({
+                status: response.statusCode,
+                json: () => JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              }),
+            );
+          },
+        );
+        req.once("error", reject);
+        req.end(post ? JSON.stringify(post) : undefined);
+      });
+    assert.equal((await httpRequest("/")).status, 200);
+    assert.equal((await httpRequest("/maintenance/status")).status, 401);
+    assert.equal((await httpRequest("/maintenance/status", { token: "x".repeat(43) })).status, 401);
+    assert.equal(
+      (await httpRequest("/maintenance/status", { token: credential, host: "localhost" })).status,
+      421,
+    );
+    const status = await (await httpRequest("/maintenance/status", { token: credential })).json();
+    assert.equal(status.status.phase, "recovery-needed");
+    assert.deepEqual(status.requests, [
+      { revision: candidate, manifestDigest, state: "requested" },
+    ]);
+    const post = {
+      revision: candidate,
+      manifestDigest,
+      notBefore: new Date(Date.now() + 60_000).toISOString(),
+    };
+    assert.equal(
+      (
+        await httpRequest("/maintenance/authorize", {
+          token: credential,
+          post,
+          from: "https://elsewhere.invalid",
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await httpRequest("/maintenance/authorize", {
+          token: credential,
+          post: { ...post, manifestDigest: "b".repeat(64) },
+        })
+      ).status,
+      409,
+    );
+    const originalManifest = readFileSync(manifestPath, "utf8");
+    write(manifestPath, `${originalManifest}\n`);
+    assert.equal(
+      (await httpRequest("/maintenance/authorize", { token: credential, post })).status,
+      409,
+    );
+    assert.equal(existsSync(join(layout.approvals, `${candidate}.json`)), false);
+    write(manifestPath, originalManifest);
+    assert.equal(
+      (await httpRequest("/maintenance/authorize", { token: credential, post })).status,
+      200,
+    );
+    const grant = JSON.parse(readFileSync(join(layout.approvals, `${candidate}.json`), "utf8"));
+    assert.deepEqual(grant, {
+      installation: config.id,
+      id: candidate,
+      manifestDigest,
+      notBefore: post.notBefore,
+    });
+    assert.equal(
+      (await httpRequest("/maintenance/cancel", { token: credential, post })).status,
+      200,
+    );
+    assert.equal(
+      (await httpRequest("/maintenance/authorize", { token: credential, post })).status,
+      409,
+    );
+
+    // The worker can report rollback for an unchanged artifact. A fresh explicit
+    // owner authorization creates a distinct attempt and retains the old receipt.
+    const resultPath = join(layout.results, `${candidate}.json`);
+    write(
+      resultPath,
+      JSON.stringify({
+        installation: config.id,
+        revision: candidate,
+        status: "rolled-back",
+        validation: "failed",
+      }),
+    );
+    const retry = await httpRequest("/maintenance/retry", { token: credential, post });
+    assert.equal(retry.status, 200);
+    const { attempt } = await retry.json();
+    const archived = join(layout.control, "maintenance-history", `${candidate}-${attempt}.json`);
+    assert.equal(JSON.parse(readFileSync(archived, "utf8")).status, "rolled-back");
+    assert.equal(
+      (await httpRequest("/maintenance/retry", { token: credential, post })).status,
+      409,
+    );
+  } finally {
+    await close(http);
+    const owned = realpathSync(root);
+    assert.equal(dirname(owned), parent);
+    rmSync(owned, { recursive: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
 
 test("the Windows launcher removes inherited database settings and protects its fixture host", {
   skip: process.platform !== "win32",
