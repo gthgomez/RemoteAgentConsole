@@ -379,6 +379,57 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
       restored.close();
     }
     assert.equal(JSON.parse(readFileSync(layout.journal, "utf8")).pending, null);
+
+    // An already-held, identifiable candidate can also finish activation
+    // after an interruption and the loss of the prior release.
+    write(manifestPath, originalManifest);
+    const instance = randomUUID();
+    const activate = join(config.data, "activate");
+    write(
+      join(config.data, "host.json"),
+      JSON.stringify({
+        instance,
+        pid: process.pid,
+        port: config.productionPort,
+        revision: candidate,
+      }),
+    );
+    const held = createHttpServer((request, response) => {
+      if (request.url === "/api/v1/projects") {
+        response.statusCode = existsSync(activate) ? 401 : 503;
+        return response.end();
+      }
+      if (request.url === "/api/v1/health") return response.end('{"status":"ok"}');
+      const route = request.url === "/" ? "index.html" : "assets/index-test.js";
+      response.end(readFileSync(join(artifact, "apps/web/dist", route)));
+    });
+    await new Promise((resolve, reject) => {
+      held.once("error", reject);
+      held.listen(config.productionPort, "127.0.0.1", resolve);
+    });
+    try {
+      write(
+        layout.journal,
+        JSON.stringify({
+          ...state,
+          pending: {
+            id: candidate,
+            manifestDigest,
+            prior: state.current,
+            phase: "activating",
+            validation: "passed",
+            nonce,
+            backupDigest,
+          },
+        }),
+      );
+      const completed = await step(layout, config);
+      assert.equal(completed.current.id, candidate);
+      assert.equal(completed.lastResult.status, "activated");
+      assert.equal(readFileSync(activate, "utf8"), instance);
+    } finally {
+      await close(held);
+    }
   } finally {
     if (live.listening) await close(live);
     await close(http);

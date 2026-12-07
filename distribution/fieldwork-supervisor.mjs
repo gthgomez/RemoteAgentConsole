@@ -1399,7 +1399,16 @@ async function step(layout, config, recovery = false) {
   const ownDatabase = databaseOwnerPath(data);
 
   if (currentError && state.pending && !state.pending.offlineRecovery) {
-    if (!(await quarantineOfflineMarker(data, livePort))) throw currentError;
+    if (!(await quarantineOfflineMarker(data, livePort))) {
+      const phase = state.pending.phase;
+      const candidateMayOwnPort =
+        phase === "activating" ||
+        (phase === "rolling-back" && state.pending.failedPhase === "activating");
+      const owner = candidateMayOwnPort && marker(data, livePort, state.pending.id);
+      // Before commit the existing flow still verifies exact served bytes and
+      // the admission hold. Before stopping it, the launcher proves port ownership.
+      if (!owner || !alive(owner.pid)) throw currentError;
+    }
     state.pending.offlineRecovery = true;
     save();
   }
