@@ -1,4 +1,4 @@
-import type { Activity, ToolActivity } from "./transcript";
+import type { Activity, AuditPermission, ToolActivity } from "./transcript";
 
 export type ResponseItem = Pick<Activity, "id" | "text"> & {
   turnId?: string;
@@ -204,6 +204,71 @@ export function reviewReport(
     "# Fieldwork AI review",
     ...reviewSections.filter(({ key }) => included.has(key)).map(({ key }) => sections[key]),
   ].join("\n\n");
+}
+
+export function engineeringAuditDocument(
+  activity: readonly Activity[],
+  approvals: readonly AuditPermission[],
+  configuration: ReviewConfiguration,
+  includeLocal: boolean,
+) {
+  const safe = (value: unknown) =>
+    typeof value === "string" ? reviewText(value, configuration, includeLocal) : value;
+
+  return JSON.stringify(
+    {
+      schemaVersion: 1,
+      kind: "fieldwork-engineering-audit",
+      scope: "Activity loaded in this browser. At most 512 retained permission events.",
+      harness: configuration.harness,
+      environment: configuration.environment,
+      ...(includeLocal && { identifiers: configuration.identifiers }),
+      evidence: activity.flatMap<Record<string, unknown>>((row) => {
+        if (row.kind === "tool")
+          return [
+            {
+              source: "recorded-runtime-event",
+              type: row.kind,
+              operation: row.text,
+              status: row.status,
+              startedAt: row.startedAt,
+              finishedAt: row.finishedAt,
+              details: row.details,
+              ...(includeLocal && { eventId: row.id, turnId: row.turnId }),
+            },
+          ];
+        if (row.kind === "complete" || row.kind === "error" || row.kind === "interrupted") {
+          return [
+            {
+              source: "recorded-turn-outcome",
+              type: row.kind,
+              summary: row.text,
+              timestamp: row.timestamp,
+              durationMs: row.durationMs,
+              ...(includeLocal && { eventId: row.id, turnId: row.turnId }),
+            },
+          ];
+        }
+        return [];
+      }),
+      permissions: approvals.map(({ kind, timestamp, title, optionId, permissionId, turnId }) => ({
+        source: "recorded-permission-event",
+        type: kind,
+        timestamp,
+        title,
+        recordedOption: optionId,
+        ...(includeLocal && { permissionId, turnId }),
+      })),
+      limitations: [
+        "This audit summarizes recorded observations. Agent claims remain in the separate conversation export.",
+        "Independent test verification, Git revisions, and artifact hashes are unavailable unless established separately.",
+        "Raw command arguments, working directories, and stdout or stderr are outside the retained activity record.",
+        "Recorded permission events do not establish the effective permission settings of historic turns.",
+      ],
+    },
+    (_, value) => safe(value),
+    2,
+  );
 }
 
 const activityLabels: Record<Activity["kind"], string> = {

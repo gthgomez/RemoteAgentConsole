@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   conversationDocument,
+  engineeringAuditDocument,
   originalResponse,
   originalTurn,
   type ResponseItem,
@@ -18,7 +19,7 @@ import {
   reviewReport,
   reviewSections,
 } from "./conversation-data";
-import type { Activity } from "./transcript";
+import type { Activity, AuditPermission } from "./transcript";
 import "./conversation-export.css";
 
 async function writeClipboard(text: string): Promise<boolean> {
@@ -420,11 +421,18 @@ function downloadText(text: string, name: string, format: ExportFormat) {
 
 export function ConversationExport({
   activity,
+  approvals,
   configuration,
 }: {
   activity: readonly Activity[];
+  approvals: readonly AuditPermission[];
   configuration: ReviewConfiguration;
 }) {
+  const [audit, setAudit] = useState(false);
+  const [includeAuditIdentifiers, setIncludeAuditIdentifiers] = useState(false);
+  const auditDocument = audit
+    ? engineeringAuditDocument(activity, approvals, configuration, includeAuditIdentifiers)
+    : undefined;
   const [format, setFormat] = useState<ExportFormat>("md");
   const [feedback, setFeedback] = useState("");
   const [warning, setWarning] = useState<{ exact: string; masked: string; format: ExportFormat }>();
@@ -498,10 +506,43 @@ export function ConversationExport({
           <p className="field-help">
             Includes the conversation and activity loaded in this browser.
           </p>
+          <button type="button" className="secondary" onClick={() => setAudit(true)}>
+            Preview engineering audit
+          </button>
           <span role="status">{feedback}</span>
         </>
       ) : (
         <p className="field-help">Conversation exports will appear after activity is available.</p>
+      )}
+      {auditDocument && (
+        <ShareDialog title="Engineering audit" close={() => setAudit(false)}>
+          <p>
+            Review this redacted preview before sharing. It contains retained tool outcomes and
+            permission events.
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={includeAuditIdentifiers}
+              onChange={(event) => setIncludeAuditIdentifiers(event.currentTarget.checked)}
+            />
+            Include local identifiers
+          </label>
+          <label className="review-preview-label">
+            Audit preview
+            <textarea className="share-preview" value={auditDocument} readOnly />
+          </label>
+          <div className="share-actions">
+            <CopyText label="Copy audit" text={auditDocument} checkSensitive={false} />
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => downloadText(auditDocument, "fieldwork-engineering-audit", "json")}
+            >
+              Download audit
+            </button>
+          </div>
+        </ShareDialog>
       )}
       {warning && (
         <ShareDialog title="Sensitive content detected" close={() => setWarning(undefined)}>

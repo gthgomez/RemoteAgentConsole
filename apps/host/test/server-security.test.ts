@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,6 +131,38 @@ describe("production host startup", () => {
 });
 
 describe("production host database ownership", () => {
+  it.each(["", "-wal", ".owner.sqlite"])(
+    "rejects a development SQLite path linked to another directory (%s)",
+    async (suffix) => {
+      const protectedData = await mkdtemp(join(tmpdir(), "rac-protected-db-"));
+      const fixture = await mkdtemp(join(tmpdir(), "rac-development-db-"));
+      tempDirectories.push(protectedData, fixture);
+      const protectedFile = join(protectedData, `host.sqlite${suffix}`);
+      const fixtureDb = join(fixture, "host.sqlite");
+      await writeFile(protectedFile, "protected file witness");
+      await link(protectedFile, fixtureDb + suffix);
+      const child = spawn(process.execPath, ["--import", "tsx", serverEntry], {
+        cwd: hostRoot,
+        env: hostFixtureEnvironment({
+          RAC_HOST_DATABASE_PATH: fixtureDb,
+          RAC_HOST_PORT: String(await freePort()),
+          RAC_PROJECTS_JSON: "[]",
+        }),
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      children.push(child);
+      let stderr = "";
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      const [code] = await once(child, "close", { signal: AbortSignal.timeout(10_000) });
+      expect(code).toBe(1);
+      expect(stderr).toContain("Fieldwork SQLite files must be ordinary files with one name");
+      expect(await readFile(protectedFile, "utf8")).toBe("protected file witness");
+      if (suffix) await expect(readFile(fixtureDb)).rejects.toHaveProperty("code", "ENOENT");
+    },
+    15_000,
+  );
   it("rejects a second host before it can claim the live database and allows recovery after exit", async () => {
     const directory = await mkdtemp(join(tmpdir(), "rac-host-owner-"));
     tempDirectories.push(directory);

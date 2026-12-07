@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,7 +14,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as httpRequestWithHost } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -89,6 +90,354 @@ function reservePort() {
 function close(listener) {
   return new Promise((done, fail) => listener.close((error) => (error ? fail(error) : done())));
 }
+
+test("owner maintenance binds scoped authorization to the exact sealed request while the app is offline", {
+  skip: process.platform !== "win32",
+  timeout: 30_000,
+}, async () => {
+  const parent = realpathSync(resolve(process.env.RAC_SUPERVISOR_FIXTURE_ROOT ?? tmpdir()));
+  const root = mkdtempSync(join(parent, "fieldwork-owner-maintenance-"));
+  const library = join(root, "library.mjs");
+  const portReservation = await reservePort();
+  const endpoint = portReservation.address().port;
+  await close(portReservation);
+  const origin = "https://fixture.tail.test.ts.net:8444";
+  const live = await reservePort();
+  const validation = await reservePort();
+  const config = {
+    id: randomUUID(),
+    data: join(root, "data"),
+    productionPort: live.address().port,
+    validationPort: validation.address().port,
+  };
+  mkdirSync(config.data);
+  await close(validation);
+  const credential = randomBytes(32).toString("base64url");
+  const generation = randomUUID();
+  write(
+    library,
+    `${readFileSync(supervisor, "utf8")}\nexport { currentOwnerGrant, dirs, makeBackup, startMaintenance, step };\n`,
+  );
+  const { currentOwnerGrant, dirs, makeBackup, startMaintenance, step, releaseArtifactTree } =
+    await import(pathToFileURL(library).href);
+  const layout = dirs(root);
+  mkdirSync(layout.approvals, { recursive: true });
+  mkdirSync(layout.results, { recursive: true });
+  const enroll = (token, generation) =>
+    write(
+      layout.maintenance,
+      JSON.stringify({
+        schemaVersion: 1,
+        installation: config.id,
+        origin,
+        port: endpoint,
+        generation,
+        credentialDigest: createHash("sha256").update(token).digest("hex"),
+      }),
+    );
+  enroll(credential, generation);
+  write(
+    layout.journal,
+    JSON.stringify({
+      schemaVersion: 1,
+      phase: "managed",
+      current: {
+        id: baseline,
+        manifestDigest: "a".repeat(64),
+      },
+      previous: null,
+      pending: null,
+      lastResult: null,
+    }),
+  );
+  write(layout.status, JSON.stringify({ installedRevision: baseline, phase: "recovery-needed" }));
+  await fixtureRelease(root, candidate);
+  const artifact = join(root, "releases", candidate);
+  const manifestPath = join(artifact, "release.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  manifest.artifactTree = await releaseArtifactTree(artifact);
+  write(manifestPath, JSON.stringify(manifest));
+  const manifestDigest = createHash("sha256").update(readFileSync(manifestPath)).digest("hex");
+  write(
+    join(layout.requests, `${candidate}.json`),
+    JSON.stringify({
+      installation: config.id,
+      id: candidate,
+      manifestDigest,
+    }),
+  );
+  const http = await startMaintenance(layout, config);
+  try {
+    const witness = JSON.parse(readFileSync(layout.maintenanceReady, "utf8"));
+    assert.equal(witness.installation, config.id);
+    assert.equal(witness.pid, process.pid);
+    assert.equal(witness.port, endpoint);
+    assert.equal(
+      witness.supervisorDigest,
+      createHash("sha256").update(readFileSync(library)).digest("hex"),
+    );
+    await assert.rejects(startMaintenance(layout, config), { code: "EADDRINUSE" });
+    const httpRequest = (path, { token, post, from = origin, host = new URL(origin).host } = {}) =>
+      new Promise((resolve, reject) => {
+        const req = httpRequestWithHost(
+          {
+            hostname: "127.0.0.1",
+            port: endpoint,
+            path,
+            method: post ? "POST" : "GET",
+            headers: {
+              Host: host,
+              Connection: "close",
+              ...(token && { Authorization: `Bearer ${token}` }),
+              ...(post && { Origin: from, "Content-Type": "application/json" }),
+            },
+            signal: AbortSignal.timeout(5000),
+          },
+          (response) => {
+            const chunks = [];
+            response.on("data", (chunk) => chunks.push(chunk));
+            response.once("error", reject);
+            response.once("end", () =>
+              resolve({
+                status: response.statusCode,
+                json: () => JSON.parse(Buffer.concat(chunks).toString("utf8")),
+              }),
+            );
+          },
+        );
+        req.once("error", reject);
+        req.end(post ? JSON.stringify(post) : undefined);
+      });
+    assert.equal((await httpRequest("/")).status, 200);
+    assert.equal((await httpRequest("/maintenance/status")).status, 401);
+    assert.equal((await httpRequest("/maintenance/status", { token: "x".repeat(43) })).status, 401);
+    assert.equal(
+      (await httpRequest("/maintenance/status", { token: credential, host: "localhost" })).status,
+      421,
+    );
+    const status = await (await httpRequest("/maintenance/status", { token: credential })).json();
+    assert.equal(status.status.phase, "recovery-needed");
+    const snapshot = async (token = credential) => {
+      const response = await httpRequest("/maintenance/status", { token });
+      assert.equal(response.status, 200);
+      return response.json().requests.find((entry) => entry.revision === candidate);
+    };
+    assert.equal(status.requests.length, 1);
+    const post = {
+      revision: candidate,
+      manifestDigest,
+      operationId: status.requests[0].operationId,
+      notBefore: new Date(Date.now() + 60_000).toISOString(),
+    };
+    assert.equal(
+      (
+        await httpRequest("/maintenance/authorize", {
+          token: credential,
+          post,
+          from: "https://elsewhere.invalid",
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await httpRequest("/maintenance/authorize", {
+          token: credential,
+          post: { ...post, manifestDigest: "b".repeat(64) },
+        })
+      ).status,
+      409,
+    );
+    const originalManifest = readFileSync(manifestPath, "utf8");
+    write(manifestPath, `${originalManifest}\n`);
+    assert.equal(
+      (await httpRequest("/maintenance/authorize", { token: credential, post })).status,
+      409,
+    );
+    assert.equal(existsSync(join(layout.approvals, `${candidate}.json`)), false);
+    write(manifestPath, originalManifest);
+    assert.equal(
+      (await httpRequest("/maintenance/authorize", { token: credential, post })).status,
+      200,
+    );
+    const grant = JSON.parse(readFileSync(join(layout.approvals, `${candidate}.json`), "utf8"));
+    assert.match(grant.attempt, /^[a-f0-9-]{36}$/);
+    assert.equal(grant.installation, config.id);
+    assert.equal(grant.manifestDigest, manifestDigest);
+    assert.equal(grant.ownerGeneration, generation);
+    assert.equal(grant.notBefore, post.notBefore);
+    assert.equal((await snapshot()).state, "authorized");
+    assert.equal(currentOwnerGrant(layout, config, grant), true);
+    const rotated = randomBytes(32).toString("base64url");
+    enroll(rotated, randomUUID());
+    assert.equal(currentOwnerGrant(layout, config, grant), false);
+    assert.equal(currentOwnerGrant(layout, config, { installation: config.id }), true);
+    assert.equal((await httpRequest("/maintenance/status", { token: credential })).status, 401);
+    assert.equal((await snapshot(rotated)).state, "requested");
+    enroll(credential, generation);
+    assert.equal(
+      (await httpRequest("/maintenance/cancel", { token: credential, post })).status,
+      409,
+    );
+    const cancel = await snapshot();
+    assert.equal(
+      (await httpRequest("/maintenance/cancel", { token: credential, post: cancel })).status,
+      200,
+    );
+    assert.equal(
+      (await httpRequest("/maintenance/authorize", { token: credential, post })).status,
+      409,
+    );
+
+    // The worker can report rollback for an unchanged artifact. A fresh explicit
+    // owner authorization creates a distinct attempt and retains the old receipt.
+    const resultPath = join(layout.results, `${candidate}.json`);
+    write(
+      resultPath,
+      JSON.stringify({
+        installation: config.id,
+        revision: candidate,
+        status: "rolled-back",
+        validation: "failed",
+        attempt: grant.attempt,
+      }),
+    );
+    const retryPost = await snapshot();
+    const retry = await httpRequest("/maintenance/retry", { token: credential, post: retryPost });
+    assert.equal(retry.status, 200);
+    const { attempt } = await retry.json();
+    const archived = join(layout.control, "maintenance-history", `${candidate}-${attempt}.json`);
+    const firstReceipt = JSON.parse(readFileSync(archived, "utf8"));
+    assert.equal(firstReceipt.status, "rolled-back");
+    assert.equal((await snapshot()).state, "authorized");
+    write(resultPath, JSON.stringify({ ...firstReceipt, attempt }));
+    assert.equal(
+      (await httpRequest("/maintenance/retry", { token: credential, post: retryPost })).status,
+      409,
+    );
+    const available = await snapshot();
+    assert.equal(available.state, "rolled-back");
+    assert.equal(
+      (await httpRequest("/maintenance/retry", { token: credential, post: available })).status,
+      200,
+    );
+    // The current release is missing. An unrelated listener must block a
+    // replacement. Once it leaves, the same grant can reach candidate validation.
+    await assert.rejects(step(layout, config));
+    assert.equal(JSON.parse(readFileSync(layout.journal, "utf8")).pending, null);
+    assert.equal(live.listening, true);
+    await close(live);
+    await assert.rejects(step(layout, config), /no completed validation manifest/);
+    const failedValidation = JSON.parse(readFileSync(resultPath, "utf8"));
+    assert.equal(failedValidation.status, "rolled-back");
+    assert.equal(failedValidation.validation, "failed");
+    assert.notEqual(failedValidation.attempt, attempt);
+    const state = JSON.parse(readFileSync(layout.journal, "utf8"));
+    assert.equal(state.pending, null);
+
+    // Reproduce interruption after backup followed by loss of the candidate.
+    // There is no trusted prior launcher, but no process is using the database.
+    const database = join(config.data, "host.sqlite");
+    const persisted = new DatabaseSync(database);
+    persisted.exec("CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES('before');");
+    persisted.close();
+    const nonce = randomUUID();
+    mkdirSync(layout.backups, { recursive: true });
+    const snapshotPath = join(layout.backups, `${nonce}.sqlite`);
+    const protectedFile = join(root, "unrelated-protected-fixture");
+    write(protectedFile, "preserve the protected fixture");
+    linkSync(protectedFile, `${database}-wal`);
+    await assert.rejects(makeBackup(database, snapshotPath), /one ordinary local name/);
+    assert.equal(readFileSync(protectedFile, "utf8"), "preserve the protected fixture");
+    assert.equal(existsSync(snapshotPath), false);
+    unlinkSync(`${database}-wal`);
+    const backupDigest = await makeBackup(database, snapshotPath);
+    const partial = new DatabaseSync(database);
+    partial.exec("UPDATE retained SET value='candidate migration';");
+    partial.close();
+    unlinkSync(manifestPath);
+    write(
+      layout.journal,
+      JSON.stringify({
+        ...state,
+        pending: {
+          id: candidate,
+          manifestDigest,
+          prior: state.current,
+          phase: "activating",
+          validation: "passed",
+          nonce,
+          backupDigest,
+        },
+      }),
+    );
+    await assert.rejects(step(layout, config), /no completed validation manifest/);
+    const restored = new DatabaseSync(database, { readOnly: true });
+    try {
+      assert.equal(restored.prepare("SELECT value FROM retained").get().value, "before");
+    } finally {
+      restored.close();
+    }
+    assert.equal(JSON.parse(readFileSync(layout.journal, "utf8")).pending, null);
+
+    // An already-held, identifiable candidate can also finish activation
+    // after an interruption and the loss of the prior release.
+    write(manifestPath, originalManifest);
+    const instance = randomUUID();
+    const activate = join(config.data, "activate");
+    write(
+      join(config.data, "host.json"),
+      JSON.stringify({
+        instance,
+        pid: process.pid,
+        port: config.productionPort,
+        revision: candidate,
+      }),
+    );
+    const held = createHttpServer((request, response) => {
+      if (request.url === "/api/v1/projects") {
+        response.statusCode = existsSync(activate) ? 401 : 503;
+        return response.end();
+      }
+      if (request.url === "/api/v1/health") return response.end('{"status":"ok"}');
+      const route = request.url === "/" ? "index.html" : "assets/index-test.js";
+      response.end(readFileSync(join(artifact, "apps/web/dist", route)));
+    });
+    await new Promise((resolve, reject) => {
+      held.once("error", reject);
+      held.listen(config.productionPort, "127.0.0.1", resolve);
+    });
+    try {
+      write(
+        layout.journal,
+        JSON.stringify({
+          ...state,
+          pending: {
+            id: candidate,
+            manifestDigest,
+            prior: state.current,
+            phase: "activating",
+            validation: "passed",
+            nonce,
+            backupDigest,
+          },
+        }),
+      );
+      const completed = await step(layout, config);
+      assert.equal(completed.current.id, candidate);
+      assert.equal(completed.lastResult.status, "activated");
+      assert.equal(readFileSync(activate, "utf8"), instance);
+    } finally {
+      await close(held);
+    }
+  } finally {
+    if (live.listening) await close(live);
+    await close(http);
+    const owned = realpathSync(root);
+    assert.equal(dirname(owned), parent);
+    rmSync(owned, { recursive: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
 
 test("the Windows launcher removes inherited database settings and protects its fixture host", {
   skip: process.platform !== "win32",

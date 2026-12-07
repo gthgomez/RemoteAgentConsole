@@ -1,5 +1,19 @@
 # Status
 
+## Operational independence
+
+The supervisor's optional owner maintenance page serves a distinct loopback endpoint. It uses a
+locally enrolled credential, binds approvals to the exact staged manifest and request, and
+supports scheduling, cancellation before claim, and explicit retries after rollback. Releases
+seal the executable source, PWA and installed dependencies. The worker validates the seal
+before touching production. Normal update progress still appears in Updates and Recovery.
+
+SQLite startup rejects hard-linked database, sidecar and ownership files. Engineering audit
+exports are separate from conversation exports. Their redacted preview distinguishes recorded
+tool outcomes and permission events from independent verification, which requires separate evidence.
+
+See the [owner maintenance runbook](runbooks/fieldwork-windows.md#independent-owner-maintenance).
+
 ## Production launch isolation
 
 The host rejects managed launch settings inherited by an ordinary development or test process.
