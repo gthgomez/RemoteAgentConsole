@@ -23,6 +23,9 @@ const run = promisify(execFile);
 const supervisorPath = fileURLToPath(
   new URL("../distribution/fieldwork-supervisor.mjs", import.meta.url),
 );
+const installerPath = fileURLToPath(
+  new URL("../distribution/install-maintenance-supervisor.ps1", import.meta.url),
+);
 const baseRevision = "1".repeat(40);
 const candidateRevision = "2".repeat(40);
 
@@ -42,6 +45,63 @@ function fixture(t) {
   });
   return root;
 }
+
+test("owner enrollment preflight walks ordinary Windows ancestors and rejects junctions", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const workspace = fixture(t);
+  const root = join(workspace, "installation");
+  const control = join(root, "supervisor");
+  const installed = join(control, "fieldwork-supervisor.mjs");
+  const reviewed = join(workspace, "reviewed", "fieldwork-supervisor.mjs");
+  const startup = join(root, "Start-FieldworkManaged.ps1");
+  const journal = join(control, "journal.json");
+  write(reviewed, "// Reviewed fixture");
+  write(installed, "// Existing fixture");
+  write(startup, "throw 'The preflight must not start the supervisor'");
+  write(journal, JSON.stringify({ pending: null }));
+  const bootstrap = join(workspace, "preflight.ps1");
+  write(
+    bootstrap,
+    [
+      "param($Installer, $InstallRoot, $Source, $Sha, [switch]$Enroll)",
+      "$ErrorActionPreference = 'Stop'",
+      "function Get-ScheduledTask {",
+      "  param($TaskName)",
+      "  $startup = Join-Path $InstallRoot 'Start-FieldworkManaged.ps1'",
+      "  [pscustomobject]@{ State = 'Running'; Actions = @(",
+      "    [pscustomobject]@{ WorkingDirectory = $InstallRoot; Arguments = ('-File \"' + $startup + '\"') }",
+      "  ) }",
+      "}",
+      "function Stop-ScheduledTask { throw 'Unexpected task mutation' }",
+      "function Start-ScheduledTask { throw 'Unexpected task mutation' }",
+      "& $Installer -InstallRoot $InstallRoot -Source $Source -ExpectedSha256 $Sha -MaintenanceOrigin 'https://fixture.test.ts.net:8444' -MaintenancePort 49320 -Preflight:(!$Enroll)",
+    ].join("\n"),
+  );
+  const invoke = (source, ...args) =>
+    run("pwsh.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-File",
+      bootstrap,
+      installerPath,
+      root,
+      source,
+      createHash("sha256").update(readFileSync(reviewed)).digest("hex"),
+      ...args,
+    ]);
+  assert.match((await invoke(reviewed)).stdout, /ready to enroll/);
+  await assert.rejects(invoke(reviewed, "-Enroll"), {
+    stderr: /interactive Windows owner terminal/,
+  });
+  const junction = join(workspace, "linked-review");
+  symlinkSync(dirname(reviewed), junction, "junction");
+  await assert.rejects(invoke(join(junction, "fieldwork-supervisor.mjs")), {
+    stderr: /ordinary Windows filesystem paths/,
+  });
+  assert.equal(readFileSync(installed, "utf8"), "// Existing fixture");
+  assert.equal(readFileSync(journal, "utf8"), '{"pending":null}');
+});
 
 async function freePort() {
   const server = createServer();

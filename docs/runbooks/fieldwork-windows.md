@@ -221,7 +221,9 @@ The installed supervisor can expose a separate, loopback-only maintenance page. 
 from an interactive Windows owner terminal with a reviewed supervisor artifact. Supply the SHA-256
 of the supervisor file from that artifact. The installer preserves the previous supervisor file
 and restarts the existing scheduled task. It leaves the app listener online and checks that
-the exact installed supervisor owns the new loopback listener.
+the exact installed supervisor owns the new loopback listener. Add `-Preflight` to check the
+artifact, paths, scheduled task and idle journal before touching the installation. Run enrollment
+directly in the owner terminal to preserve its console input and output.
 
 ```powershell
 $root = Join-Path $env:LOCALAPPDATA 'FieldworkManagedHost'

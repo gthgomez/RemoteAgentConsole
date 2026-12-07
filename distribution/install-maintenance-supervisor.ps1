@@ -5,14 +5,12 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$ExpectedSha256,
     [Parameter(Mandatory)][string]$MaintenanceOrigin,
     [Parameter(Mandatory)][ValidateRange(1024,65535)][int]$MaintenancePort,
-    [string]$TaskName = 'Fieldwork Managed Supervisor'
+    [string]$TaskName = 'Fieldwork Managed Supervisor',
+    [switch]$Preflight
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
-    throw 'Install and enroll the supervisor from an interactive Windows owner terminal.'
-}
 $root = (Resolve-Path -LiteralPath $InstallRoot).Path
 $verified = (Resolve-Path -LiteralPath $Source).Path
 $control = Join-Path $root 'supervisor'
@@ -28,7 +26,7 @@ function Confirm-OrdinaryPath([string]$Path) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'Supervisor enrollment requires ordinary Windows filesystem paths.'
         }
-        $item = if ($item.PSIsContainer) { $item.Parent } else { $item.Directory }
+        $item = if ($item -is [IO.DirectoryInfo]) { $item.Parent } else { $item.Directory }
     }
 }
 function Confirm-IdleJournal {
@@ -51,6 +49,13 @@ if ($actions.Count -ne 1 -or $actions[0].WorkingDirectory -ne $root -or
     throw 'The scheduled task is not bound to the selected Fieldwork installation.'
 }
 Confirm-IdleJournal
+if ($Preflight) {
+    [pscustomobject]@{ Status = 'ready to enroll'; Supervisor = $ExpectedSha256; MaintenancePort = $MaintenancePort }
+    return
+}
+if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+    throw 'Install and enroll the supervisor from an interactive Windows owner terminal.'
+}
 
 $next = Join-Path $control ('.supervisor-' + [guid]::NewGuid() + '.tmp')
 $prior = Join-Path $control ('fieldwork-supervisor-prior-' + [guid]::NewGuid() + '.mjs')
