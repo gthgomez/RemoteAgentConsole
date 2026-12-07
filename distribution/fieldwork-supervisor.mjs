@@ -386,6 +386,7 @@ function dirs(root) {
     journal: plainPath(join(root, "supervisor", "journal.json")),
     status: plainPath(join(root, "supervisor", "status.json")),
     maintenance: plainPath(join(root, "supervisor", "owner-maintenance.json")),
+    maintenanceReady: plainPath(join(root, "supervisor", "owner-maintenance-ready.json")),
     approvals: plainPath(join(root, "supervisor", "grants")),
     requests: plainPath(join(root, "supervisor", "requests")),
     results: plainPath(join(root, "supervisor", "results")),
@@ -1252,6 +1253,8 @@ function requireJournal(layout) {
     !validReleaseRecord(pending) ||
     !validReleaseRecord(pending.prior) ||
     !instancePattern.test(pending.nonce) ||
+    (pending.attempt !== undefined && !instancePattern.test(pending.attempt)) ||
+    (pending.offlineRecovery !== undefined && pending.offlineRecovery !== true) ||
     !["pending", "passed", "failed"].includes(pending.validation) ||
     ![
       "validating",
@@ -1363,11 +1366,20 @@ async function step(layout, config, recovery = false) {
   };
   if (state.adoption?.phase === "blocked") return finishBlockedLegacy(layout, config, state);
   let current;
+  let currentError;
   try {
     current = await boundRelease(layout, state.current, true);
   } catch (error) {
-    if (state.adoption?.phase !== "holding") throw error;
-    return blockLegacy(layout, config, state, String(error.message).slice(0, 300));
+    if (state.adoption?.phase === "holding") {
+      return blockLegacy(layout, config, state, String(error.message).slice(0, 300));
+    }
+    if (
+      adoptionInProgress(state) ||
+      (state.pending && !state.pending.offlineRecovery) ||
+      state.pending?.phase === "committed"
+    )
+      throw error;
+    currentError = error;
   }
   if (adoptionInProgress(state)) return bootstrapLegacy(layout, config, state, current);
   const data = config.data;
@@ -1376,12 +1388,21 @@ async function step(layout, config, recovery = false) {
   const ownDatabase = databaseOwnerPath(data);
 
   if (!state.pending) {
-    await start(current, data, livePort, false, layout);
-    if (recovery) return state;
+    if (current) {
+      try {
+        await start(current, data, livePort, false, layout);
+      } catch (error) {
+        currentError = error;
+      }
+    }
+    if (recovery) {
+      if (currentError) throw currentError;
+      return state;
+    }
     let queued;
     for (const item of readdirSync(layout.requests)) {
       const id = item.slice(0, -5);
-      if (!item.endsWith(".json") || !revisionPattern.test(id) || id === current.id) continue;
+      if (!item.endsWith(".json") || !revisionPattern.test(id) || id === state.current.id) continue;
       const outcome = read(objectPath(layout.results, id));
       const request = read(objectPath(layout.requests, id));
       const grant = read(objectPath(layout.approvals, id));
@@ -1391,7 +1412,8 @@ async function step(layout, config, recovery = false) {
         !grant ||
         grant.installation !== config.id ||
         grant.id !== id ||
-        grant.manifestDigest !== request.manifestDigest
+        grant.manifestDigest !== request.manifestDigest ||
+        !currentOwnerGrant(layout, config, grant)
       ) {
         queued ??= id;
         continue;
@@ -1403,6 +1425,19 @@ async function step(layout, config, recovery = false) {
           continue;
         }
       }
+      if (currentError) {
+        if (!(await quarantineOfflineMarker(data, livePort))) throw currentError;
+        // The ownership check yields. Re-read the exact grant before claiming it.
+        const freshGrant = read(objectPath(layout.approvals, id));
+        const freshOutcome = read(objectPath(layout.results, id));
+        const freshRequest = read(objectPath(layout.requests, id));
+        if (
+          maintenanceOperationId(freshRequest, freshGrant, freshOutcome) !==
+            maintenanceOperationId(request, grant, outcome) ||
+          !currentOwnerGrant(layout, config, freshGrant)
+        )
+          continue;
+      }
       state.pending = {
         id,
         manifestDigest: grant.manifestDigest,
@@ -1411,11 +1446,13 @@ async function step(layout, config, recovery = false) {
         nonce: randomUUID(),
         prior: state.current,
         ...(grant.attempt && { attempt: grant.attempt }),
+        ...(currentError && { offlineRecovery: true }),
       };
       save();
       break;
     }
     if (!state.pending) {
+      if (currentError) throw currentError;
       if (queued) {
         return { ...state, pending: { id: queued, phase: "requested", validation: "pending" } };
       }
@@ -1459,9 +1496,15 @@ async function step(layout, config, recovery = false) {
         await stop(candidate, isolated, config.validationPort);
       }
       pending.validation = "passed";
-      const old = await ready(data, livePort, current);
-      pending.phase = "draining";
-      pending.old = old;
+      if (pending.offlineRecovery) {
+        if (!(await quarantineOfflineMarker(data, livePort))) {
+          throw new Error("The production port is no longer offline");
+        }
+        pending.phase = "backing-up";
+      } else {
+        pending.old = await ready(data, livePort, current);
+        pending.phase = "draining";
+      }
       save();
     }
     if (pending.phase === "draining") {
@@ -1490,7 +1533,12 @@ async function step(layout, config, recovery = false) {
       save();
     }
     if (pending.phase === "backing-up") {
-      pending.backupDigest = await locked(ownDatabase, () => makeBackup(database, snapshot));
+      pending.backupDigest = await locked(ownDatabase, async () => {
+        if (pending.offlineRecovery && (await listening(livePort))) {
+          throw new Error("A listener appeared before the production backup");
+        }
+        return makeBackup(database, snapshot);
+      });
       pending.phase = "activating";
       save();
     }
@@ -1518,12 +1566,22 @@ async function step(layout, config, recovery = false) {
   if (pending.phase !== "rolling-back") throw new Error("Unknown update phase");
   if (pending.failedPhase === "validating") {
     if (existsSync(join(isolated, "host.json"))) {
-      await stop(current, isolated, config.validationPort, pending.id);
+      await stop(
+        current ?? (await boundRelease(layout, pending)),
+        isolated,
+        config.validationPort,
+        pending.id,
+      );
     }
   }
   if (pending.failedPhase === "activating") {
-    await stop(current, data, livePort, pending.id);
-    await locked(ownDatabase, () => restore(database, snapshot, pending.backupDigest));
+    await stop(current ?? (await boundRelease(layout, pending)), data, livePort, pending.id);
+    await locked(ownDatabase, async () => {
+      if (pending.offlineRecovery && (await listening(livePort))) {
+        throw new Error("A listener appeared before the production restore");
+      }
+      await restore(database, snapshot, pending.backupDigest);
+    });
     pending.phase = "restored";
     save();
   }
@@ -1545,7 +1603,17 @@ async function step(layout, config, recovery = false) {
       durableWrite(join(data, "drain"), owner.instance);
       return state;
     }
-    await start(current, data, livePort, false, layout);
+    if (pending.offlineRecovery) {
+      try {
+        if (!current) throw currentError;
+        await start(current, data, livePort, false, layout);
+      } catch (error) {
+        finish("rolled-back", pending.failure);
+        throw error;
+      }
+    } else {
+      await start(current, data, livePort, false, layout);
+    }
     return finish("rolled-back", pending.failure);
   }
 }
@@ -1589,8 +1657,11 @@ function maintenanceSettings(layout, config) {
   if (
     settings.schemaVersion !== 1 ||
     settings.installation !== config.id ||
+    typeof settings.credentialDigest !== "string" ||
     !digestPattern.test(settings.credentialDigest) ||
-    port(settings.port) === config.productionPort ||
+    !instancePattern.test(settings.generation ?? "") ||
+    port(settings.port) !== settings.port ||
+    settings.port === config.productionPort ||
     settings.port === config.validationPort
   ) {
     throw new Error("Invalid owner maintenance settings");
@@ -1615,6 +1686,7 @@ function enrollMaintenance(layout, config, origin, localPort) {
     origin,
     port: endpoint,
     credentialDigest: createHash("sha256").update(credential).digest("hex"),
+    generation: randomUUID(),
   });
   return { origin, localPort: endpoint, credential };
 }
@@ -1627,10 +1699,26 @@ function queuedRetry(grant, outcome) {
   );
 }
 
+function currentOwnerGrant(layout, config, grant) {
+  if (!grant) return false;
+  if (grant.ownerGeneration === undefined) return true; // Existing local terminal grant.
+  try {
+    return maintenanceSettings(layout, config)?.generation === grant.ownerGeneration;
+  } catch {
+    return false;
+  }
+}
+
+function maintenanceOperationId(request, grant, result) {
+  return createHash("sha256")
+    .update(JSON.stringify([request, grant, result]))
+    .digest("hex");
+}
+
 function maintenanceRequests(layout, config) {
-  return readdirSync(layout.requests)
+  const pending = requireJournal(layout).pending;
+  const rows = readdirSync(layout.requests)
     .filter((name) => /^[a-f0-9]{40}\.json$/.test(name))
-    .slice(-64)
     .flatMap((name) => {
       const request = read(join(layout.requests, name));
       if (
@@ -1642,18 +1730,32 @@ function maintenanceRequests(layout, config) {
       const grant = read(objectPath(layout.approvals, request.id));
       const result = read(objectPath(layout.results, request.id));
       const scheduled =
-        grant?.installation === config.id && grant.manifestDigest === request.manifestDigest;
+        grant?.installation === config.id &&
+        grant.manifestDigest === request.manifestDigest &&
+        currentOwnerGrant(layout, config, grant);
       return [
         {
           revision: request.id,
           manifestDigest: request.manifestDigest,
+          operationId: maintenanceOperationId(request, grant, result),
           state:
+            (pending?.id === request.id ? pending.phase : undefined) ??
             (scheduled && queuedRetry(grant, result) ? "authorized" : result?.status) ??
             (scheduled ? "authorized" : "requested"),
-          ...(scheduled && grant.notBefore && { notBefore: grant.notBefore }),
+          ...(scheduled &&
+            (!result || queuedRetry(grant, result)) &&
+            grant.notBefore && {
+              notBefore: grant.notBefore,
+            }),
         },
       ];
     });
+  return rows.sort((first, second) => priority(first) - priority(second)).slice(0, 64);
+
+  function priority(entry) {
+    if (entry.revision === pending?.id) return 0;
+    return ["activated", "cancelled"].includes(entry.state) ? 2 : 1;
+  }
 }
 
 const maintenancePage = `<!doctype html>
@@ -1687,7 +1789,7 @@ async function refresh(){
   const card=create("article","");
   card.append(create("h2",row.state),create("p",row.revision),create("p","Artifact SHA-256"),create("code",row.manifestDigest));
   if(row.notBefore) card.append(create("p","Scheduled for "+new Date(row.notBefore).toLocaleString()));
-  if(row.state==="requested"||row.state==="rolled-back"||(row.state==="authorized"&&row.notBefore)){
+  if(row.state==="requested"||row.state==="rolled-back"||row.state==="authorized"){
    const retry=row.state==="rolled-back";
    const label=create("label","Optional activation time");
    const time=document.createElement("input");time.type="datetime-local";label.append(time);
@@ -1698,7 +1800,7 @@ async function refresh(){
     control.onclick=async()=>{
       control.disabled=true;
       try {
-        const value={revision:row.revision,manifestDigest:row.manifestDigest};
+        const value={revision:row.revision,manifestDigest:row.manifestDigest,operationId:row.operationId};
         if(action!=="cancel"&&time.value) value.notBefore=new Date(time.value).toISOString();
         await call("/maintenance/"+action,value);await refresh();
       } catch(error){status.textContent=error.message;control.disabled=false;}
@@ -1724,8 +1826,13 @@ async function maintenanceInput(request) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid request");
   revision(value.revision);
-  if (typeof value.manifestDigest !== "string" || !digestPattern.test(value.manifestDigest))
-    throw new Error("Invalid artifact digest");
+  if (
+    typeof value.manifestDigest !== "string" ||
+    !digestPattern.test(value.manifestDigest) ||
+    typeof value.operationId !== "string" ||
+    !digestPattern.test(value.operationId)
+  )
+    throw new Error("Invalid artifact or operation digest");
   if (value.notBefore !== undefined) {
     const date = Date.parse(value.notBefore);
     if (!Number.isFinite(date) || date < Date.now() || date > Date.now() + 7 * 86_400_000)
@@ -1735,18 +1842,24 @@ async function maintenanceInput(request) {
   return value;
 }
 
-function matchingMaintenanceRequest(layout, config, { revision: id, manifestDigest }, action) {
+function matchingMaintenanceRequest(
+  layout,
+  config,
+  { revision: id, manifestDigest, operationId },
+  action,
+) {
   const journal = requireJournal(layout);
   const result = read(objectPath(layout.results, id));
   const grant = read(objectPath(layout.approvals, id));
+  const liveGrant = currentOwnerGrant(layout, config, grant);
+  const liveRetry = liveGrant && queuedRetry(grant, result);
   if (
     journal.pending?.id === id ||
     journal.current.id === id ||
     (action === "retry"
-      ? result?.status !== "rolled-back" ||
-        result.installation !== config.id ||
-        queuedRetry(grant, result)
-      : Boolean(result) && !(action === "cancel" && queuedRetry(grant, result)))
+      ? result?.status !== "rolled-back" || result.installation !== config.id || liveRetry
+      : Boolean(result) && !(action === "cancel" && liveRetry)) ||
+    (action === "authorize" && liveGrant)
   ) {
     throw new Error("This request has reached the supervisor");
   }
@@ -1754,25 +1867,40 @@ function matchingMaintenanceRequest(layout, config, { revision: id, manifestDige
   if (
     request?.installation !== config.id ||
     request.id !== id ||
-    request.manifestDigest !== manifestDigest
+    request.manifestDigest !== manifestDigest ||
+    maintenanceOperationId(request, grant, result) !== operationId
   ) {
     throw new Error("The stored request no longer matches");
   }
-  return { request, result };
+  return { request, result, grant };
 }
 
-function authorizeRetry(layout, config, artifact, result, notBefore) {
-  const archive = plainPath(join(layout.control, "maintenance-history"));
-  mkdirSync(archive, { recursive: true });
+function authorizeMaintenance(
+  layout,
+  config,
+  artifact,
+  { result, grant },
+  notBefore,
+  ownerGeneration,
+) {
   const attempt = randomUUID();
-  writeJson(join(archive, `${artifact.id}-${attempt}.json`), result, true);
-  writeJson(objectPath(layout.approvals, artifact.id), {
-    installation: config.id,
-    id: artifact.id,
-    manifestDigest: artifact.manifestDigest,
-    attempt,
-    ...(notBefore && { notBefore }),
-  });
+  if (result) {
+    const archive = plainPath(join(layout.control, "maintenance-history"));
+    mkdirSync(archive, { recursive: true });
+    writeJson(join(archive, `${artifact.id}-${attempt}.json`), result, true);
+  }
+  writeJson(
+    objectPath(layout.approvals, artifact.id),
+    {
+      installation: config.id,
+      id: artifact.id,
+      manifestDigest: artifact.manifestDigest,
+      attempt,
+      ownerGeneration,
+      ...(notBefore && { notBefore }),
+    },
+    !grant,
+  );
   return { status: "authorized", attempt };
 }
 
@@ -1780,6 +1908,13 @@ async function startMaintenance(layout, config) {
   const initial = maintenanceSettings(layout, config);
   if (!initial) return;
   let changing = false;
+  const witness = {
+    installation: config.id,
+    pid: process.pid,
+    port: initial.port,
+    supervisorDigest: await hash(sourceFile),
+    startedAt: new Date().toISOString(),
+  };
   const server = createServer(
     { requestTimeout: 8_000, headersTimeout: 5_000 },
     async (request, response) => {
@@ -1836,19 +1971,16 @@ async function startMaintenance(layout, config) {
         try {
           const input = await maintenanceInput(request);
           const action = request.url.slice("/maintenance/".length);
-          const ownerStillAuthorized = () =>
-            maintenanceSettings(layout, config)?.credentialDigest === settings.credentialDigest;
-          if (!ownerStillAuthorized()) throw new Error("The owner credential changed");
-          const { request: stored, result } = matchingMaintenanceRequest(
-            layout,
-            config,
-            input,
-            action,
-          );
+          const ownerNow = maintenanceSettings(layout, config);
+          if (
+            ownerNow?.generation !== settings.generation ||
+            ownerNow.credentialDigest !== settings.credentialDigest
+          ) {
+            throw new Error("The owner credential changed");
+          }
+          const selected = matchingMaintenanceRequest(layout, config, input, action);
+          const { request: stored, result } = selected;
           if (request.url === "/maintenance/cancel") {
-            const grant = read(objectPath(layout.approvals, stored.id));
-            if (grant && !grant.notBefore)
-              throw new Error("Immediate authorization has already been issued");
             writeJson(
               objectPath(layout.results, stored.id),
               {
@@ -1874,9 +2006,14 @@ async function startMaintenance(layout, config) {
           }
           return json(
             200,
-            action === "retry"
-              ? authorizeRetry(layout, config, artifact, result, input.notBefore)
-              : submit(layout, config, "authorize", artifact, input.notBefore),
+            authorizeMaintenance(
+              layout,
+              config,
+              artifact,
+              selected,
+              input.notBefore,
+              settings.generation,
+            ),
           );
         } finally {
           changing = false;
@@ -1892,8 +2029,18 @@ async function startMaintenance(layout, config) {
   server.maxConnections = 16;
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(initial.port, "127.0.0.1", resolve);
+    server.listen(initial.port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
   });
+  server.on("error", () => server.close());
+  try {
+    writeJson(layout.maintenanceReady, witness);
+  } catch (error) {
+    server.close();
+    throw error;
+  }
   server.unref();
   return server;
 }
@@ -1959,16 +2106,24 @@ async function main([action, root, ...args]) {
           await sleep(2_000);
         }
       }
-      try {
-        await startMaintenance(layout, config);
-      } catch (error) {
-        console.error(
-          "Fieldwork owner maintenance could not bind its configured loopback port",
-          error.code ?? "configuration",
-        );
-      }
+      let maintenance;
+      let maintenanceRetryAt = 0;
+      let maintenanceError;
       let lastError;
       for (;;) {
+        if (!maintenance?.listening && Date.now() >= maintenanceRetryAt) {
+          maintenanceRetryAt = Date.now() + 15_000;
+          try {
+            maintenance = await startMaintenance(layout, config);
+            maintenanceError = undefined;
+          } catch (error) {
+            const detail = error.code ?? "configuration";
+            if (detail !== maintenanceError) {
+              console.error("Fieldwork owner maintenance listener unavailable:", detail);
+              maintenanceError = detail;
+            }
+          }
+        }
         try {
           publicStatus(layout, await step(layout, config));
           lastError = undefined;

@@ -220,7 +220,8 @@ and ports.
 The installed supervisor can expose a separate, loopback-only maintenance page. Enroll it once
 from an interactive Windows owner terminal with a reviewed supervisor artifact. Supply the SHA-256
 of the supervisor file from that artifact. The installer preserves the previous supervisor file
-and restarts the existing scheduled task. It leaves the app listener online.
+and restarts the existing scheduled task. It leaves the app listener online and checks that
+the exact installed supervisor owns the new loopback listener.
 
 ```powershell
 $root = Join-Path $env:LOCALAPPDATA 'FieldworkManagedHost'
@@ -232,14 +233,14 @@ Fieldwork pairing. Use a free loopback port and an unused private Tailscale HTTP
 authorization to configure the route, map only that new HTTPS port to the enrollment's loopback
 port. For the example above, use `tailscale serve --bg --https=8444 http://127.0.0.1:49320`.
 Keep the existing app route on its original port. A repeated owner enrollment rotates the
-maintenance credential. Keep the same origin and port for rotation. Restart the supervisor
+maintenance credential and invalidates phone grants that the worker has yet to claim.
+An activation already in its journal continues to a safe result. Restart the supervisor
 after changing the listen port.
 
 Save the maintenance URL on the owner device. Its request list remains available while the app
 host is offline. Open a request, compare its revision and manifest digest with the prepared
 release, then authorize immediately or choose an activation time. A request can be cancelled
-before authorization. A scheduled grant can be cancelled while the supervisor has yet to claim
-it. A failed attempt with a recorded rollback can be authorized again for the same sealed
+before authorization or after a grant while the supervisor has yet to claim it. A failed attempt with a recorded rollback can be authorized again for the same sealed
 artifact. The earlier outcome stays in the supervisor's maintenance history.
 
 Authorization binds the declared release tree to the request. The worker checks the sealed
@@ -247,7 +248,11 @@ files and internal dependency links before validation, and verifies the release 
 startup. Legacy artifacts can be used to recover the installed release. New phone approvals
 require a sealed manifest. The worker records validation, drain, activation, and rollback
 through the existing journal. Committed recovery opens the current database and release.
-A live listener with unverifiable ownership still requires the stale-readiness procedure.
+If the installed release fails to start and production ownership is demonstrably idle, the
+worker can validate and activate an explicitly approved replacement from the current database.
+It takes a fresh backup before starting the replacement. If the replacement fails before commit,
+the database is preserved and maintenance shows the failed attempt. A live listener with
+unverifiable ownership still requires the stale-readiness procedure.
 The maintenance credential controls this installation at the application layer. It shares
 the Windows account's filesystem boundary with the installed supervisor.
 

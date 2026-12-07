@@ -19,6 +19,7 @@ $control = Join-Path $root 'supervisor'
 $installed = Join-Path $control 'fieldwork-supervisor.mjs'
 $startup = Join-Path $root 'Start-FieldworkManaged.ps1'
 $journal = Join-Path $control 'journal.json'
+$ready = Join-Path $control 'owner-maintenance-ready.json'
 $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 
 function Confirm-OrdinaryPath([string]$Path) {
@@ -77,7 +78,27 @@ try {
     }
 } finally {
     if (Test-Path -LiteralPath $next) { Remove-Item -LiteralPath $next }
+    $startedAfter = [DateTimeOffset]::UtcNow
     if ((Get-ScheduledTask -TaskName $TaskName).State -ne 'Running') {
         Start-ScheduledTask -TaskName $TaskName
     }
 }
+
+$deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
+do {
+    $witness = if (Test-Path -LiteralPath $ready) {
+        Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json -DateKind String
+    }
+    if ($witness -and $witness.supervisorDigest -ieq $ExpectedSha256 -and
+        $witness.port -eq $MaintenancePort -and
+        [DateTimeOffset]::Parse($witness.startedAt) -ge $startedAfter -and
+        (Get-ScheduledTask -TaskName $TaskName).State -eq 'Running') {
+        $listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $MaintenancePort -State Listen -ErrorAction SilentlyContinue
+        if ($listener -and $listener.OwningProcess -eq $witness.pid) {
+            [pscustomobject]@{ MaintenancePort = $MaintenancePort; Supervisor = $ExpectedSha256; Status = 'listening' }
+            return
+        }
+    }
+    Start-Sleep -Milliseconds 500
+} while ([DateTimeOffset]::UtcNow -lt $deadline)
+throw "The scheduled supervisor did not prove its maintenance listener. Retained supervisor backup: $prior"

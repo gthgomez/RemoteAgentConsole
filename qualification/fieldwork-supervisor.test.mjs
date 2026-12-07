@@ -101,23 +101,41 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
   const endpoint = portReservation.address().port;
   await close(portReservation);
   const origin = "https://fixture.tail.test.ts.net:8444";
-  const config = { id: randomUUID(), productionPort: 49318, validationPort: 49319 };
+  const live = await reservePort();
+  const validation = await reservePort();
+  const config = {
+    id: randomUUID(),
+    data: join(root, "data"),
+    productionPort: live.address().port,
+    validationPort: validation.address().port,
+  };
+  mkdirSync(config.data);
+  await close(validation);
   const credential = randomBytes(32).toString("base64url");
-  write(library, `${readFileSync(supervisor, "utf8")}\nexport { dirs, startMaintenance };\n`);
-  const { dirs, startMaintenance, releaseArtifactTree } = await import(pathToFileURL(library).href);
+  const generation = randomUUID();
+  write(
+    library,
+    `${readFileSync(supervisor, "utf8")}\nexport { currentOwnerGrant, dirs, startMaintenance, step };\n`,
+  );
+  const { currentOwnerGrant, dirs, startMaintenance, step, releaseArtifactTree } = await import(
+    pathToFileURL(library).href
+  );
   const layout = dirs(root);
   mkdirSync(layout.approvals, { recursive: true });
   mkdirSync(layout.results, { recursive: true });
-  write(
-    layout.maintenance,
-    JSON.stringify({
-      schemaVersion: 1,
-      installation: config.id,
-      origin,
-      port: endpoint,
-      credentialDigest: createHash("sha256").update(credential).digest("hex"),
-    }),
-  );
+  const enroll = (token, generation) =>
+    write(
+      layout.maintenance,
+      JSON.stringify({
+        schemaVersion: 1,
+        installation: config.id,
+        origin,
+        port: endpoint,
+        generation,
+        credentialDigest: createHash("sha256").update(token).digest("hex"),
+      }),
+    );
+  enroll(credential, generation);
   write(
     layout.journal,
     JSON.stringify({
@@ -150,6 +168,15 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
   );
   const http = await startMaintenance(layout, config);
   try {
+    const witness = JSON.parse(readFileSync(layout.maintenanceReady, "utf8"));
+    assert.equal(witness.installation, config.id);
+    assert.equal(witness.pid, process.pid);
+    assert.equal(witness.port, endpoint);
+    assert.equal(
+      witness.supervisorDigest,
+      createHash("sha256").update(readFileSync(library)).digest("hex"),
+    );
+    await assert.rejects(startMaintenance(layout, config), { code: "EADDRINUSE" });
     const httpRequest = (path, { token, post, from = origin, host = new URL(origin).host } = {}) =>
       new Promise((resolve, reject) => {
         const req = httpRequestWithHost(
@@ -190,12 +217,16 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
     );
     const status = await (await httpRequest("/maintenance/status", { token: credential })).json();
     assert.equal(status.status.phase, "recovery-needed");
-    assert.deepEqual(status.requests, [
-      { revision: candidate, manifestDigest, state: "requested" },
-    ]);
+    const snapshot = async (token = credential) => {
+      const response = await httpRequest("/maintenance/status", { token });
+      assert.equal(response.status, 200);
+      return response.json().requests.find((entry) => entry.revision === candidate);
+    };
+    assert.equal(status.requests.length, 1);
     const post = {
       revision: candidate,
       manifestDigest,
+      operationId: status.requests[0].operationId,
       notBefore: new Date(Date.now() + 60_000).toISOString(),
     };
     assert.equal(
@@ -230,14 +261,27 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
       200,
     );
     const grant = JSON.parse(readFileSync(join(layout.approvals, `${candidate}.json`), "utf8"));
-    assert.deepEqual(grant, {
-      installation: config.id,
-      id: candidate,
-      manifestDigest,
-      notBefore: post.notBefore,
-    });
+    assert.match(grant.attempt, /^[a-f0-9-]{36}$/);
+    assert.equal(grant.installation, config.id);
+    assert.equal(grant.manifestDigest, manifestDigest);
+    assert.equal(grant.ownerGeneration, generation);
+    assert.equal(grant.notBefore, post.notBefore);
+    assert.equal((await snapshot()).state, "authorized");
+    assert.equal(currentOwnerGrant(layout, config, grant), true);
+    const rotated = randomBytes(32).toString("base64url");
+    enroll(rotated, randomUUID());
+    assert.equal(currentOwnerGrant(layout, config, grant), false);
+    assert.equal(currentOwnerGrant(layout, config, { installation: config.id }), true);
+    assert.equal((await httpRequest("/maintenance/status", { token: credential })).status, 401);
+    assert.equal((await snapshot(rotated)).state, "requested");
+    enroll(credential, generation);
     assert.equal(
       (await httpRequest("/maintenance/cancel", { token: credential, post })).status,
+      409,
+    );
+    const cancel = await snapshot();
+    assert.equal(
+      (await httpRequest("/maintenance/cancel", { token: credential, post: cancel })).status,
       200,
     );
     assert.equal(
@@ -255,18 +299,42 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
         revision: candidate,
         status: "rolled-back",
         validation: "failed",
+        attempt: grant.attempt,
       }),
     );
-    const retry = await httpRequest("/maintenance/retry", { token: credential, post });
+    const retryPost = await snapshot();
+    const retry = await httpRequest("/maintenance/retry", { token: credential, post: retryPost });
     assert.equal(retry.status, 200);
     const { attempt } = await retry.json();
     const archived = join(layout.control, "maintenance-history", `${candidate}-${attempt}.json`);
-    assert.equal(JSON.parse(readFileSync(archived, "utf8")).status, "rolled-back");
+    const firstReceipt = JSON.parse(readFileSync(archived, "utf8"));
+    assert.equal(firstReceipt.status, "rolled-back");
+    assert.equal((await snapshot()).state, "authorized");
+    write(resultPath, JSON.stringify({ ...firstReceipt, attempt }));
     assert.equal(
-      (await httpRequest("/maintenance/retry", { token: credential, post })).status,
+      (await httpRequest("/maintenance/retry", { token: credential, post: retryPost })).status,
       409,
     );
+    const available = await snapshot();
+    assert.equal(available.state, "rolled-back");
+    assert.equal(
+      (await httpRequest("/maintenance/retry", { token: credential, post: available })).status,
+      200,
+    );
+    // The current release is missing. An unrelated listener must block a
+    // replacement. Once it leaves, the same grant can reach candidate validation.
+    await assert.rejects(step(layout, config));
+    assert.equal(JSON.parse(readFileSync(layout.journal, "utf8")).pending, null);
+    assert.equal(live.listening, true);
+    await close(live);
+    await assert.rejects(step(layout, config), /no completed validation manifest/);
+    const failedValidation = JSON.parse(readFileSync(resultPath, "utf8"));
+    assert.equal(failedValidation.status, "rolled-back");
+    assert.equal(failedValidation.validation, "failed");
+    assert.notEqual(failedValidation.attempt, attempt);
+    assert.equal(JSON.parse(readFileSync(layout.journal, "utf8")).pending, null);
   } finally {
+    if (live.listening) await close(live);
     await close(http);
     const owned = realpathSync(root);
     assert.equal(dirname(owned), parent);
