@@ -87,11 +87,11 @@ try {
 $deadline = [DateTimeOffset]::UtcNow.AddSeconds(30)
 do {
     $witness = if (Test-Path -LiteralPath $ready) {
-        Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json -DateKind String
+        Get-Content -LiteralPath $ready -Raw | ConvertFrom-Json
     }
     if ($witness -and $witness.supervisorDigest -ieq $ExpectedSha256 -and
         $witness.port -eq $MaintenancePort -and
-        [DateTimeOffset]::Parse($witness.startedAt) -ge $startedAfter -and
+        ([DateTimeOffset]$witness.startedAt).ToUniversalTime() -ge $startedAfter -and
         (Get-ScheduledTask -TaskName $TaskName).State -eq 'Running') {
         $listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $MaintenancePort -State Listen -ErrorAction SilentlyContinue
         if ($listener -and $listener.OwningProcess -eq $witness.pid) {

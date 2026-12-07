@@ -657,8 +657,19 @@ async function invoke(artifact, action, data, localPort, hold, layout) {
   });
 }
 
+function requireOrdinarySqliteFiles(database) {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const path = plainPath(database + suffix);
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (info && (!info.isFile() || info.nlink !== 1)) {
+      throw new Error("Supervisor SQLite files must have one ordinary local name");
+    }
+  }
+}
+
 function databaseOwnerPath(data) {
   const database = plainPath(join(data, "host.sqlite"));
+  requireOrdinarySqliteFiles(database);
   const canonical = existsSync(database)
     ? realpathSync.native(database)
     : join(realpathSync.native(data), "host.sqlite");
@@ -714,6 +725,7 @@ async function stop(artifact, data, localPort, expectedRevision = artifact.id, e
 class OwnershipBusy extends Error {}
 
 function locked(path, awaitWork) {
+  requireOrdinarySqliteFiles(path);
   const lease = new DatabaseSync(plainPath(path));
   try {
     lease.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
@@ -747,6 +759,8 @@ function integrity(dbFile) {
 }
 
 async function makeBackup(dbFile, destination) {
+  requireOrdinarySqliteFiles(dbFile);
+  requireOrdinarySqliteFiles(destination);
   const database = new DatabaseSync(plainPath(dbFile), { readOnly: true });
   try {
     // SQLite may append internal suffixes to the pathname on Windows.
@@ -768,6 +782,8 @@ async function makeBackup(dbFile, destination) {
 }
 
 async function restore(dbFile, source, digest) {
+  requireOrdinarySqliteFiles(dbFile);
+  requireOrdinarySqliteFiles(source);
   if (!digestPattern.test(digest) || (await hash(source)) !== digest) {
     throw new Error("The rollback backup no longer matches its verified digest");
   }
@@ -1373,12 +1389,7 @@ async function step(layout, config, recovery = false) {
     if (state.adoption?.phase === "holding") {
       return blockLegacy(layout, config, state, String(error.message).slice(0, 300));
     }
-    if (
-      adoptionInProgress(state) ||
-      (state.pending && !state.pending.offlineRecovery) ||
-      state.pending?.phase === "committed"
-    )
-      throw error;
+    if (adoptionInProgress(state) || state.pending?.phase === "committed") throw error;
     currentError = error;
   }
   if (adoptionInProgress(state)) return bootstrapLegacy(layout, config, state, current);
@@ -1386,6 +1397,12 @@ async function step(layout, config, recovery = false) {
   const livePort = config.productionPort;
   const database = plainPath(join(data, "host.sqlite"));
   const ownDatabase = databaseOwnerPath(data);
+
+  if (currentError && state.pending && !state.pending.offlineRecovery) {
+    if (!(await quarantineOfflineMarker(data, livePort))) throw currentError;
+    state.pending.offlineRecovery = true;
+    save();
+  }
 
   if (!state.pending) {
     if (current) {
@@ -1566,16 +1583,11 @@ async function step(layout, config, recovery = false) {
   if (pending.phase !== "rolling-back") throw new Error("Unknown update phase");
   if (pending.failedPhase === "validating") {
     if (existsSync(join(isolated, "host.json"))) {
-      await stop(
-        current ?? (await boundRelease(layout, pending)),
-        isolated,
-        config.validationPort,
-        pending.id,
-      );
+      await stopFailedCandidate(isolated, config.validationPort);
     }
   }
   if (pending.failedPhase === "activating") {
-    await stop(current ?? (await boundRelease(layout, pending)), data, livePort, pending.id);
+    await stopFailedCandidate(data, livePort);
     await locked(ownDatabase, async () => {
       if (pending.offlineRecovery && (await listening(livePort))) {
         throw new Error("A listener appeared before the production restore");
@@ -1586,6 +1598,12 @@ async function step(layout, config, recovery = false) {
     save();
   }
   return restartPrior();
+
+  async function stopFailedCandidate(directory, localPort) {
+    if (await quarantineOfflineMarker(directory, localPort)) return;
+    const launcher = pending.offlineRecovery ? await boundRelease(layout, pending) : current;
+    await stop(launcher, directory, localPort, pending.id);
+  }
 
   async function restartPrior() {
     // A failed validation left the old host alone. If it had begun draining,
@@ -1754,7 +1772,8 @@ function maintenanceRequests(layout, config) {
 
   function priority(entry) {
     if (entry.revision === pending?.id) return 0;
-    return ["activated", "cancelled"].includes(entry.state) ? 2 : 1;
+    if (entry.state === "requested" || entry.state === "authorized") return 1;
+    return entry.state === "rolled-back" ? 2 : 3;
   }
 }
 
@@ -2062,8 +2081,11 @@ async function main([action, root, ...args]) {
   const config = configuration(layout);
   checkInstalled(layout);
   if (action === "status" && args.length === 0) return read(layout.status);
-  if (action === "maintenance-enroll" && args.length === 2)
-    return enrollMaintenance(layout, config, args[0], args[1]);
+  if (action === "maintenance-enroll" && args.length === 2) {
+    return locked(join(layout.control, "worker.sqlite"), () =>
+      enrollMaintenance(layout, config, args[0], args[1]),
+    );
+  }
   if ((action === "request" || action === "authorize") && args.length === 1) {
     if (action === "authorize" && (!process.stdin.isTTY || !process.stdout.isTTY)) {
       throw new Error("Authorize the exact Fieldwork release in an interactive owner terminal");

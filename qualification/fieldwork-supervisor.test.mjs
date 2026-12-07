@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -115,11 +116,10 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
   const generation = randomUUID();
   write(
     library,
-    `${readFileSync(supervisor, "utf8")}\nexport { currentOwnerGrant, dirs, startMaintenance, step };\n`,
+    `${readFileSync(supervisor, "utf8")}\nexport { currentOwnerGrant, dirs, makeBackup, startMaintenance, step };\n`,
   );
-  const { currentOwnerGrant, dirs, startMaintenance, step, releaseArtifactTree } = await import(
-    pathToFileURL(library).href
-  );
+  const { currentOwnerGrant, dirs, makeBackup, startMaintenance, step, releaseArtifactTree } =
+    await import(pathToFileURL(library).href);
   const layout = dirs(root);
   mkdirSync(layout.approvals, { recursive: true });
   mkdirSync(layout.results, { recursive: true });
@@ -332,6 +332,52 @@ test("owner maintenance binds scoped authorization to the exact sealed request w
     assert.equal(failedValidation.status, "rolled-back");
     assert.equal(failedValidation.validation, "failed");
     assert.notEqual(failedValidation.attempt, attempt);
+    const state = JSON.parse(readFileSync(layout.journal, "utf8"));
+    assert.equal(state.pending, null);
+
+    // Reproduce interruption after backup followed by loss of the candidate.
+    // There is no trusted prior launcher, but no process is using the database.
+    const database = join(config.data, "host.sqlite");
+    const persisted = new DatabaseSync(database);
+    persisted.exec("CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES('before');");
+    persisted.close();
+    const nonce = randomUUID();
+    mkdirSync(layout.backups, { recursive: true });
+    const snapshotPath = join(layout.backups, `${nonce}.sqlite`);
+    const protectedFile = join(root, "unrelated-protected-fixture");
+    write(protectedFile, "preserve the protected fixture");
+    linkSync(protectedFile, `${database}-wal`);
+    await assert.rejects(makeBackup(database, snapshotPath), /one ordinary local name/);
+    assert.equal(readFileSync(protectedFile, "utf8"), "preserve the protected fixture");
+    assert.equal(existsSync(snapshotPath), false);
+    unlinkSync(`${database}-wal`);
+    const backupDigest = await makeBackup(database, snapshotPath);
+    const partial = new DatabaseSync(database);
+    partial.exec("UPDATE retained SET value='candidate migration';");
+    partial.close();
+    unlinkSync(manifestPath);
+    write(
+      layout.journal,
+      JSON.stringify({
+        ...state,
+        pending: {
+          id: candidate,
+          manifestDigest,
+          prior: state.current,
+          phase: "activating",
+          validation: "passed",
+          nonce,
+          backupDigest,
+        },
+      }),
+    );
+    await assert.rejects(step(layout, config), /no completed validation manifest/);
+    const restored = new DatabaseSync(database, { readOnly: true });
+    try {
+      assert.equal(restored.prepare("SELECT value FROM retained").get().value, "before");
+    } finally {
+      restored.close();
+    }
     assert.equal(JSON.parse(readFileSync(layout.journal, "utf8")).pending, null);
   } finally {
     if (live.listening) await close(live);

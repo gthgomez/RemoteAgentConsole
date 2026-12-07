@@ -235,7 +235,8 @@ port. For the example above, use `tailscale serve --bg --https=8444 http://127.0
 Keep the existing app route on its original port. A repeated owner enrollment rotates the
 maintenance credential and invalidates phone grants that the worker has yet to claim.
 An activation already in its journal continues to a safe result. Restart the supervisor
-after changing the listen port.
+after changing the listen port. Use the installer for rotation so it can stop the supervisor before
+writing the new grant authority.
 
 Save the maintenance URL on the owner device. Its request list remains available while the app
 host is offline. Open a request, compare its revision and manifest digest with the prepared
@@ -253,6 +254,9 @@ worker can validate and activate an explicitly approved replacement from the cur
 It takes a fresh backup before starting the replacement. If the replacement fails before commit,
 the database is preserved and maintenance shows the failed attempt. A live listener with
 unverifiable ownership still requires the stale-readiness procedure.
+If files for the committed release are missing, restore that exact sealed release from a
+trusted copy at its original installation path and run `recover`. Preserve the current
+database. The pre-update backup predates work accepted after activation.
 The maintenance credential controls this installation at the application layer. It shares
 the Windows account's filesystem boundary with the installed supervisor.
 
