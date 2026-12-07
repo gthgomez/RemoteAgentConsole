@@ -145,10 +145,15 @@ test("the supervisor refuses a modified transitive artifact while preserving leg
   await assert.rejects(request(), { stderr: /artifact tree differs/ });
   rmSync(extra);
 
+  const alias = join(candidate.directory, "node_modules", "example");
+  const nested = join(candidate.directory, "node_modules", "nested-example");
+  symlinkSync(alias, nested, "junction");
+  await assert.rejects(request(), { stderr: /junction or symbolic link/ });
+  rmSync(nested);
+
   const external = join(workspace, "outside");
   mkdirSync(external);
   write(join(external, "index.cjs"), "// Outside resolved artifact");
-  const alias = join(candidate.directory, "node_modules", "example");
   rmSync(alias);
   symlinkSync(external, alias, "junction");
   await assert.rejects(request(), { stderr: /junction or symbolic link/ });

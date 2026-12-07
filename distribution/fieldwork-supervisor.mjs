@@ -173,8 +173,11 @@ export async function releaseArtifactTree(directory) {
     // Windows can return a drive path in the Win32 namespace form.
     const linkPath = /^\\\\\?\\[a-z]:[\\/]/i.test(raw) ? raw.slice(4) : raw;
     const target = resolve(dirname(diskPath), linkPath);
-    const targetRelative = relative(root, target).split(sep).join("/");
-    const dest = within(target, root) && records.get(key(targetRelative));
+    const recordAt = (path) =>
+      within(path, root) && records.get(key(relative(root, path).split(sep).join("/")));
+    // The junction's stored path can use an ordinary DOS alias while native
+    // realpath reports its long name. Only ordinary paths may be canonicalized.
+    const dest = recordAt(target) || recordAt(realpathSync.native(plainPath(target)));
     if (
       !dest ||
       dest[1] === "link" ||
