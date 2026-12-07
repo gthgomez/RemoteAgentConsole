@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { cloudRepositorySchema } from "@remote-agent-console/contracts";
 import { PairingAuthService } from "./auth/device-auth.js";
 import { createCommandCloud } from "./command-cloud.js";
-import { acquireHostDatabase } from "./host-database-owner.js";
+import { acquireHostDatabase, assertHostDatabaseFiles } from "./host-database-owner.js";
 import { resolveHostLaunch } from "./host-launch-config.js";
 import type { HostAdmission, HostProject } from "./index.js";
 import { createHostApp } from "./index.js";
@@ -63,6 +63,7 @@ const launch = resolveHostLaunch(
   fileURLToPath(new URL("../../../", import.meta.url)),
 );
 const { databasePath, controlDirectory, port: portValue, revision, updateStatusPath } = launch;
+assertHostDatabaseFiles(databasePath);
 const readyFile = controlDirectory && join(controlDirectory, "host.json");
 const readinessCollision =
   "Fieldwork readiness already exists. Recover its owner before starting another listener";

@@ -98,7 +98,17 @@ export function SessionWorkspace({
   const cloudRequestKey = `rac-cloud-request:${id}`;
   const localRequestKey = `rac-local-request:${id}`;
   const [
-    { session, activity, permissions, announcement, work, outcome, lastEventAt, finishedTurns },
+    {
+      session,
+      activity,
+      permissions,
+      auditPermissions,
+      announcement,
+      work,
+      outcome,
+      lastEventAt,
+      finishedTurns,
+    },
     setConversation,
   ] = useState(() => emptyConversation(initial));
   const [hiddenPermissionId, setHiddenPermissionId] = useState("");
@@ -550,7 +560,11 @@ export function SessionWorkspace({
       {activity.length > 0 && (
         <section className="inspector-section" aria-label="Export conversation">
           <h3>Export conversation</h3>
-          <ConversationExport activity={activity} configuration={reviewConfiguration} />
+          <ConversationExport
+            activity={activity}
+            approvals={auditPermissions}
+            configuration={reviewConfiguration}
+          />
         </section>
       )}
     </>

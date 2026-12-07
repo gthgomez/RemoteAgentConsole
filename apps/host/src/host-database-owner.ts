@@ -1,6 +1,20 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import Database from "better-sqlite3";
+
+const sqliteSuffixes = ["", "-wal", "-shm", "-journal"];
+
+export function assertHostDatabaseFiles(path: string) {
+  if (path === ":memory:") return;
+  for (const database of [path, `${path}.owner.sqlite`]) {
+    for (const suffix of sqliteSuffixes) {
+      const stat = lstatSync(database + suffix, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1)) {
+        throw new Error("Fieldwork SQLite files must be ordinary files with one name");
+      }
+    }
+  }
+}
 
 export function acquireHostDatabase(path: string): () => void {
   if (path === ":memory:") return () => {};

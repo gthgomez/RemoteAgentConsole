@@ -111,6 +111,36 @@ async function openFixture(page: Page, completed = true) {
   ).toBeVisible();
 }
 
+test("previews a structured engineering audit without exporting prompts or local identifiers", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 412, height: 915 });
+  await openFixture(page);
+  await page.getByRole("button", { name: "Session details", exact: true }).click();
+  await page.getByRole("button", { name: "Preview engineering audit" }).click();
+  const dialog = page.getByRole("dialog", { name: "Engineering audit", exact: true });
+  const preview = dialog.getByRole("textbox", { name: "Audit preview" });
+  const text = await preview.inputValue();
+  expect(text).not.toContain("synthetic-private-credential");
+  expect(text).not.toContain("review-fixture");
+  const document = JSON.parse(text);
+  expect(document.kind).toBe("fieldwork-engineering-audit");
+  expect(document.evidence).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        source: "recorded-runtime-event",
+        status: "failed",
+        details: expect.objectContaining({ exitCode: 1 }),
+      }),
+    ]),
+  );
+  await dialog.getByRole("checkbox", { name: "Include local identifiers" }).check();
+  await expect(preview).toHaveValue(/review-fixture/);
+  const download = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "Download audit", exact: true }).click();
+  expect((await download).suggestedFilename()).toBe("fieldwork-engineering-audit.json");
+});
+
 test("labels imported responses without outcomes and keeps keyboard search focused", async ({
   page,
 }) => {

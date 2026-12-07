@@ -33,6 +33,14 @@ export type Activity =
     };
 
 type ActivePermission = Permission & { requestedAt: string };
+export type AuditPermission = {
+  kind: "permission.requested" | "permission.resolved" | "permission.expired";
+  timestamp: string;
+  permissionId: string;
+  title?: string;
+  optionId?: string;
+  turnId?: string;
+};
 
 type Work = {
   turnId: string;
@@ -45,6 +53,7 @@ export type Conversation = {
   session?: SessionSummary;
   activity: Activity[];
   permissions: ActivePermission[];
+  auditPermissions: AuditPermission[];
   work: Work | undefined;
   finishedTurns: ReadonlySet<string>;
   outcome: "complete" | "error" | "interrupted" | undefined;
@@ -59,6 +68,7 @@ export function emptyConversation(session?: SessionSummary): Conversation {
     ...(session && { session }),
     activity: [],
     permissions: [],
+    auditPermissions: [],
     work: session?.activeTurnId ? newWork(session.activeTurnId) : undefined,
     finishedTurns: new Set(),
     outcome: undefined,
@@ -177,6 +187,26 @@ export function durationBetween(start: string | undefined, end: string | undefin
 
 export function applyEvent(previous: Conversation, event: EventEnvelope): Conversation {
   const state = { ...previous, lastEventAt: event.timestamp };
+  if (
+    event.eventType === "permission.requested" ||
+    event.eventType === "permission.expired" ||
+    event.eventType === "permission.resolved"
+  ) {
+    const { permissionId } = event.payload;
+    state.auditPermissions = [
+      ...state.auditPermissions.slice(-511),
+      {
+        kind: event.eventType,
+        timestamp: event.timestamp,
+        permissionId,
+        ...(event.eventType === "permission.requested" && {
+          title: event.payload.title,
+          turnId: event.payload.turnId,
+        }),
+        ...(event.eventType === "permission.resolved" && { optionId: event.payload.optionId }),
+      },
+    ];
+  }
   switch (event.eventType) {
     case "cloud.updated": {
       if (!state.session?.cloud) return state;
