@@ -148,7 +148,7 @@ test("the supervisor refuses a modified transitive artifact while preserving leg
   const alias = join(candidate.directory, "node_modules", "example");
   const nested = join(candidate.directory, "node_modules", "nested-example");
   symlinkSync(alias, nested, "junction");
-  await assert.rejects(request(), { stderr: /junction or symbolic link/ });
+  await assert.rejects(request(), { stderr: /junctions? or symbolic links?/ });
   rmSync(nested);
 
   const external = join(workspace, "outside");
