@@ -226,10 +226,12 @@ export class HostClient {
     );
   }
 
-  async getUsage(refresh = false): Promise<UsageOverview> {
-    return usageOverviewSchema.parse(
-      await this.request<unknown>(refresh ? "/api/v1/usage?refresh=1" : "/api/v1/usage"),
-    );
+  async getUsage(refresh = false, includeActivity = false): Promise<UsageOverview> {
+    const query = new URLSearchParams();
+    if (refresh) query.set("refresh", "1");
+    if (includeActivity) query.set("activity", "1");
+    const path = query.size ? `/api/v1/usage?${query.toString()}` : "/api/v1/usage";
+    return usageOverviewSchema.parse(await this.request<unknown>(path));
   }
 
   async getRuntimes(): Promise<RuntimeSummary[]> {

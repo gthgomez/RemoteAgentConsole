@@ -3,6 +3,7 @@ import type {
   ChangeSessionControl,
   CodexExecutionSettings,
   EventEnvelope,
+  LocalUsageActivity,
   NativeSessionSummary,
   RuntimeSummary,
   SessionControls,
@@ -39,6 +40,7 @@ export interface RuntimeSessionPort {
 export interface RuntimeSupervisorPort {
   runtimes(): readonly RuntimeSummary[] | Promise<readonly RuntimeSummary[]>;
   readAccountUsage?(runtimeId: string, refresh: boolean): Promise<AccountUsage | undefined>;
+  readUsageActivity?(runtimeId: string): Promise<LocalUsageActivity | undefined>;
   updateProjects?(projects: readonly HostProject[]): void;
   close?(): Promise<void>;
   listNativeSessions?(input: {
