@@ -7,6 +7,7 @@ import type {
   RuntimeAdapter,
   RuntimeSession,
 } from "@remote-agent-console/runtime-core";
+import { withoutFieldworkEnvironment } from "./fieldwork-environment.js";
 import type { HostProject } from "./index.js";
 import type { RuntimeEvent, RuntimeSessionPort, RuntimeSupervisorPort } from "./ports.js";
 
@@ -37,6 +38,7 @@ export function createFakeRuntimeSupervisor(
     displayName: "Fake ACP",
     command: process.execPath,
     args: [require.resolve("@remote-agent-console/testkit")],
+    env: withoutFieldworkEnvironment(process.env),
     projects: Object.fromEntries(options.projects.map((project) => [project.id, project.path])),
   });
   const sessions = new Set<RuntimeSessionPort & { close(): Promise<void> }>();
@@ -70,9 +72,10 @@ export function createFakeRuntimeSupervisor(
       const runtimePermissionIds = new Map<string, string>();
       const toHostEvent = (event: AcpRuntimeEvent): RuntimeEvent => {
         switch (event.type) {
+          case "message.user":
           case "message.delta":
             return {
-              eventType: "message.delta",
+              eventType: event.type,
               payload: { turnId: hostTurnId ?? event.turnId, text: event.text },
             };
           case "tool.updated":
@@ -96,6 +99,13 @@ export function createFakeRuntimeSupervisor(
                 title: event.title,
                 options: event.options.map((option) => ({ ...option })),
               },
+            };
+          }
+          case "permission.expired": {
+            runtimePermissionIds.delete(event.permissionId);
+            return {
+              eventType: "permission.expired",
+              payload: { permissionId: `${input.sessionId}:${event.permissionId}` },
             };
           }
           case "permission.resolved": {

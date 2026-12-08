@@ -1,0 +1,1445 @@
+import type {
+  ProjectSummary,
+  RuntimeSummary,
+  SessionSummary,
+} from "@remote-agent-console/client-sdk";
+import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
+import {
+  type CloudSettings,
+  cloudIsWorking,
+  cloudPromptLimit,
+} from "@remote-agent-console/contracts";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { ActivityIndicator, type ActivityPhase, Elapsed } from "./activity-motion";
+import {
+  SessionOrganization,
+  type SessionOrganizing,
+  useWideLayout,
+  WorkspaceSheet,
+} from "./adaptive-navigation";
+import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
+import { CloudExecutionStatus, CloudSessionDetails, CloudSettingsButton } from "./cloud-ui";
+import { ActivityItem } from "./conversation";
+import type { ReviewConfiguration } from "./conversation-data";
+import { ConversationExport, CopyText, ResponseActions } from "./conversation-export";
+import { type ObservedExecutionMode, type ObservedModel, SessionTools } from "./session-tools";
+import {
+  applyEvent,
+  changeStatus,
+  emptyConversation,
+  settlePermission,
+  unavailableStates,
+} from "./transcript";
+import {
+  client,
+  draftText,
+  errorMessage,
+  legacyPrompt,
+  projectName,
+  RuntimeMark,
+  saveDraft,
+  saveText,
+  statusText,
+  storageText,
+  useModalFocus,
+} from "./workspace";
+
+type PendingPrompt = { requestId: string; text: string };
+
+function readPendingPrompt(key: string): PendingPrompt | null {
+  try {
+    const value = JSON.parse(storageText(key)) as Partial<PendingPrompt> | null;
+    if (typeof value?.requestId === "string" && typeof value.text === "string")
+      return { requestId: value.requestId, text: value.text };
+  } catch {}
+  return null;
+}
+
+export function SessionWorkspace({
+  id,
+  initial,
+  projects,
+  runtimes,
+  settings,
+  systemScheme,
+  onBack,
+  navigation,
+  modalOpen,
+  concurrentLocalSessions,
+  preference,
+  onOrganize,
+}: {
+  id: string;
+  initial?: SessionSummary | undefined;
+  projects: ProjectSummary[];
+  runtimes: RuntimeSummary[];
+  settings: AppearanceSettings;
+  systemScheme: "light" | "dark";
+  onBack(): void;
+  navigation(onClose: () => void): ReactNode;
+  modalOpen: boolean;
+  concurrentLocalSessions: SessionSummary[];
+  preference?: SessionOrganizing | undefined;
+  onOrganize(value: SessionOrganizing): boolean;
+}) {
+  const draftKey = `rac-draft:${id}`;
+  const lastPromptKey = `rac-last-prompt:${id}`;
+  const readingKey = `rac-reading:${id}`;
+  const savedReading = useRef(Number(storageText(readingKey)) || 0);
+  const restoreReading = useRef(savedReading.current);
+  const cloudRequestKey = `rac-cloud-request:${id}`;
+  const localRequestKey = `rac-local-request:${id}`;
+  const [
+    {
+      session,
+      activity,
+      permissions,
+      auditPermissions,
+      announcement,
+      work,
+      outcome,
+      lastEventAt,
+      finishedTurns,
+    },
+    setConversation,
+  ] = useState(() => emptyConversation(initial));
+  const [hiddenPermissionId, setHiddenPermissionId] = useState("");
+  const [prompt, setPrompt] = useState(() => draftText(draftKey));
+  const [sentPrompt, setSentPrompt] = useState(
+    () => storageText(lastPromptKey) || legacyPrompt(id),
+  );
+  const [connected, setConnected] = useState(false);
+  const [replayReady, setReplayReady] = useState(false);
+  const [reachable, setReachable] = useState(Boolean(initial));
+  const [error, setError] = useState("");
+  const [observedMode, setObservedMode] = useState<ObservedExecutionMode>();
+  const modeLabel = observedMode?.label;
+  const [selectedModel, setSelectedModel] = useState<ObservedModel>();
+  const [pendingPrompt, setPendingPrompt] = useState(
+    () => readPendingPrompt(localRequestKey) ?? readPendingPrompt(cloudRequestKey),
+  );
+  const [receiptNeedsReview, setReceiptNeedsReview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const configuration = useRef<{
+    revision?: string | undefined;
+    modeRevision?: number | undefined;
+  }>({});
+  const settingPending = useRef(false);
+  const [configurationPending, setConfigurationPending] = useState(false);
+  const [configurationRefreshKey, setConfigurationRefreshKey] = useState(0);
+  const onConfigurationPending = useCallback((pending: boolean) => {
+    settingPending.current = pending;
+    setConfigurationPending(pending);
+  }, []);
+  const onConfigurationRevision = useCallback(
+    (revision: string | undefined, modeRevision: number | undefined) => {
+      configuration.current = { revision, modeRevision };
+    },
+    [],
+  );
+  const [refresh, setRefresh] = useState(0);
+  const [followStream, setFollowStream] = useState(() => !restoreReading.current);
+  const [navigationOpen, setNavigationOpen] = useState(false);
+  const [navigationCollapsed, setNavigationCollapsed] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (searchOpen) searchField.current?.focus({ preventScroll: true });
+  }, [searchOpen]);
+  const [search, setSearch] = useState("");
+  const [searchIndex, setSearchIndex] = useState(-1);
+  const workspace = useRef<HTMLElement>(null);
+  const latestResponseIds = useMemo(() => {
+    const latest = new Map<string, string>();
+    for (const item of activity) {
+      if (item.kind !== "message") continue;
+      const key = item.turnId ? JSON.stringify([item.turnId, item.messageId]) : item.id;
+      latest.set(key, item.id);
+    }
+    return new Set(latest.values());
+  }, [activity]);
+  const desktopNavigation = useWideLayout("(min-width: 900px)");
+  const desktopInspector = useWideLayout("(min-width: 1180px)");
+  const searchResults = useMemo(() => {
+    const term = search.trim().toLocaleLowerCase();
+    return term ? activity.filter((item) => item.text.toLocaleLowerCase().includes(term)) : [];
+  }, [activity, search]);
+  const activityRows = useMemo(() => {
+    return activity.reduce<{ items: typeof activity; group: boolean }[]>((rows, item) => {
+      const group =
+        settings.detail === "compact" && item.kind === "tool" && item.status === "completed";
+      const last = rows.at(-1);
+      if (group && last?.group && last.items[0]?.turnId === item.turnId) last.items.push(item);
+      else rows.push({ items: [item], group });
+      return rows;
+    }, []);
+  }, [activity, settings.detail]);
+  const transcript = useRef<HTMLElement>(null);
+  const transcriptContent = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const submittingPrompt = useRef(false);
+  const [cloudHistorySequence, setCloudHistorySequence] = useState(0);
+  const cloud = session?.cloud;
+  const permission = permissions[0];
+  const showApproval = Boolean(
+    !cloud &&
+      replayReady &&
+      permission &&
+      permission.permissionId !== hiddenPermissionId &&
+      session?.status !== "stopping",
+  );
+  useLayoutEffect(() => {
+    if (showApproval) {
+      workspace.current?.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((item) => {
+        item.close();
+      });
+    }
+  }, [showApproval]);
+  useModalFocus(showApproval, dialog);
+  useEffect(() => {
+    if (showApproval) {
+      setInspectorOpen(false);
+      setNavigationOpen(false);
+    }
+  }, [showApproval]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry replaces the session snapshot and event subscription.
+  useEffect(() => {
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    let lastSequence = 0;
+    setCloudHistorySequence(0);
+    let hasReplayBoundary = false;
+    setConnected(false);
+    setReplayReady(false);
+    setHiddenPermissionId("");
+    void client
+      .getSession(id)
+      .then((value) => {
+        if (!active) return;
+        setConversation(emptyConversation(value));
+        setReachable(true);
+        unsubscribe = client.subscribe(id, {
+          onEvent(event) {
+            if (!active || event.sequence <= lastSequence) return;
+            lastSequence = event.sequence;
+            if (event.eventType === "cloud.updated") setCloudHistorySequence(event.sequence);
+            setConversation((current) => applyEvent(current, event));
+          },
+          onOpen: (hasBoundary) => {
+            if (!active) return;
+            hasReplayBoundary = hasBoundary;
+            setConnected(true);
+            setReplayReady(true);
+          },
+          onReplay: () => {
+            hasReplayBoundary = true;
+            if (active) setReplayReady(false);
+          },
+          async onHistoryGap(kind) {
+            if (!active) return;
+            setConnected(false);
+            setReplayReady(false);
+            const current = await client.getSession(id);
+            if (!active) return;
+            if (kind === "restored") {
+              lastSequence = 0;
+              setCloudHistorySequence(0);
+              setConversation({
+                ...emptyConversation(current),
+                announcement: "Session history was restored. Replaying retained activity.",
+              });
+              return;
+            }
+            const marker = {
+              id: `gap-${lastSequence}`,
+              kind: "notice" as const,
+              text: "Some activity expired while reconnecting.",
+            };
+            setConversation((previous) => ({
+              ...emptyConversation(current),
+              activity:
+                previous.activity.at(-1)?.id === marker.id
+                  ? previous.activity
+                  : [...previous.activity, marker],
+              finishedTurns: previous.finishedTurns,
+              announcement: "Part of the session history expired while reconnecting.",
+            }));
+          },
+          onReconnect: () => {
+            if (!active) return;
+            setConnected(false);
+            if (hasReplayBoundary) setReplayReady(false);
+          },
+        });
+      })
+      .catch((reason) => {
+        if (!active) return;
+        setReachable(false);
+        setError(errorMessage(reason, "Could not load session"));
+      });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [id, refresh]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: New transcript content changes the scroll extent.
+  useLayoutEffect(() => {
+    const node = transcript.current;
+    if (!node || showApproval) return;
+    if (followStream) node.scrollTop = node.scrollHeight;
+    else if (restoreReading.current && replayReady) {
+      node.scrollTop = restoreReading.current;
+      restoreReading.current = 0;
+    }
+  }, [activity, sentPrompt, followStream, replayReady, showApproval, connected, error]);
+
+  useEffect(() => {
+    const persist = () =>
+      saveText(readingKey, savedReading.current ? String(savedReading.current) : "");
+    window.addEventListener("pagehide", persist);
+    return () => {
+      window.removeEventListener("pagehide", persist);
+      persist();
+    };
+  }, [readingKey]);
+
+  useEffect(() => {
+    const node = transcript.current;
+    if (!node || !followStream) return;
+    const observer = new ResizeObserver(() => {
+      node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    if (transcriptContent.current) observer.observe(transcriptContent.current);
+    return () => observer.disconnect();
+  }, [followStream]);
+
+  const runtime = runtimes.find((item) => item.id === session?.runtimeId);
+  const theme = presentation(settings, systemScheme, runtime, session?.runtimeId);
+  const agent = session ? runtimeName(session.runtimeId, runtime) : "Agent";
+  const name =
+    cloud?.repository ??
+    (session
+      ? projectName(session.projectId, projects, initial?.projectDisplayName)
+      : "Loading session");
+  const stopped = Boolean(session && !cloud && unavailableStates.has(session.status));
+  const activeTurn = session?.activeTurnId;
+  const interrupted = session?.status === "failed" && outcome === "interrupted";
+  const cloudWorking = cloud && cloudIsWorking(cloud.state);
+  const canControlCloud = Boolean(cloud && connected && replayReady && !busy);
+  const canCheckPrompt = cloud ? canControlCloud : connected && reachable && replayReady && !busy;
+  const canClearLocalCheck =
+    !cloud && pendingPrompt && receiptNeedsReview && canCheckPrompt && !activeTurn;
+  const cloudDeliveryUnconfirmed = Boolean(cloud?.deliveryUnconfirmed || pendingPrompt);
+  const canClearCloudCheck =
+    receiptNeedsReview &&
+    pendingPrompt &&
+    canControlCloud &&
+    !cloudWorking &&
+    !cloud?.deliveryUnconfirmed &&
+    cloud?.state !== "unknown" &&
+    !activeTurn;
+  const runningTools = work?.runningTools.size ?? 0;
+  let phase: ActivityPhase | undefined;
+  if (!cloud && connected && !stopped && activeTurn) {
+    if (session.status === "stopping") phase = "stopping";
+    else if (session.status === "waiting_permission") phase = "approval";
+    else if (session.status === "waiting_input") phase = "input";
+    else if (runningTools) phase = "tools";
+    else phase = work?.streaming ? "streaming" : "waiting";
+  }
+  const activeToolClock = phase === "tools" ? work?.runningTools.values().next().value : undefined;
+  const animatedTool = theme.motion.animatedTools ? activeToolClock : undefined;
+  const canCancel = Boolean(
+    !cloud && activeTurn && (runtime?.capabilities?.interaction.cancel ?? true),
+  );
+  const canSend = Boolean(
+    session &&
+      reachable &&
+      !configurationPending &&
+      !activeTurn &&
+      !stopped &&
+      (!cloud ||
+        (canControlCloud &&
+          !cloudWorking &&
+          !cloudDeliveryUnconfirmed &&
+          cloud.state !== "unknown" &&
+          cloud.state !== "expired")),
+  );
+  const showLegacyPrompt = sentPrompt && !activity.some((item) => item.kind === "prompt");
+  const visibleTitle =
+    preference?.name || session?.title || sentPrompt.trim().slice(0, 120) || name;
+  const reviewConfiguration: ReviewConfiguration = {
+    harness: agent,
+    environment: cloud ? "Cloud" : "Local",
+    identifiers: [id, session?.machineId ?? "", session?.nativeSessionId ?? "", name],
+  };
+  const sharedDirectory =
+    !cloud &&
+    Boolean(activeTurn) &&
+    Boolean(
+      session &&
+        concurrentLocalSessions.some(
+          (other) =>
+            other.id !== id &&
+            other.projectId === session.projectId &&
+            !other.cloud &&
+            other.activeTurnId,
+        ),
+    );
+
+  function goToActivity(activityId: string, focus = true) {
+    const items = transcript.current?.querySelectorAll<HTMLElement>("[data-activity-id]");
+    const row = Array.from(items ?? []).find((item) => item.dataset.activityId === activityId);
+    if (!row) return;
+    if (row.parentElement instanceof HTMLDetailsElement) row.parentElement.open = true;
+    setFollowStream(false);
+    row.scrollIntoView({ block: "nearest" });
+    if (focus) row.focus({ preventScroll: true });
+  }
+
+  function moveSearch(step: number) {
+    if (!searchResults.length) return;
+    const next =
+      searchIndex < 0
+        ? step > 0
+          ? 0
+          : searchResults.length - 1
+        : (searchIndex + step + searchResults.length) % searchResults.length;
+    setSearchIndex(next);
+    const item = searchResults[next];
+    if (item) goToActivity(item.id, false);
+  }
+
+  const latestError = activity
+    .filter((item) => item.kind === "error" || item.kind === "interrupted")
+    .at(-1);
+  const responseStates = useMemo(
+    () =>
+      new Map(
+        activity.flatMap((item) =>
+          item.turnId &&
+          (item.kind === "complete" || item.kind === "error" || item.kind === "interrupted")
+            ? [[item.turnId, item.kind === "complete" ? "complete" : "partial"] as const]
+            : [],
+        ),
+      ),
+    [activity],
+  );
+  const inspectorContent = (
+    <>
+      <header className="adaptive-panel-header">
+        <h2>Session details</h2>
+        <button
+          type="button"
+          className="quiet-action"
+          aria-label="Close session details"
+          onClick={() => setInspectorOpen(false)}
+        >
+          ×
+        </button>
+      </header>
+      <section className="inspector-section" aria-label="Session and workspace">
+        <h3>Session and workspace</h3>
+        <dl>
+          <dt>Harness</dt>
+          <dd>{agent}</dd>
+          <dt>Environment</dt>
+          <dd>{cloud ? "Command Code Cloud" : "Local"}</dd>
+          {session && (
+            <>
+              <dt>Project</dt>
+              <dd>{name}</dd>
+              <dt>Host</dt>
+              <dd>{session.machineId}</dd>
+            </>
+          )}
+          {cloud && (
+            <>
+              <dt>Base branch</dt>
+              <dd>{cloud.baseBranch}</dd>
+            </>
+          )}
+          <dt>Connection</dt>
+          <dd>{connected ? "Live" : "Reconnecting"}</dd>
+        </dl>
+        {sharedDirectory && (
+          <p className="field-help">
+            Another active local session uses this project. Both can affect the same files.
+          </p>
+        )}
+      </section>
+      <section className="inspector-section" aria-label="Runtime configuration">
+        <h3>Runtime configuration</h3>
+        <dl>
+          {modeLabel && (
+            <>
+              <dt>{session?.runtimeId === "codex" ? "Effective permissions" : "Native mode"}</dt>
+              <dd>{modeLabel}</dd>
+            </>
+          )}
+          {selectedModel && (
+            <>
+              <dt>
+                {selectedModel.state === "unconfirmed"
+                  ? "Model · unconfirmed"
+                  : selectedModel.state === "runtime"
+                    ? "Runtime model"
+                    : "Model for next prompt"}
+              </dt>
+              <dd>
+                {selectedModel.label}
+                {selectedModel.effort && ` · ${selectedModel.effort}`}
+              </dd>
+            </>
+          )}
+        </dl>
+        {!modeLabel && !selectedModel && (
+          <p className="field-help">Configuration has not been reported.</p>
+        )}
+      </section>
+      {(lastEventAt || session?.nativeSessionId) && (
+        <details className="inspector-section inspector-technical">
+          <summary>Technical details</summary>
+          <dl>
+            {lastEventAt && (
+              <>
+                <dt>Last event</dt>
+                <dd>
+                  <time dateTime={lastEventAt}>{new Date(lastEventAt).toLocaleString()}</time>
+                </dd>
+              </>
+            )}
+            {session?.nativeSessionId && (
+              <>
+                <dt>Native session</dt>
+                <dd className="break-anywhere">{session.nativeSessionId}</dd>
+              </>
+            )}
+          </dl>
+          {!cloud && (
+            <button
+              type="button"
+              className="quiet-action"
+              disabled={!connected || busy || Boolean(activeTurn) || stopped}
+              onClick={() => void disconnect()}
+            >
+              Disconnect session
+            </button>
+          )}
+        </details>
+      )}
+      <section className="inspector-section" aria-label="Recorded outcomes">
+        <h3>Recorded outcomes</h3>
+        <p>
+          {finishedTurns.size} settled {finishedTurns.size === 1 ? "turn" : "turns"}
+        </p>
+        <p>
+          {activity.filter((item) => item.kind === "tool" && item.status === "failed").length}{" "}
+          failed tool calls
+        </p>
+        {activity.some((item) => item.kind === "tool" && item.details?.changedFileCount) && (
+          <p>Reported edits are available in expanded tool rows.</p>
+        )}
+        <p className="field-help">Independent verification is unavailable in the session record.</p>
+      </section>
+      {session && <SessionOrganization preference={preference} onChange={onOrganize} />}
+      {activity.length > 0 && (
+        <section className="inspector-section" aria-label="Export conversation">
+          <h3>Export conversation</h3>
+          <ConversationExport
+            activity={activity}
+            approvals={auditPermissions}
+            configuration={reviewConfiguration}
+          />
+        </section>
+      )}
+    </>
+  );
+
+  function savePromptRequest(value: PendingPrompt | null, expectedRequestId?: string) {
+    const key = cloud ? cloudRequestKey : localRequestKey;
+    const saved = readPendingPrompt(key);
+    if (expectedRequestId && saved && saved.requestId !== expectedRequestId) {
+      setPendingPrompt(saved);
+      setReceiptNeedsReview(false);
+      return false;
+    }
+    saveText(key, value ? JSON.stringify(value) : "");
+    if (value && readPendingPrompt(key)?.requestId !== value.requestId) return false;
+    setPendingPrompt(value);
+    setReceiptNeedsReview(false);
+    return true;
+  }
+
+  function applyCloudSnapshot(snapshot: SessionSummary) {
+    setConversation((current) =>
+      snapshot.id === id &&
+      snapshot.cloud &&
+      (!current.session || snapshot.updatedAt >= current.session.updatedAt)
+        ? { ...current, session: snapshot }
+        : current,
+    );
+  }
+
+  async function send() {
+    const pending = pendingPrompt;
+    const text = pending?.text ?? prompt.trim();
+    if (
+      !text ||
+      submittingPrompt.current ||
+      busy ||
+      (pending ? !canCheckPrompt : !canSend || settingPending.current)
+    )
+      return;
+    const requestId = pending?.requestId ?? makeRequestId();
+    if (!pending && !savePromptRequest({ requestId, text })) {
+      setError("Fieldwork could not save this submission in the browser. Check browser storage.");
+      return;
+    }
+    submittingPrompt.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await client.sendPrompt(
+        id,
+        {
+          requestId,
+          text,
+          ...(pending && { reconcileOnly: true as const }),
+        },
+        configuration.current.modeRevision,
+        configuration.current.revision,
+      );
+      savePromptRequest(null, requestId);
+      setSentPrompt(text);
+      saveText(lastPromptKey, text);
+      if (draftText(draftKey).trim() === text) saveDraft(draftKey, "");
+      setPrompt((value) => (value.trim() === text ? "" : value));
+    } catch (reason) {
+      const missing =
+        reason instanceof HostApiError &&
+        (reason.code === "cloud_receipt_missing" || reason.code === "prompt_receipt_missing");
+      const uncertainCloudReceipt =
+        cloud && reason instanceof HostApiError && reason.code === "cloud_outcome_unknown";
+      if (pending && (missing || uncertainCloudReceipt)) setReceiptNeedsReview(true);
+      const declined =
+        reason instanceof HostApiError &&
+        reason.status > 0 &&
+        (reason.status < 500 ||
+          ["cloud_rejected", "host_draining", "activation_pending"].includes(reason.code ?? "")) &&
+        reason.code !== "cloud_pending" &&
+        reason.code !== "idempotency_conflict" &&
+        !missing;
+      if (
+        reason instanceof HostApiError &&
+        ["stale_configuration", "settings_changed", "settings_unconfirmed"].includes(
+          reason.code ?? "",
+        )
+      ) {
+        setConfigurationRefreshKey((key) => key + 1);
+      }
+      if (declined && (!pending || reason.code === "cloud_rejected"))
+        savePromptRequest(null, requestId);
+      setError(
+        declined || missing
+          ? reason.message
+          : cloud
+            ? "Cloud submission is unconfirmed. Check the receipt before sending again."
+            : "Prompt delivery is unconfirmed. Check the receipt before sending again.",
+      );
+    } finally {
+      submittingPrompt.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function respond(optionId: string) {
+    if (!permission || !replayReady || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await client.respondToPermission(permission.permissionId, makeRequestId(), optionId);
+      setConversation((current) => settlePermission(current, permission.permissionId));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not respond to the approval request"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    if (!session || activeTurn || stopped || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await client.disconnectSession(id);
+      setConversation((state) => changeStatus(state, "disconnected", null));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not disconnect this session"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stop() {
+    if (!activeTurn || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await client.cancelTurn(id, makeRequestId(), activeTurn);
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not stop this turn"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshCloud() {
+    if (!cloud || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      applyCloudSnapshot(await client.refreshCloudSession(id));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not refresh cloud status."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function acknowledgeFollowUp() {
+    if (!canControlCloud || !cloudHistorySequence) return;
+    setBusy(true);
+    setError("");
+    try {
+      applyCloudSnapshot(await client.acknowledgeCloudFollowUp(id, cloudHistorySequence));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not confirm a terminal Cloud status."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopCloud() {
+    if (!cloudWorking || cloud.awaitingFollowUp || !canControlCloud || !session?.nativeSessionId)
+      return;
+    setBusy(true);
+    setError("");
+    try {
+      applyCloudSnapshot(await client.stopCloudSession(id, makeRequestId()));
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not confirm that cloud work stopped. Refresh status."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCloudSettings(value: CloudSettings) {
+    applyCloudSnapshot(await client.setCloudSettings(id, value));
+  }
+
+  return (
+    <main
+      ref={workspace}
+      className="workspace adaptive-workspace"
+      style={theme.style}
+      data-scheme={theme.scheme}
+      data-motion={theme.motion.animate}
+      data-nav={desktopNavigation && !navigationCollapsed}
+      data-inspector={desktopInspector && inspectorOpen}
+      inert={modalOpen}
+    >
+      {desktopNavigation && !navigationCollapsed && (
+        <aside className="adaptive-sidebar" inert={showApproval}>
+          {navigation(() => {})}
+        </aside>
+      )}
+      {!desktopNavigation && navigationOpen && !showApproval && (
+        <WorkspaceSheet
+          title="Browse sessions"
+          className="adaptive-drawer"
+          onClose={() => setNavigationOpen(false)}
+        >
+          <header className="adaptive-panel-header">
+            <h2>Workspace</h2>
+            <button
+              type="button"
+              className="quiet-action"
+              aria-label="Close session navigation"
+              onClick={() => setNavigationOpen(false)}
+            >
+              ×
+            </button>
+          </header>
+          {navigation(() => setNavigationOpen(false))}
+        </WorkspaceSheet>
+      )}
+      <div className="session-page">
+        <header className="session-topbar" inert={showApproval}>
+          <button
+            type="button"
+            className="quiet-action icon-button"
+            aria-label={
+              desktopNavigation
+                ? navigationCollapsed
+                  ? "Expand navigation"
+                  : "Collapse navigation"
+                : "Browse sessions"
+            }
+            aria-expanded={desktopNavigation ? !navigationCollapsed : navigationOpen}
+            onClick={() =>
+              desktopNavigation
+                ? setNavigationCollapsed((value) => !value)
+                : setNavigationOpen(true)
+            }
+          >
+            <span aria-hidden="true">☰</span>
+          </button>
+          <button
+            type="button"
+            className="quiet-action icon-button home-control"
+            aria-label="Back to sessions"
+            onClick={onBack}
+          >
+            ←
+          </button>
+          {session && <RuntimeMark id={session.runtimeId} />}
+          <div className="session-context">
+            <div className="session-runtime">
+              <span className="runtime-name">{agent}</span>
+              {name !== visibleTitle && (
+                <span className="context-project" title={name}>
+                  {name}
+                </span>
+              )}
+
+              {session && (
+                <span className="execution-location">
+                  {cloud ? (
+                    "Cloud"
+                  ) : (
+                    <>
+                      Local<span className="session-machine"> · {session.machineId}</span>
+                    </>
+                  )}
+                </span>
+              )}
+            </div>
+            <h1 title={visibleTitle}>{visibleTitle}</h1>
+          </div>
+          <div className="session-execution">
+            <span className="connection" data-live={connected}>
+              <i />
+              {connected ? (cloud ? "Host connected" : "Live") : "Reconnecting"}
+            </span>
+            {cloud ? (
+              <CloudExecutionStatus
+                cloud={cloud}
+                connected={connected && replayReady}
+                unconfirmed={cloudDeliveryUnconfirmed}
+                motion={theme.motion.profile}
+                animate={theme.motion.animate}
+              />
+            ) : (
+              session && (
+                <span
+                  data-status={
+                    connected ? (interrupted ? "interrupted" : session.status) : undefined
+                  }
+                >
+                  {connected || !activeTurn
+                    ? interrupted
+                      ? "Interrupted"
+                      : statusText(session.status)
+                    : "Status unknown"}
+                </span>
+              )
+            )}
+          </div>
+          <div className="session-header-actions">
+            <button
+              type="button"
+              className="quiet-action icon-button"
+              ref={searchButton}
+              aria-label="Search conversation"
+              aria-expanded={searchOpen}
+              onClick={() => setSearchOpen((value) => !value)}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                aria-hidden="true"
+              >
+                <title>Search</title>
+                <circle cx="10.5" cy="10.5" r="5.5" />
+                <path d="m15 15 4 4" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="quiet-action icon-button"
+              aria-label="Session details"
+              data-inspector-toggle
+              aria-expanded={inspectorOpen}
+              onClick={() => setInspectorOpen((value) => !value)}
+            >
+              <span aria-hidden="true">◫</span>
+            </button>
+          </div>
+          {!connected && (
+            <button
+              type="button"
+              className="quiet-action connection-retry"
+              aria-label="Retry connection"
+              title="Retry connection"
+              onClick={() => {
+                setError("");
+                setRefresh((value) => value + 1);
+              }}
+            >
+              <span aria-hidden="true">↻</span>
+            </button>
+          )}
+        </header>
+        {!cloud && session?.nativeOrigin === "resumed" && (
+          <p className="session-origin">Resumed CLI session</p>
+        )}
+        {!cloud &&
+          replayReady &&
+          permissions.length > 0 &&
+          !showApproval &&
+          session?.status !== "stopping" && (
+            <div className="notice">
+              <span>
+                {permissions.length} {permissions.length === 1 ? "approval" : "approvals"} waiting
+              </span>
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => setHiddenPermissionId("")}
+              >
+                Review
+              </button>
+            </div>
+          )}
+        {searchOpen && (
+          <div className="transcript-toolbar" inert={showApproval}>
+            <label>
+              <span className="sr-only">Find in conversation</span>
+              <input
+                type="search"
+                ref={searchField}
+                placeholder="Search transcript"
+                value={search}
+                onChange={(event) => {
+                  setSearch(event.currentTarget.value);
+                  setSearchIndex(-1);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setSearchOpen(false);
+                    searchButton.current?.focus({ preventScroll: true });
+                  }
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    moveSearch(event.shiftKey ? -1 : 1);
+                  }
+                }}
+              />
+            </label>
+            {search.trim() && (
+              <span className="search-results" role="status">
+                {searchIndex >= 0 && searchResults.length > 1
+                  ? `${searchIndex + 1} of ${searchResults.length}`
+                  : `${searchResults.length} ${searchResults.length === 1 ? "match" : "matches"}`}
+              </span>
+            )}
+            {searchResults.length > 0 && (
+              <div className="search-actions">
+                <button
+                  type="button"
+                  className="quiet-action"
+                  aria-label="Previous match"
+                  onClick={() => moveSearch(-1)}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="quiet-action"
+                  aria-label="Next match"
+                  onClick={() => moveSearch(1)}
+                >
+                  ↓
+                </button>
+              </div>
+            )}
+            {latestError && (
+              <button
+                type="button"
+                className="quiet-action"
+                onClick={() => goToActivity(latestError.id)}
+              >
+                Latest issue
+              </button>
+            )}
+          </div>
+        )}
+        <div className="session-reading">
+          <section
+            inert={showApproval}
+            className="activity"
+            aria-label="Session activity"
+            ref={transcript}
+            onScroll={(event) => {
+              const node = event.currentTarget;
+              if (restoreReading.current) return;
+              const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
+              savedReading.current = follow ? 0 : Math.max(1, node.scrollTop);
+              setFollowStream(follow);
+            }}
+          >
+            <div className="activity-flow" ref={transcriptContent}>
+              {cloud && <CloudSessionDetails cloud={cloud} nativeId={session?.nativeSessionId} />}
+              {showLegacyPrompt && (
+                <ActivityItem
+                  item={{ id: "past-prompt", kind: "prompt", text: sentPrompt }}
+                  runtimeName={agent}
+                  streaming={false}
+                />
+              )}
+              {!activity.length && !showLegacyPrompt && !phase && (
+                <div className="activity-empty">
+                  <RuntimeMark id={session?.runtimeId ?? ""} />
+                  <h2>{cloud ? "Start a cloud task" : "Start a conversation"}</h2>
+                  <p>
+                    {cloud
+                      ? "Describe a task to run on Command Code Cloud."
+                      : `Send ${agent} a prompt for ${name}.`}
+                  </p>
+                  {!cloud && session && !stopped && !prompt && (
+                    <button
+                      type="button"
+                      className="quiet-action"
+                      onClick={() => {
+                        const draft = "Explain this project and how to run its tests.";
+                        setPrompt(draft);
+                        saveDraft(draftKey, draft);
+                        composer.current?.focus();
+                      }}
+                    >
+                      Draft a project overview request
+                    </button>
+                  )}
+                </div>
+              )}
+              {activityRows.map(({ items, group }) => {
+                const render = (item: (typeof activity)[number]) => (
+                  <div
+                    key={item.id}
+                    className="activity-entry"
+                    data-activity-id={item.id}
+                    data-search-match={searchOpen && searchResults[searchIndex]?.id === item.id}
+                    tabIndex={-1}
+                  >
+                    <ActivityItem
+                      item={item}
+                      timestamps={settings.timestamps}
+                      toolDurations={settings.toolDurations}
+                      activeToolClock={item.id === activeToolClock}
+                      elapsed={settings.motion.elapsed}
+                      detail={settings.detail}
+                      actions={
+                        item.kind === "error" ? (
+                          <CopyText text={item.text} label="Copy error" />
+                        ) : item.kind === "message" &&
+                          latestResponseIds.has(item.id) &&
+                          (item.turnId !== activeTurn ||
+                            (item.turnId && finishedTurns.has(item.turnId))) ? (
+                          <ResponseActions
+                            activity={activity}
+                            item={item}
+                            configuration={reviewConfiguration}
+                            status={
+                              item.turnId
+                                ? (responseStates.get(item.turnId) ?? "recorded")
+                                : "recorded"
+                            }
+                          />
+                        ) : undefined
+                      }
+                      runtimeName={agent}
+                      streaming={Boolean(
+                        phase === "streaming" &&
+                          item.kind === "message" &&
+                          item.turnId === activeTurn &&
+                          item === activity.at(-1),
+                      )}
+                      liveTool={Boolean(
+                        phase && item.kind === "tool" && item.turnId === activeTurn,
+                      )}
+                      toolGlyph={item.kind === "tool" ? theme.motion.profile.glyph : undefined}
+                      toolMotion={
+                        item.kind === "tool" && item.id === animatedTool
+                          ? theme.motion.profile
+                          : undefined
+                      }
+                    />
+                  </div>
+                );
+                return group && items.length > 1 ? (
+                  <details className="activity-group" key={items[0]?.id}>
+                    <summary>{items.length} completed tool calls</summary>
+                    {items.map(render)}
+                  </details>
+                ) : (
+                  items.map(render)
+                );
+              })}
+              {!connected && cloud && (
+                <p className="timeline-note" role="status">
+                  Cloud execution can continue while Fieldwork reconnects.
+                </p>
+              )}
+              {stopped && (
+                <div className="notice">
+                  <span>
+                    {session?.status === "disconnected"
+                      ? "This session is disconnected. Its saved messages are available below."
+                      : "This session is not ready for prompts."}
+                  </span>
+                </div>
+              )}
+              {error && !showApproval && (
+                <p className="error-banner" role="alert">
+                  {error}
+                </p>
+              )}
+              {phase && (
+                <ActivityIndicator
+                  phase={phase}
+                  profile={theme.motion.profile}
+                  animate={theme.motion.animate && !animatedTool}
+                  toolCount={runningTools}
+                  startedAt={theme.motion.elapsed ? work?.startedAt : undefined}
+                />
+              )}
+            </div>
+          </section>
+          {!followStream && !showApproval && (
+            <button
+              type="button"
+              className="latest-button quiet-action"
+              aria-label="Jump to latest"
+              onClick={() => {
+                restoreReading.current = 0;
+                savedReading.current = 0;
+                setFollowStream(true);
+              }}
+            >
+              <span aria-hidden="true">↓</span>
+            </button>
+          )}
+        </div>
+        <div className="sr-only" role="status">
+          {announcement}
+        </div>
+        {permission && showApproval && (
+          <div className="dialog-backdrop permission-backdrop">
+            <section
+              ref={dialog}
+              className="permission-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="permission-title"
+              tabIndex={-1}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !busy) setHiddenPermissionId(permission.permissionId);
+              }}
+            >
+              <p className="approval-label">
+                {agent} · {visibleTitle} · Approval needed
+              </p>
+              {settings.motion.elapsed && connected && replayReady && (
+                <p className="approval-age">
+                  Waiting <Elapsed since={permission.requestedAt} />
+                </p>
+              )}
+              <h2 id="permission-title">{permission.title}</h2>
+              {error && (
+                <p className="error-banner" role="alert">
+                  {error}
+                </p>
+              )}
+              <div className="permission-options">
+                {permission.options.map((option) => (
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    key={option.optionId}
+                    onClick={() => void respond(option.optionId)}
+                  >
+                    {option.name}
+                  </button>
+                ))}
+              </div>
+              <div className="permission-footer">
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() => setHiddenPermissionId(permission.permissionId)}
+                >
+                  Review later
+                </button>
+                {canCancel && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() => void stop()}
+                  >
+                    Cancel this turn
+                  </button>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+        {cloud && session && (
+          <>
+            <div className="cloud-actions">
+              <button
+                type="button"
+                className="secondary cloud-button"
+                disabled={busy}
+                onClick={() => void refreshCloud()}
+              >
+                Refresh status
+              </button>
+              <CloudSettingsButton
+                projectId={session.projectId}
+                cloud={cloud}
+                disabled={!canControlCloud || Boolean(activeTurn || cloudWorking || pendingPrompt)}
+                save={saveCloudSettings}
+              />
+              {session.nativeSessionId && cloudWorking && !cloud.awaitingFollowUp && (
+                <button
+                  type="button"
+                  className="secondary cloud-button"
+                  disabled={!canControlCloud || cloud.state === "stopping"}
+                  onClick={() => void stopCloud()}
+                >
+                  Stop cloud run
+                </button>
+              )}
+              {session.nativeSessionId &&
+                ((cloud.deliveryUnconfirmed && !cloudWorking) ||
+                  (cloud.state === "unknown" && cloud.awaitingFollowUp)) && (
+                  <button
+                    type="button"
+                    className="secondary cloud-button"
+                    disabled={!canControlCloud || !cloudHistorySequence}
+                    onClick={() => void acknowledgeFollowUp()}
+                  >
+                    I reviewed the native conversation
+                  </button>
+                )}
+              {canClearCloudCheck && (
+                <button
+                  type="button"
+                  className="secondary cloud-button"
+                  onClick={() => {
+                    savePromptRequest(null, pendingPrompt?.requestId);
+                    setError("");
+                  }}
+                >
+                  I checked Cloud sessions
+                </button>
+              )}
+            </div>
+            {cloud.localChangesExcluded && !session.nativeSessionId && (
+              <p className="cloud-composer-note">
+                This checkout differs from GitHub. The task starts from {cloud.baseBranch} on
+                GitHub.
+              </p>
+            )}
+            <p className="cloud-composer-note" id="cloud-composer-note">
+              {canClearCloudCheck
+                ? "Check the native session list before clearing this check. Your draft will stay here."
+                : cloudDeliveryUnconfirmed
+                  ? "Check the cloud session before sending again."
+                  : cloudWorking
+                    ? "Cloud work can continue while you leave Fieldwork."
+                    : "Each submission uses Command Code Cloud credits."}
+            </p>
+          </>
+        )}
+        {canClearLocalCheck && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              savePromptRequest(null, pendingPrompt?.requestId);
+              setError("");
+            }}
+          >
+            I checked the session history
+          </button>
+        )}
+        <form
+          className="composer"
+          inert={showApproval}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send();
+          }}
+        >
+          <label className="sr-only" htmlFor="prompt">
+            {cloud ? "Cloud task" : "Message the agent"}
+          </label>
+          <div className="composer-input-row">
+            <textarea
+              id="prompt"
+              ref={composer}
+              value={session ? prompt : ""}
+              onChange={(event) => {
+                setPrompt(event.target.value);
+                saveDraft(draftKey, event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown" && /^\/[^\s]*$/.test(event.currentTarget.value)) {
+                  const match = event.currentTarget.form?.querySelector<HTMLElement>(
+                    ".slash-suggestions button",
+                  );
+                  if (match) {
+                    event.preventDefault();
+                    match.focus();
+                  }
+                }
+                if (
+                  event.key !== "Enter" ||
+                  event.nativeEvent.isComposing ||
+                  event.keyCode === 229 ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.repeat ||
+                  (!event.ctrlKey && !event.metaKey && matchMedia("(pointer: coarse)").matches)
+                )
+                  return;
+                if (event.currentTarget.value.startsWith("/") && !event.ctrlKey && !event.metaKey)
+                  return;
+                event.preventDefault();
+                void send();
+              }}
+              placeholder={
+                cloud
+                  ? session?.nativeSessionId
+                    ? "Draft a cloud follow-up…"
+                    : "Describe a cloud task…"
+                  : stopped
+                    ? "Session unavailable"
+                    : activeTurn
+                      ? "Draft your next message…"
+                      : `Message ${agent}…`
+              }
+              rows={1}
+              disabled={!session || stopped}
+              maxLength={cloud ? cloudPromptLimit : undefined}
+              aria-describedby={cloud ? "cloud-composer-note" : undefined}
+            />
+            {!cloud && activeTurn && runtime?.capabilities?.interaction.cancel !== false && (
+              <button
+                type="button"
+                className="stop-button"
+                disabled={!canCancel || busy || session?.status === "stopping"}
+                onClick={() => void stop()}
+              >
+                Stop
+              </button>
+            )}
+            {cloud ? (
+              <button
+                className="primary cloud-send"
+                type="submit"
+                disabled={pendingPrompt ? !canControlCloud : !prompt.trim() || !canSend || busy}
+              >
+                {pendingPrompt
+                  ? "Check submission"
+                  : session?.nativeSessionId
+                    ? "Send follow-up"
+                    : "Start cloud task"}
+              </button>
+            ) : (
+              (!activeTurn || pendingPrompt) && (
+                <button
+                  className="send-button"
+                  type="submit"
+                  aria-label={pendingPrompt ? "Check submission" : "Send prompt"}
+                  disabled={pendingPrompt ? !canCheckPrompt : !prompt.trim() || !canSend || busy}
+                >
+                  ↑
+                </button>
+              )
+            )}
+          </div>
+          {!cloud && session?.nativeSessionId && !stopped && !showApproval && (
+            <div className="adaptive-composer-bar">
+              <SessionTools
+                key={session.id}
+                sessionId={id}
+                runtimeId={session.runtimeId}
+                disabled={busy || Boolean(activeTurn) || !connected}
+                draft={prompt}
+                onMode={setObservedMode}
+                onModel={setSelectedModel}
+                onPending={onConfigurationPending}
+                onConfigurationRevision={onConfigurationRevision}
+                refreshKey={configurationRefreshKey}
+                onCommand={(command) => {
+                  setPrompt(command);
+                  saveDraft(draftKey, command);
+                  requestAnimationFrame(() => composer.current?.focus());
+                }}
+              />
+            </div>
+          )}
+        </form>
+      </div>
+      {desktopInspector && inspectorOpen && !showApproval && (
+        <aside className="adaptive-inspector" aria-label="Session details">
+          {inspectorContent}
+        </aside>
+      )}
+      {!desktopInspector && inspectorOpen && !showApproval && (
+        <WorkspaceSheet
+          title="Session details"
+          className="adaptive-inspector-sheet"
+          onClose={() => setInspectorOpen(false)}
+        >
+          {inspectorContent}
+        </WorkspaceSheet>
+      )}
+    </main>
+  );
+}

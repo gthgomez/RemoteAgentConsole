@@ -114,8 +114,12 @@ describe("general runtime supervisor", () => {
       projects: [project],
       env: {
         PATH: "/usr/bin",
+        RAC_CONTROL_DIRECTORY: "synthetic-managed-control-path",
+        RAC_HOST_DATABASE_PATH: "synthetic-managed-database-path",
+        RAC_FIELDWORK_INSTALL_ROOT: "synthetic-update-request-root",
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
+        RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),
       },
       adapterFactory: createFakeAcpFactory(received, cancelled),
     });
@@ -130,6 +134,7 @@ describe("general runtime supervisor", () => {
       { id: "fake", installed: true, version: "0.1.0" },
       { id: "command-code", installed: true, version: expectedVersions.commandCode },
       { id: "opencode", installed: true, version: expectedVersions.openCode },
+      { id: "codex", installed: false, version: undefined },
     ]);
 
     const onEvent = vi.fn();
@@ -151,7 +156,11 @@ describe("general runtime supervisor", () => {
       command: executables.openCode,
       args: ["acp"],
       projects: { repo: "/tmp/repo" },
+      env: { PATH: "/usr/bin", RAC_FIELDWORK_INSTALL_ROOT: "synthetic-update-request-root" },
     });
+    expect(Object.keys(received[1]?.env ?? {}).filter((key) => /^RAC_/i.test(key))).toEqual([
+      "RAC_FIELDWORK_INSTALL_ROOT",
+    ]);
     expect(onEvent.mock.calls.map(([event]) => event)).toEqual([
       { eventType: "message.delta", payload: { turnId: "hello", text: "safe text" } },
       {
@@ -179,8 +188,12 @@ describe("general runtime supervisor", () => {
       projects: [project],
       env: {
         PATH: "/usr/bin",
+        RAC_CONTROL_DIRECTORY: "synthetic-managed-control-path",
+        RAC_HOST_DATABASE_PATH: "synthetic-managed-database-path",
+        RAC_FIELDWORK_INSTALL_ROOT: "synthetic-update-request-root",
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
+        RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),
       },
       adapterFactory: createFakeAcpFactory(received),
     });
@@ -191,6 +204,7 @@ describe("general runtime supervisor", () => {
       "fake",
       "command-code",
       "opencode",
+      "codex",
     ]);
     const created = await app.inject({
       method: "POST",

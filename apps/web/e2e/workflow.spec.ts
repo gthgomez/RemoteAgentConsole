@@ -1,6 +1,15 @@
 import { expect, test } from "@playwright/test";
 import type { EventEnvelope } from "@remote-agent-console/contracts";
 
+test("the browser fixture rejects requests without its per-run key", async ({
+  baseURL,
+  request,
+}) => {
+  const guest = await fetch(new URL("/api/v1/health", baseURL));
+  expect(guest.status).toBe(401);
+  expect((await request.get("/api/v1/health")).ok()).toBe(true);
+});
+
 test("creates a session, streams activity, responds to permission, and restores it after refresh", async ({
   page,
 }) => {
@@ -187,9 +196,9 @@ test("creates a session, streams activity, responds to permission, and restores 
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Your sessions" })).toBeVisible();
   await page.getByRole("button", { name: "New session" }).click();
-  await page.getByLabel("Project").selectOption("project-1");
-  await page.getByLabel("Runtime").selectOption("runtime-a");
-  await page.getByRole("button", { name: "Create session" }).click();
+  const launcher = page.getByRole("dialog", { name: "New session" });
+  await launcher.getByRole("radio").first().check();
+  await launcher.getByRole("button", { name: /^Start / }).click();
   const composer = page.getByLabel("Message the agent");
   await composer.click();
   await composer.pressSequentially("Review this project");
@@ -208,7 +217,11 @@ test("creates a session, streams activity, responds to permission, and restores 
   await allowOnce.click();
   await expect(page.getByText("Turn completed")).toBeVisible();
   await page.reload();
-  await expect(page.getByText("Review this project")).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Session activity" })
+      .getByText("Review this project", { exact: true }),
+  ).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(events.length).toBeGreaterThan(0);
 });
@@ -253,7 +266,8 @@ test("shows reconnect state when the event stream disconnects", async ({ page })
   );
   await page.route("**/api/v1/sessions/session-1/events", (route) => route.abort());
   await page.goto("/sessions/session-1");
-  await expect(page.getByText("Reconnecting to session…")).toBeVisible();
+  await expect(page.getByText("Reconnecting", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry connection", exact: true })).toBeVisible();
 });
 
 test("cancels a turn from the permission sheet and clears the pending request", async ({
@@ -358,7 +372,7 @@ test("cancels a turn from the permission sheet and clears the pending request", 
   await expect.poll(() => cancelReceived).toBe(true);
   await expect(page.getByText("Cancelled by user")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("dialog", { name: "Allow this action?" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
 });
 
 test("shows session errors and clears the active turn", async ({ page }) => {
@@ -419,6 +433,6 @@ test("shows session errors and clears the active turn", async ({ page }) => {
 
   await page.goto("/sessions/session-error");
   await expect(page.getByText("Agent process exited unexpectedly")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Stop" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
   await expect(page.getByText("failed", { exact: true })).toBeVisible();
 });

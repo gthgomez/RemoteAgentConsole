@@ -1,14 +1,29 @@
+import {
+  activityPresentationHeader,
+  cloudHeader,
+  executionControlsHeader,
+  expectedConfigurationRevisionHeader,
+  expectedModeRevisionHeader,
+  nativeResumeAvailabilityHeader,
+  type SessionControls,
+  sessionConfigurationHeader,
+} from "@remote-agent-console/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHostApp,
+  type HostAdmission,
   InMemoryHostStore,
   type RuntimeSessionPort,
   type RuntimeSupervisorPort,
 } from "../src/index.js";
+import { NativeSessionBusyError } from "../src/ports.js";
 
 const project = { id: "project-1", displayName: "Demo project", path: "/private/demo" };
 
-function harness() {
+function harness(
+  controls?: Pick<RuntimeSessionPort, "getControls" | "setControl">,
+  admission?: HostAdmission,
+) {
   const callbacks = new Map<string, (event: unknown) => void>();
   const calls = {
     prompts: [] as Array<{ turnId: string; text: string }>,
@@ -41,6 +56,7 @@ function harness() {
       callbacks.set(sessionId, onEvent);
       emitRuntimeEvent = onEvent;
       return {
+        ...controls,
         prompt: async (turnId, text) => {
           calls.prompts.push({ turnId, text });
         },
@@ -63,6 +79,7 @@ function harness() {
   };
   const app = createHostApp({
     machineId: "machine-1",
+    ...(admission && { admission }),
     projects: [project],
     supervisor,
     store,
@@ -79,6 +96,635 @@ function harness() {
 }
 
 describe("host API", () => {
+  it("negotiates busy native rows and leaves the dashboard clean after a writer conflict", async () => {
+    const { app, supervisor, store } = harness();
+    const available = {
+      id: "ready",
+      title: "Available conversation",
+      updatedAt: new Date().toISOString(),
+    };
+    const locked = { ...available, id: "busy", unavailableReason: "active_writer" as const };
+    supervisor.listNativeSessions = async () => [available, locked];
+    vi.mocked(supervisor.createSession).mockRejectedValueOnce(new NativeSessionBusyError());
+    try {
+      const url = "/api/v1/runtimes/fake/native-sessions?projectId=project-1";
+      const legacy = await app.inject({ method: "GET", url });
+      expect(legacy.json()).toEqual({ sessions: [available] });
+      const optedIn = await app.inject({
+        method: "GET",
+        url,
+        headers: { [nativeResumeAvailabilityHeader]: "1" },
+      });
+      expect(optedIn.headers.vary).toContain(nativeResumeAvailabilityHeader);
+      expect(optedIn.json()).toEqual({ sessions: [available, locked] });
+
+      const payload = {
+        projectId: project.id,
+        runtimeId: "fake",
+        nativeSessionId: locked.id,
+        requestId: "busy-resume",
+      };
+      const attempt = await app.inject({ method: "POST", url: "/api/v1/sessions", payload });
+      expect(attempt.statusCode).toBe(409);
+      expect(attempt.json().error.code).toBe("native_session_busy");
+      expect(store.sessions.size).toBe(0);
+      const retry = await app.inject({ method: "POST", url: "/api/v1/sessions", payload });
+      expect(retry.statusCode).toBe(409);
+      expect(supervisor.createSession).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("releases a native attachment if its first durable event fails", async () => {
+    const { app, supervisor, store } = harness();
+    const attach = supervisor.createSession;
+    const close = vi.fn(async () => {});
+    supervisor.createSession = async (input) => ({
+      ...(await attach(input)),
+      nativeSessionId: "native-thread",
+      close,
+    });
+    vi.spyOn(store, "appendEvent").mockImplementationOnce(() => {
+      throw new Error("Fixture could not write session.created");
+    });
+    try {
+      const attempt = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: {
+          projectId: project.id,
+          runtimeId: "fake",
+          nativeSessionId: "native-thread",
+          requestId: "native-write-failure",
+        },
+      });
+      expect(attempt.statusCode).toBe(502);
+      expect(close).toHaveBeenCalledOnce();
+      expect([...store.sessions.values()]).toMatchObject([
+        { summary: { status: "failed" }, runtimeSession: null },
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("blocks new work during a planned drain and permits an accepted turn to finish", async () => {
+    const admission = { draining: false, activationHold: false, isQuiescent: () => false };
+    const { app, calls, emitRuntimeEvent } = harness(undefined, admission);
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "before-drain", projectId: "project-1", runtimeId: "fake" },
+      });
+      const prompt = {
+        method: "POST" as const,
+        url: `/api/v1/sessions/${created.json().session.id}/prompts`,
+        payload: { requestId: "accepted-once", text: "finish before updating" },
+      };
+      const accepted = await app.inject(prompt);
+      expect(accepted.statusCode).toBe(202);
+
+      admission.draining = true;
+      expect(admission.isQuiescent()).toBe(false);
+      expect((await app.inject(prompt)).json()).toEqual(accepted.json());
+      expect(calls.prompts).toHaveLength(1);
+      const denied = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "during-drain", projectId: "project-1", runtimeId: "fake" },
+      });
+      expect(denied.statusCode).toBe(503);
+
+      emitRuntimeEvent({
+        eventType: "turn.completed",
+        payload: { turnId: accepted.json().turnId },
+      });
+      expect(admission.isQuiescent()).toBe(true);
+      expect(
+        (await app.inject({ ...prompt, payload: { ...prompt.payload, requestId: "after-drain" } }))
+          .statusCode,
+      ).toBe(503);
+      expect(calls.prompts).toHaveLength(1);
+
+      admission.activationHold = true;
+      expect((await app.inject({ url: "/api/v1/health" })).statusCode).toBe(200);
+      expect((await app.inject({ url: "/api/v1/projects" })).statusCode).toBe(503);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("fences whole-session settings changes and prompt admission without breaking legacy clients or receipts", async () => {
+    const choices = [
+      { value: "first", label: "First" },
+      { value: "second", label: "Second" },
+    ];
+    let current: SessionControls = {
+      model: { current: "first", choices },
+      effort: { current: "low", choices: [{ value: "low", label: "Low" }] },
+      modelEffortState: "runtime",
+      modelCatalogComplete: true,
+      effortResolution: "runtime",
+      commands: [],
+    };
+    let begin = () => {};
+    let release = () => {};
+    const entered = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const setControl = vi.fn(async () => {
+      begin();
+      await blocked;
+      current = { ...current, model: { current: "second", choices } };
+      return current;
+    });
+    const { app, calls } = harness({ getControls: async () => current, setControl });
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "config-test", projectId: "project-1", runtimeId: "fake" },
+      });
+      const url = `/api/v1/sessions/${created.json().session.id}/controls`;
+      const headers = { [sessionConfigurationHeader]: "1", [executionControlsHeader]: "1" };
+      const legacy = await app.inject({ url, headers: { [executionControlsHeader]: "1" } });
+      expect(legacy.json()).toEqual({
+        model: current.model,
+        effort: current.effort,
+        commands: [],
+      });
+      const initial = (await app.inject({ url, headers })).json();
+      expect(initial).toMatchObject({ modelCatalogComplete: true, effortResolution: "runtime" });
+      const versioned = (token?: string) => ({
+        ...headers,
+        ...(token !== undefined && { [expectedConfigurationRevisionHeader]: token }),
+      });
+      const put = (token?: string, kind = "model", value = "second") =>
+        app.inject({
+          method: "PUT",
+          url,
+          headers: versioned(token),
+          payload: { kind, value },
+        });
+      const prompt = (token?: string, reconcileOnly?: true) =>
+        app.inject({
+          method: "POST",
+          url: url.replace(/controls$/, "prompts"),
+          headers: versioned(token),
+          payload: {
+            requestId: "configured-prompt",
+            text: "Use the selected configuration",
+            ...(reconcileOnly && { reconcileOnly }),
+          },
+        });
+      expect((await put()).json().error.code).toBe("stale_configuration");
+      expect((await prompt()).json().error.code).toBe("stale_configuration");
+      expect((await prompt(undefined, true)).json().error.code).toBe("prompt_receipt_missing");
+      const startingChange = put(initial.configurationRevision).then((response) => response);
+      await entered;
+      expect((await prompt(initial.configurationRevision)).json().error.code).toBe("session_busy");
+      expect((await app.inject({ url, headers })).statusCode).toBe(409);
+      release();
+      const changed = (await startingChange).json();
+      expect(changed.configurationRevision).not.toBe(initial.configurationRevision);
+      expect((await put(initial.configurationRevision, "effort", "low")).json().error.code).toBe(
+        "stale_configuration",
+      );
+      expect((await prompt(initial.configurationRevision)).json().error.code).toBe(
+        "stale_configuration",
+      );
+      expect(setControl).toHaveBeenCalledOnce();
+      expect(calls.prompts).toHaveLength(0);
+      current = { ...current, modelEffortState: "unconfirmed" };
+      const uncertain = (await app.inject({ url, headers })).json();
+      expect((await prompt(uncertain.configurationRevision)).json().error.code).toBe(
+        "settings_unconfirmed",
+      );
+      current = { ...current, modelEffortState: "runtime" };
+      const accepted = await prompt(changed.configurationRevision);
+      expect(accepted.statusCode).toBe(202);
+      expect((await prompt(initial.configurationRevision)).json()).toEqual(accepted.json());
+      expect((await prompt(undefined, true)).json()).toEqual(accepted.json());
+      expect(calls.prompts).toHaveLength(1);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
+  it("keeps a stale mode change from replacing a newer confirmed selection", async () => {
+    const choices = [
+      { value: "default", label: "Default" },
+      { value: "plan", label: "Plan" },
+      { value: "review", label: "Review" },
+    ];
+    let mode = { current: "default", revision: 0, choices };
+    let begin = () => {};
+    let release = () => {};
+    const entered = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const setControl = vi.fn(async ({ value }: { value: string }) => {
+      begin();
+      await blocked;
+      mode = { current: value, revision: mode.revision + 1, choices };
+      return { mode, commands: [] };
+    });
+    let onPromptCheck: (() => Promise<void>) | undefined;
+    const { app, calls } = harness({
+      async getControls() {
+        await onPromptCheck?.();
+        return { mode, commands: [] };
+      },
+      setControl,
+    });
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "mode-test", projectId: "project-1", runtimeId: "fake" },
+      });
+      const url = `/api/v1/sessions/${created.json().session.id}/controls`;
+      const headers = { [executionControlsHeader]: "1" };
+      const pending = app
+        .inject({
+          method: "PUT",
+          url,
+          headers,
+          payload: { kind: "mode", value: "plan", expectedRevision: 0 },
+        })
+        .then((response) => response);
+      await entered;
+      const submit = (modeRevision?: string) =>
+        app.inject({
+          method: "POST",
+          url: url.replace(/controls$/, "prompts"),
+          ...(modeRevision !== undefined && {
+            headers: { [expectedModeRevisionHeader]: modeRevision },
+          }),
+          payload: { requestId: "phone-2-prompt", text: "Run after reviewing the current mode" },
+        });
+      expect((await submit("0")).json().error.code).toBe("session_busy");
+      const stale = {
+        method: "PUT" as const,
+        url,
+        headers,
+        payload: { kind: "mode", value: "review", expectedRevision: 0 },
+      };
+      expect((await app.inject(stale)).statusCode).toBe(409);
+      release();
+      expect((await pending).json().mode).toMatchObject({ current: "plan", revision: 1 });
+      expect((await app.inject(stale)).statusCode).toBe(409);
+      expect(setControl).toHaveBeenCalledOnce();
+      expect((await app.inject({ url })).json()).not.toHaveProperty("mode");
+      expect((await submit("0")).json().error.code).toBe("settings_changed");
+      expect((await submit()).json().error.code).toBe("settings_changed");
+      expect(calls.prompts).toHaveLength(0);
+      let checking = () => {};
+      let finishCheck = () => {};
+      const checkEntered = new Promise<void>((resolve) => {
+        checking = resolve;
+      });
+      const allowCheck = new Promise<void>((resolve) => {
+        finishCheck = resolve;
+      });
+      onPromptCheck = async () => {
+        checking();
+        await allowCheck;
+      };
+      const dispatch = submit("1").then((response) => response);
+      const reconcile = () =>
+        app.inject({
+          method: "POST",
+          url: url.replace(/controls$/, "prompts"),
+          payload: {
+            requestId: "phone-2-prompt",
+            text: "Run after reviewing the current mode",
+            reconcileOnly: true,
+          },
+        });
+      try {
+        await checkEntered;
+        expect((await reconcile()).json().error.code).toBe("session_busy");
+        expect(calls.prompts).toHaveLength(0);
+      } finally {
+        finishCheck();
+      }
+      const accepted = await dispatch;
+      expect(accepted.statusCode).toBe(202);
+      expect((await reconcile()).json()).toEqual(accepted.json());
+      expect((await submit("0")).json()).toEqual(accepted.json());
+      expect(calls.prompts).toHaveLength(1);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
+  it("reattaches the selected native conversation in place and fences overlapping requests", async () => {
+    const controls = {
+      commands: [],
+      model: { current: "same-model", choices: [{ value: "same-model", label: "Same model" }] },
+    };
+    const changed = vi.fn(async () => controls);
+    const { app, store, supervisor } = harness({
+      getControls: () => controls,
+      setControl: changed,
+    });
+    const original = supervisor.createSession;
+    const list = supervisor.runtimes;
+    supervisor.runtimes = async () =>
+      (await list()).map((runtime) => ({ ...runtime, id: "codex" }));
+    let release = () => {};
+    let started = () => {};
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const attach = vi.fn(async (input: Parameters<typeof original>[0]) => {
+      if (input.retainHistory) {
+        started();
+        await paused;
+      }
+      return {
+        ...(await original(input)),
+        nativeSessionId: "native-thread",
+        close: async () => {},
+      };
+    });
+    supervisor.createSession = attach;
+    const resume = (
+      requestId: string,
+      nativeSessionId = "native-thread",
+      resumeFieldworkId?: string,
+      modern = true,
+    ) =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        headers: { [cloudHeader]: "1", ...(modern && { [sessionConfigurationHeader]: "1" }) },
+        payload: {
+          requestId,
+          nativeSessionId,
+          projectId: "project-1",
+          runtimeId: "codex",
+          resumeFieldworkId,
+        },
+      });
+    try {
+      const initial = await resume("first");
+      expect(initial.statusCode).toBe(201);
+      const id = initial.json().session.id;
+      const staleCallback = attach.mock.calls[0]?.[0].onEvent;
+      const controlUrl = `/api/v1/sessions/${id}/controls`;
+      const controlHeaders = { [sessionConfigurationHeader]: "1" };
+      const before = (await app.inject({ url: controlUrl, headers: controlHeaders })).json();
+      expect(before.configurationRevision).toBeTruthy();
+      const originalRecord = store.sessions.get(id);
+      if (!originalRecord) throw new Error("Missing original Fieldwork session");
+      store.sessions.set("legacy-copy", {
+        summary: { ...originalRecord.summary, id: "legacy-copy", title: "Older transcript" },
+        runtimeSession: null,
+      });
+      expect(
+        (await resume("different-fieldwork-record", "native-thread", "legacy-copy")).statusCode,
+      ).toBe(409);
+      expect((await resume("wrong-fieldwork-record", "native-thread", "missing")).statusCode).toBe(
+        404,
+      );
+      expect((await resume("already-open")).json().session.id).toBe(id);
+      expect(attach).toHaveBeenCalledTimes(1);
+      expect(
+        (await app.inject({ method: "POST", url: `/api/v1/sessions/${id}/disconnect` })).statusCode,
+      ).toBe(204);
+      originalRecord.modeRevisionRequired = true;
+      const reopening = resume("reattach", "native-thread", id);
+      try {
+        await entered;
+        const overlap = await resume("second-device");
+        expect(overlap.statusCode).toBe(409);
+        expect(overlap.json().error.code).toBe("resume_pending");
+      } finally {
+        release();
+      }
+      const result = await reopening;
+      expect(result.statusCode).toBe(201);
+      expect(result.json().session).toMatchObject({
+        id,
+        nativeSessionId: "native-thread",
+        status: "idle",
+      });
+      expect(store.sessions.size).toBe(2);
+      expect(originalRecord.modeRevisionRequired).toBeUndefined();
+      expect(
+        store.events.get(id)?.filter(({ eventType }) => eventType === "session.created"),
+      ).toHaveLength(1);
+      expect(attach).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sessionId: id,
+          retainHistory: true,
+          codexExecution: {
+            sandbox: "read-only",
+            approvalPolicy: "never",
+            approvalReviewer: "user",
+          },
+        }),
+      );
+      const after = (await app.inject({ url: controlUrl, headers: controlHeaders })).json();
+      expect(after.configurationRevision).not.toBe(before.configurationRevision);
+      const change = (revision?: string) =>
+        app.inject({
+          method: "PUT",
+          url: controlUrl,
+          headers: revision
+            ? { ...controlHeaders, [expectedConfigurationRevisionHeader]: revision }
+            : {},
+          payload: { kind: "model", value: "same-model" },
+        });
+      expect((await change(before.configurationRevision)).json().error.code).toBe(
+        "stale_configuration",
+      );
+      expect((await change()).json().error.code).toBe("stale_configuration");
+      expect(changed).not.toHaveBeenCalled();
+      expect((await change(after.configurationRevision)).statusCode).toBe(200);
+      staleCallback?.({ eventType: "session.error", payload: { message: "Late disconnect" } });
+      expect(originalRecord.runtimeSession?.nativeSessionId).toBe("native-thread");
+      expect(originalRecord.summary.status).toBe("idle");
+      expect((await resume("reattach", "native-thread", id)).json()).toEqual(result.json());
+      expect(
+        (await resume("old-client", "native-thread", undefined, false)).json().error.code,
+      ).toBe("client_update_required");
+      expect((await resume("different-native-id", "wrong-thread")).statusCode).toBe(502);
+      expect(
+        [...store.sessions.values()].find(
+          ({ summary }) => ![id, "legacy-copy"].includes(summary.id),
+        )?.runtimeSession,
+      ).toBeNull();
+      expect(
+        (await app.inject({ method: "POST", url: `/api/v1/sessions/${id}/disconnect` })).statusCode,
+      ).toBe(204);
+      const legacy = await resume("legacy-shape", "native-thread", undefined, false);
+      expect(legacy.statusCode).toBe(201);
+      expect(legacy.json().session.id).not.toBe(id);
+      const legacyPrompt = await app.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${legacy.json().session.id}/prompts`,
+        payload: { requestId: "legacy-turn", text: "Continue the native conversation" },
+      });
+      expect(legacyPrompt.statusCode).toBe(202);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
+  it("keeps session and runtime payloads readable by a pre-Fieldwork client", async () => {
+    const { app, store, supervisor } = harness();
+    const original = supervisor.runtimes;
+    supervisor.runtimes = async () =>
+      (await original()).map((runtime) =>
+        runtime.installed
+          ? {
+              ...runtime,
+              authentication: "authenticated",
+              appearance: { preferred: "dark", reducedMotion: true },
+            }
+          : runtime,
+      );
+    try {
+      const modernHeaders = { [cloudHeader]: "1", [activityPresentationHeader]: "1" };
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "legacy-client", projectId: "project-1", runtimeId: "fake" },
+      });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().session.id;
+      const session = store.sessions.get(id);
+      if (!session) throw new Error("Fixture session is missing");
+      Object.assign(session.summary, {
+        title: "Fixture",
+        nativeSessionId: "native-session",
+        nativeOrigin: "created",
+      });
+
+      const legacyRuntimes = await app.inject({ url: "/api/v1/runtimes" });
+      expect(legacyRuntimes.json().runtimes[0]).not.toHaveProperty("authentication");
+      expect(legacyRuntimes.json().runtimes[0]).not.toHaveProperty("appearance");
+      const currentRuntimes = await app.inject({ url: "/api/v1/runtimes", headers: modernHeaders });
+      expect(currentRuntimes.json().runtimes[0]).toMatchObject({
+        authentication: "authenticated",
+        appearance: { preferred: "dark", reducedMotion: true },
+      });
+
+      const legacyList = await app.inject({ url: "/api/v1/sessions" });
+      const legacyDetail = await app.inject({ url: `/api/v1/sessions/${id}` });
+      for (const summary of [legacyList.json().sessions[0], legacyDetail.json().session]) {
+        expect(summary).toMatchObject({ id, projectId: "project-1" });
+        expect(summary).not.toHaveProperty("nativeSessionId");
+        expect(summary).not.toHaveProperty("nativeOrigin");
+        expect(summary).not.toHaveProperty("title");
+      }
+      const currentDetail = await app.inject({
+        url: `/api/v1/sessions/${id}`,
+        headers: modernHeaders,
+      });
+      expect(currentDetail.json().session).toMatchObject({
+        id,
+        nativeSessionId: "native-session",
+        nativeOrigin: "created",
+        title: "Fixture",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("serializes model changes with prompting and exposes confirmed settings", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let model = "first";
+    function readControls() {
+      return {
+        model: {
+          current: model,
+          choices: [
+            { value: "first", label: "First" },
+            { value: "second", label: "Second" },
+          ],
+        },
+        commands: [{ name: "compact", description: "Compact context" }],
+      };
+    }
+    const changed = vi.fn(async ({ value }: { value: string }) => {
+      await pending;
+      model = value;
+      return readControls();
+    });
+    const { app, calls } = harness({ getControls: readControls, setControl: changed });
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "new-model-test", projectId: "project-1", runtimeId: "fake" },
+      });
+      const base = `/api/v1/sessions/${created.json().session.id}`;
+      expect((await app.inject({ url: `${base}/controls` })).json().model.current).toBe("first");
+      const change = app
+        .inject({
+          method: "PUT",
+          url: `${base}/controls`,
+          payload: { kind: "model", value: "second" },
+        })
+        .then((response) => response);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      const prompt = await app.inject({
+        method: "POST",
+        url: `${base}/prompts`,
+        payload: { requestId: "prompt-while-saving", text: "Check" },
+      });
+      expect(prompt.statusCode).toBe(409);
+      expect(calls.prompts).toHaveLength(0);
+      release();
+      const applied = await change;
+      expect(applied.statusCode).toBe(200);
+      expect(applied.json().model.current).toBe("second");
+      expect(
+        (
+          await app.inject({
+            method: "POST",
+            url: `${base}/prompts`,
+            payload: { requestId: "prompt-after-saving", text: "Check" },
+          })
+        ).statusCode,
+      ).toBe(202);
+      expect(
+        (
+          await app.inject({
+            method: "PUT",
+            url: `${base}/controls`,
+            payload: { kind: "model", value: "first" },
+          })
+        ).statusCode,
+      ).toBe(409);
+    } finally {
+      release();
+      await app.close();
+    }
+  });
+
   it("creates sessions from allowlisted IDs and never returns local paths", async () => {
     const { app, supervisor } = harness();
     expect((await app.inject({ method: "GET", url: "/api/v1/health" })).json()).toEqual({
@@ -103,6 +749,11 @@ describe("host API", () => {
       method: "POST" as const,
       url: "/api/v1/sessions",
       payload: { requestId: "create-1", projectId: "project-1", runtimeId: "fake" },
+    };
+    const runtimeCatalog = await supervisor.runtimes();
+    supervisor.runtimes = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return runtimeCatalog;
     };
     const [created, retried] = await Promise.all([
       app.inject(createRequest),

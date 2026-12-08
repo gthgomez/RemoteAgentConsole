@@ -1,17 +1,40 @@
 import {
   type AcceptedResponse,
+  activityPresentationHeader,
   apiErrorSchema,
+  type ChangeSessionControl,
+  type CloudDiscovery,
+  type CloudProject,
+  type CloudSettings,
   type CreateSessionRequest,
+  cloudDiscoverySchema,
+  cloudHeader,
+  cloudProjectSchema,
   type EventEnvelope,
   eventEnvelopeSchema,
+  eventHeartbeatHeader,
+  eventReplayThroughHeader,
+  executionControlsHeader,
+  expectedConfigurationRevisionHeader,
+  expectedModeRevisionHeader,
+  type NativeSessionSummary,
+  nativeResumeAvailabilityHeader,
+  nativeSessionSummarySchema,
   type ProjectSummary,
   type PromptRequest,
   projectSummarySchema,
   type RuntimeSummary,
   runtimeSummarySchema,
   type Session,
+  type SessionControls,
+  sessionConfigurationHeader,
+  sessionControlsSchema,
   sessionSchema,
+  type UpdateStatus,
+  updateStatusSchema,
 } from "@remote-agent-console/contracts";
+
+export type { ChangeSessionControl, SessionControls };
 
 export interface SessionSummary extends Session {
   projectDisplayName?: string;
@@ -72,9 +95,36 @@ export class HostClient {
     return projectSummarySchema.array().parse(value.projects);
   }
 
+  async getCloudProject(projectId: string, signal?: AbortSignal): Promise<CloudProject> {
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cloud`;
+    return cloudProjectSchema.parse(await this.request(path, signal ? { signal } : {}));
+  }
+
+  async getCloudSessions(projectId: string, signal?: AbortSignal): Promise<CloudDiscovery> {
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cloud/sessions`;
+    return cloudDiscoverySchema.parse(await this.request(path, signal ? { signal } : {}));
+  }
+
   async getRuntimes(): Promise<RuntimeSummary[]> {
-    const value = await this.request<{ runtimes: unknown }>("/api/v1/runtimes");
+    const value = await this.request<{ runtimes: unknown }>("/api/v1/runtimes", {
+      headers: { [activityPresentationHeader]: "1" },
+    });
     return runtimeSummarySchema.array().parse(value.runtimes);
+  }
+
+  async getNativeSessions(
+    runtimeId: string,
+    projectId: string,
+    signal?: AbortSignal,
+  ): Promise<NativeSessionSummary[]> {
+    const value = await this.request<{ sessions: unknown }>(
+      "/api/v1/runtimes/" +
+        encodeURIComponent(runtimeId) +
+        "/native-sessions?projectId=" +
+        encodeURIComponent(projectId),
+      { headers: { [nativeResumeAvailabilityHeader]: "1" }, ...(signal && { signal }) },
+    );
+    return nativeSessionSummarySchema.array().parse(value.sessions);
   }
 
   async getSessions(): Promise<SessionSummary[]> {
@@ -92,10 +142,12 @@ export class HostClient {
     });
   }
 
-  async createSession(input: CreateSessionRequest): Promise<SessionCreated> {
+  async createSession(input: CreateSessionRequest, signal?: AbortSignal): Promise<SessionCreated> {
     const value = await this.request<{ session: unknown }>("/api/v1/sessions", {
       method: "POST",
       body: JSON.stringify(input),
+      headers: { [sessionConfigurationHeader]: "1" },
+      ...(signal && { signal }),
     });
     return sessionSchema.parse(value.session);
   }
@@ -107,13 +159,100 @@ export class HostClient {
     return sessionSchema.parse(value.session);
   }
 
+  async setCloudSettings(sessionId: string, input: CloudSettings): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "settings", {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async refreshCloudSession(sessionId: string): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "refresh", { method: "POST" });
+  }
+
+  async acknowledgeCloudFollowUp(sessionId: string, expectedSequence: number): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "reviewed", {
+      method: "POST",
+      body: JSON.stringify({ expectedSequence }),
+    });
+  }
+
+  async stopCloudSession(sessionId: string, requestId: string): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "stop", {
+      method: "POST",
+      body: JSON.stringify({ requestId }),
+    });
+  }
+
+  private async cloudSessionAction(
+    sessionId: string,
+    action: "settings" | "refresh" | "reviewed" | "stop",
+    init: RequestInit,
+  ): Promise<Session> {
+    const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/cloud/${action}`;
+    const value = await this.request<{ session: unknown }>(path, init);
+    const session = sessionSchema.parse(value.session);
+    if (session.id !== sessionId || !session.cloud)
+      throw new TypeError("Host returned a different cloud session");
+    return session;
+  }
+
+  async getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus | null> {
+    const value = await this.request("/api/v1/updates", signal ? { signal } : {});
+    return updateStatusSchema.nullable().parse(value);
+  }
+
+  async getSessionControls(sessionId: string, signal?: AbortSignal): Promise<SessionControls> {
+    const value = await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`, {
+      headers: { [executionControlsHeader]: "1", [sessionConfigurationHeader]: "1" },
+      ...(signal ? { signal } : {}),
+    });
+    return sessionControlsSchema.parse(value);
+  }
+
+  async setSessionControl(
+    sessionId: string,
+    input: ChangeSessionControl,
+    expectedConfigurationRevision?: string,
+  ): Promise<SessionControls> {
+    const value = await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/controls`, {
+      method: "PUT",
+      headers: {
+        [executionControlsHeader]: "1",
+        [sessionConfigurationHeader]: "1",
+        ...(expectedConfigurationRevision !== undefined && {
+          [expectedConfigurationRevisionHeader]: expectedConfigurationRevision,
+        }),
+      },
+      body: JSON.stringify(input),
+    });
+    return sessionControlsSchema.parse(value);
+  }
+
+  async disconnectSession(sessionId: string): Promise<void> {
+    await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/disconnect`, {
+      method: "POST",
+    });
+  }
+
   async sendPrompt(
     sessionId: string,
     input: PromptRequest,
+    expectedModeRevision?: number,
+    expectedConfigurationRevision?: string,
   ): Promise<AcceptedResponse & { turnId: string }> {
     return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompts`, {
       method: "POST",
       body: JSON.stringify(input),
+      headers: {
+        [sessionConfigurationHeader]: "1",
+        ...(expectedModeRevision !== undefined && {
+          [expectedModeRevisionHeader]: String(expectedModeRevision),
+        }),
+        ...(expectedConfigurationRevision !== undefined && {
+          [expectedConfigurationRevisionHeader]: expectedConfigurationRevision,
+        }),
+      },
     });
   }
 
@@ -168,7 +307,13 @@ export class HostClient {
 
   subscribe(
     sessionId: string,
-    handlers: { onEvent(event: EventEnvelope): void; onReconnect(): void; onOpen?(): void },
+    handlers: {
+      onEvent(event: EventEnvelope): void;
+      onReconnect(): void;
+      onOpen?(hasReplayBoundary: boolean): void;
+      onReplay?(): void;
+      onHistoryGap?(kind: "retention" | "restored"): void | Promise<void>;
+    },
   ): () => void {
     const controller = new AbortController();
     const path = `${this.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionId)}/events`;
@@ -190,7 +335,11 @@ export class HostClient {
 
     const connect = async () => {
       while (!stopped && !halted) {
-        const headers = new Headers({ Accept: "text/event-stream" });
+        const headers = new Headers({
+          Accept: "text/event-stream",
+          [activityPresentationHeader]: "1",
+          [cloudHeader]: "1",
+        });
         if (lastEventId !== null) headers.set("Last-Event-ID", lastEventId);
         let retryDelayMs = reconnectDelayMs;
         try {
@@ -218,6 +367,9 @@ export class HostClient {
               handlers.onReconnect();
               return;
             }
+            const kind = Number(lastEventId ?? 0) >= oldestSequence ? "restored" : "retention";
+            await handlers.onHistoryGap?.(kind);
+            if (stopped) return;
             lastEventId = String(oldestSequence - 1);
             historyRecoveries += 1;
           } else if (response.status === 429) {
@@ -231,17 +383,36 @@ export class HostClient {
           } else {
             if (!response.ok || !response.body) throw new Error("Event stream unavailable");
             transientFailures = 0;
-            handlers.onOpen?.();
-            await readEventStream(response.body, controller.signal, (id, data) => {
-              if (id) lastEventId = id;
-              try {
-                const event = eventEnvelopeSchema.parse(JSON.parse(data));
-                historyRecoveries = 0;
-                handlers.onEvent(event);
-              } catch {
-                // Ignore malformed frames and keep the connection alive for later events.
-              }
-            });
+            // An older host has no replay boundary, so retain its open semantics.
+            const boundary = response.headers.get(eventReplayThroughHeader);
+            const replayThrough = Number(boundary);
+            let replayed = Number(lastEventId ?? 0) >= replayThrough;
+            if (replayed) handlers.onOpen?.(boundary !== null);
+            else handlers.onReplay?.();
+            const heartbeatMs = Number(response.headers.get(eventHeartbeatHeader));
+            const idleTimeout =
+              Number.isSafeInteger(heartbeatMs) && heartbeatMs >= 1_000 && heartbeatMs <= 60_000
+                ? heartbeatMs * 3
+                : undefined;
+            await readEventStream(
+              response.body,
+              controller.signal,
+              (id, data) => {
+                if (id) lastEventId = id;
+                try {
+                  const event = eventEnvelopeSchema.parse(JSON.parse(data));
+                  historyRecoveries = 0;
+                  handlers.onEvent(event);
+                  if (!replayed && event.sequence >= replayThrough) {
+                    replayed = true;
+                    handlers.onOpen?.(true);
+                  }
+                } catch {
+                  // Ignore malformed frames and keep the connection alive for later events.
+                }
+              },
+              idleTimeout,
+            );
           }
           if (!stopped) handlers.onReconnect();
         } catch {
@@ -263,6 +434,7 @@ export class HostClient {
   private async request<T>(path: string, init: RequestInit = {}, authenticated = true): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
+    if (authenticated) headers.set(cloudHeader, "1");
     if (init.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
@@ -338,6 +510,7 @@ async function readEventStream(
   stream: ReadableStream<Uint8Array>,
   signal: AbortSignal,
   onFrame: (id: string, data: string) => void,
+  idleTimeout?: number,
 ): Promise<void> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
@@ -370,17 +543,21 @@ async function readEventStream(
 
   try {
     while (!signal.aborted) {
-      const { value, done } = await reader.read();
+      let timedOut = false;
+      const watchdog =
+        idleTimeout === undefined
+          ? undefined
+          : setTimeout(() => {
+              timedOut = true;
+              void reader.cancel().catch(() => {});
+            }, idleTimeout);
+      const { value, done } = await reader.read().finally(() => clearTimeout(watchdog));
+      // Preserve the last complete frame when the transport stops mid-event.
+      if (timedOut) return;
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       parseLines();
     }
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      buffer += "\n\n";
-      parseLines();
-    }
-    dispatch();
   } finally {
     reader.releaseLock();
   }

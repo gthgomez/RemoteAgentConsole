@@ -2,7 +2,7 @@
 
 A local-first control plane for coding-agent sessions. The host runs agents on your computer; the mobile-first PWA controls them through the host API.
 
-The next release uses a [pinned Happier composition](docs/decisions/maintained-controller.md) for the relay, daemon and phone interface. The commands below describe the legacy host and its development fixtures. See [the composition lock](distribution/composition-lock.json) for the selected source and upstream archives.
+Fieldwork is the installable client for the supported Node host. The host uses Codex app-server over stdio and ACP over stdio for Command Code and OpenCode. See [the Windows runbook](docs/runbooks/fieldwork-windows.md) for local operation and private access.
 
 ## Requirements
 
@@ -17,7 +17,7 @@ Install dependencies first:
 pnpm install
 ```
 
-The host uses a deterministic fake ACP runtime by default and also detects Command Code and OpenCode when installed. It only starts sessions in explicitly allowlisted folders. Set `RAC_PROJECTS_JSON` before starting the services:
+The host discovers installed Codex, Command Code and OpenCode CLIs and starts sessions in explicitly allowlisted folders. Set `RAC_PROJECTS_JSON` before starting the services:
 
 PowerShell:
 
@@ -32,9 +32,9 @@ Bash:
 RAC_PROJECTS_JSON='[{"id":"demo","displayName":"Demo project","path":"/home/me/code/Demo"}]' pnpm dev
 ```
 
-`pnpm dev` starts the authenticated host and Vite PWA. The host listens on `127.0.0.1:4318`; Vite serves the PWA and proxies `/api` to it. The host prints a one-time pairing code at startup; enter it in the PWA to pair the browser. Paired credentials stay in IndexedDB, and project paths stay on the host.
+`pnpm dev` starts the authenticated host and Vite PWA. The host listens on `127.0.0.1:4318`; Vite serves the PWA and proxies `/api` to it. An interactive host prints a one-time pairing code at startup. The Windows background launcher issues codes with its separate Pair command. Paired credentials stay in IndexedDB, and project paths stay on the host.
 
-For browser E2E only, use `pnpm --filter @remote-agent-console/host dev:test` to start the isolated unauthenticated test host. Do not expose that test host to a network.
+`pnpm --filter @remote-agent-console/web test:e2e` starts an isolated browser fixture with in-memory state, fake agents, and a per-run access key. The fixture is separate from the authenticated development and managed hosts.
 
 The production host serves the built PWA from the same loopback service after `pnpm build`; start it with `pnpm --filter @remote-agent-console/host start`. See [the host guide](apps/host/README.md) and [private Tailscale Serve runbook](docs/runbooks/tailscale-serve.md) for configuration and phone access.
 
@@ -68,7 +68,7 @@ pnpm build
 
 ## Architecture
 
-See [docs/CAMPAIGN.md](docs/CAMPAIGN.md) for the active milestone, scope, and architectural invariants. The web client talks to the local host API; ACP protocol details stay in the host-side ACP client.
+The authenticated REST API and replayable SSE are shared across all runtimes. The [architecture decision](docs/decisions/fieldwork-windows.md) covers runtime boundaries and how the earlier Happier composition was evaluated.
 
 ## Archive legacy history
 

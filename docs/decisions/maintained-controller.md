@@ -1,6 +1,6 @@
 # Maintained controller for the four-agent composition
 
-Accepted in the November 24 implementation handoff. The integration is under development.
+Historical November 24 decision. The [Fieldwork Windows decision](fieldwork-windows.md) supersedes this deployment direction for Codex, Command Code and OpenCode. The composition source and Babel research remain available for future work.
 
 Use Happier v0.2.21 as the relay, daemon and phone interface. Remote Agent Console owns the pinned build, restricted policy, Babel ACP bridge, Windows distribution and release qualification. Babel owns native execution and its gateway. Keep the current Remote Agent Console host available for legacy history export until migration and rollback are verified.
 

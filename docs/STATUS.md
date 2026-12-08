@@ -1,6 +1,132 @@
 # Status
 
-## Maintained-controller integration
+## Codex resume ownership
+
+Resume session keeps conversations visible when Codex reports an active owner or the Windows
+writer-lock check confirms one. The picker explains why the chat is unavailable, and Refresh list
+rechecks it after release. A competing owner discovered during resume returns an ownership
+conflict and leaves the dashboard clear of failed placeholder records for that conflict. The
+native-session inventory sends the unavailable rows only to clients that request them.
+
+## Simpler settings
+
+Settings opens with color scheme and reduced motion controls. Reset appearance restores the
+recommended defaults. Previously saved theme, activity detail and timing preferences take effect
+until reset. The launcher remembers the last successful local agent and project selection.
+Installed revision and recovery status are available under Updates.
+
+## Operational independence
+
+The supervisor's optional owner maintenance page serves a distinct loopback endpoint. It uses a
+locally enrolled credential, binds approvals to the exact staged manifest and request, and
+supports scheduling, cancellation before claim, and explicit retries after rollback. Releases
+seal the executable source, PWA and installed dependencies. The worker validates the seal
+before touching production. Normal update progress still appears in Updates and Recovery.
+
+SQLite startup rejects hard-linked database, sidecar and ownership files. Engineering audit
+exports are separate from conversation exports. Their redacted preview distinguishes recorded
+tool outcomes and permission events from independent verification, which requires separate evidence.
+
+See the [owner maintenance runbook](runbooks/fieldwork-windows.md#independent-owner-maintenance).
+
+## Production launch isolation
+
+The host rejects managed launch settings inherited by an ordinary development or test process.
+The Windows launcher opts in explicitly, derives the database from the selected data directory
+and validates a managed directory against its installation, port and staged release before
+creating logs or opening SQLite. Readiness publication refuses to replace another record.
+
+Native agents and the Cloud controller receive a scoped child environment. The independent
+supervisor and release validation start from clean Fieldwork settings. The browser fixture host
+uses only the fake runtime and dedicated fixture variables. The install root remains available
+to managed agents for the existing update-request workflow.
+
+The [Windows runbook](runbooks/fieldwork-windows.md#stale-readiness-with-a-live-listener) covers
+maintenance when an old listener remains live after losing its readiness record.
+
+## Quiet Precision
+
+The dashboard groups sessions by attention, activity, pin and recency. A session appears once in
+the main view. Search, filters and archives share the same implementation with the conversation
+sidebar. Names, pins and archives remain local to the browser. Unknown connection and Cloud
+delivery states are shown explicitly.
+
+New session chooses an agent, approved project and execution location. Resume session opens an
+existing Fieldwork record or attaches a selected native or Cloud conversation. Reattaching a
+mapped local conversation reuses its Fieldwork record and retained transcript. It does not
+synchronize external CLI turns written after Fieldwork detached. Setting changes remain scoped
+to the current native attachment.
+
+New Codex sessions start directly. Fieldwork requests workspace write and on-request approvals,
+and Codex supplies the approval reviewer. The chat shows the effective permissions and offers
+supported modes while the session is idle. An existing Codex conversation reattaches read-only
+unless a client explicitly supplies another policy.
+The application keeps paid Cloud submission separate from creating a draft.
+
+Settings groups themes, animation, agent availability, browser-local defaults, authorized
+projects, connection, device management guidance, and managed update status. The Adaptive
+Liquid effort-first picker remains in the composer. Production activation and physical device
+acceptance are separate from repository integration.
+
+## Adaptive Liquid candidate
+
+The composer opens a capability-driven effort picker first. Select the model name to open the searchable catalog. The picker supports touch and keyboard input and follows Fieldwork and system motion settings. The host checks a configuration revision before accepting a settings change or new prompt from a client that advertises revision support. Codex uses its paginated model catalog and keeps model and effort consistent when applying Default or Plan. Agent behavior, effective permissions, and the ACP runtimes' native modes retain their own semantics.
+
+Conversation search opens on demand. Response copy uses the original Markdown, with stable inline feedback. Tool rows show retained operations and status, including bounded workspace filenames and recognized Codex commands where available. The inspector places the current configuration and recorded outcomes above technical details. Raw tool output remains outside the activity record. See the [operator guide](runbooks/fieldwork-windows.md#session-controls).
+
+ROG-14 production was observed serving managed revision `7a9ede73afddadd8526cd4670d36dc4dae02a6e1` during this campaign. Adaptive Liquid requires a separately authorized activation. Android Lab reported no enabled owner enrollment for the physical phone.
+
+## Adaptive Workspace
+
+The session page offers a collapsible navigation rail on desktop and a session drawer on phones. The optional inspector contains recorded runtime details, session organization, and local transcript export. Names, pins, and archiving are browser preferences. Active and attention-needed sessions remain visible in the recent view while the host is reachable.
+
+Completed responses expose a one-action copy of retained Markdown. Fieldwork joins fragments with the same native message identity and keeps tool rows in chronological position. Imported responses with an unknown terminal outcome and interrupted responses have distinct copy labels. AI review opens a selectable, locally generated preview with best-effort redaction. Standard exports offer Markdown, plain text, and versioned JSON.
+
+Elapsed time and active-tool motion are enabled when unset. Message timestamps, tool durations, and balanced activity detail are the starting preferences. Previously saved choices stay in effect. See the [Adaptive Workspace guide](runbooks/fieldwork-windows.md#adaptive-workspace).
+
+The inspector uses recorded activity and available runtime capabilities. Native raw command arguments, unrestricted logs, independently verified Git changes, and historical model or permission snapshots remain unavailable. Worktree provisioning remains tracked separately in [PR #11](https://github.com/gthgomez/RemoteAgentConsole/pull/11).
+
+## Autonomy candidate
+
+The host verifies native Codex execution settings on thread start and resume. For sessions that support native settings updates, the execution-mode menu can change Codex presets while the thread is idle. The host waits for a matching settings notification before displaying the change or accepting a prompt under an uncertain policy. The composer exposes
+advertised Command Code and OpenCode modes and considers Codex collaboration choices requested until
+the next native turn accepts them. The host rejects stale mode selections while preserving individual
+approval decisions. Local and Cloud prompt retries use saved request identities to check receipts.
+
+The versioned Windows path stages exact Git revisions independently of development. The independent
+supervisor records requests and authorization, validates candidates with isolated state, drains the
+current host, and journals backup, activation, and recovery. The [Windows runbook](runbooks/fieldwork-windows.md#versioned-installation-and-recovery)
+covers operation and the local recovery command. The initial managed installation used
+revision `4810edfd0b311e8499b04956882000fbfc5dd753`.
+
+The separate offline adoption command preserves the selected e96361b database and project allowlist
+in a SQLite backup before any managed startup. A Windows disposable fixture exercised rejection
+of live source evidence, exact source-file preservation, retained session and device records, and
+recovery of a partially installed copy behind activation hold. Rejected held startup records a
+blocked import, stops the identified managed listener, and lets the original reclaim its port.
+The supervisor retries a transient loopback probe once while the same process and readiness record
+are current. An unexpected HTTP response, content digest, or owner still fails validation.
+On Windows the supervisor checks the launcher's exit independently of inherited pipe handles,
+then verifies the host readiness and activation hold.
+Managed adoption was observed on ROG-14. The private route served the new release and enforced the paired-device boundary. Physical acceptance remains separate.
+
+## Fieldwork Windows candidate
+
+The [Windows runbook](runbooks/fieldwork-windows.md) covers the supported installable PWA, local startup, pairing and recovery. The [architecture decision](decisions/fieldwork-windows.md) records the choice to use the existing Node host with native Codex app-server, Command Code ACP and OpenCode ACP.
+
+The local Windows qualification used Codex 0.173.0, Command Code 1.92.0 and OpenCode 2.4.4. Each completed a real streaming file-edit task against an isolated project and a follow-up in the same conversation. The resulting files were checked separately from the agents' responses. Interruption was exercised on all three. Native listing and resumption were exercised, including replayed conversation messages for both ACP agents. Command Code and OpenCode exercised real one-time approvals. Live Codex approval remains unexercised.
+
+The PWA shows runtime identity, project and session state, native session selection, persistent drafts and rendered Markdown. Follow CLI maps supported theme settings. Fieldwork exposes the selected model, supported effort levels, and native slash commands beside the composer. Model and effort changes were applied and restored on the installed Windows versions of all three runtimes. The live command probe completed Codex `/compact`, Command Code `/acp`, and OpenCode `/compact`. The owner exercised all three runtimes in Galaxy Chrome. Structured file diffs, Android standalone installation, and cellular acceptance remain open.
+
+The activity update keeps assistant output before and after tool calls in order and retains terminal tool details across late updates. A single work row reflects live waiting, streaming, tool, approval and stopping states. Reconnection suppresses active indicators until replay catches up. The three runtime profiles, unified and reduced motion choices, optional elapsed time, and optional tool animation are covered by [the runbook](runbooks/fieldwork-windows.md#activity-motion). Live Windows browser runs completed and independently checked a fixture file for all three runtimes, including one-time approvals for Command Code and OpenCode. The motion and chronology changes passed 90 unit and integration tests, 16 Chromium tests, and the production PWA offline test. Physical Galaxy acceptance for the activity update remains open.
+
+## Command Code Cloud candidate
+
+The same PWA can draft, submit, check, attach to, follow up on and explicitly stop Command Code Cloud tasks for repositories approved on the host. The controller uses the official Command Code 1.94 headless CLI. Command Code 1.94.0 on Windows was verified for account sign-in, scoped read-only discovery and the model catalog. No Cloud sessions were listed during the probe. Deterministic host and browser tests exercise the write paths, recovery and scope checks. Live Cloud task qualification requires an approved repository and branch, provider entitlement and app access, and a spending budget. [Cloud setup and acceptance](runbooks/fieldwork-windows.md#command-code-cloud)
+
+The CLI reports task acceptance, current session state and available PR links. Use the native Command Code terminal for Cloud conversation and tool history and open the reported link for GitHub review. Cloud model and effort are requested settings. Cloud execution and billing operate independently of the Windows host.
+
+## Historical maintained-controller integration
 
 The November 24 campaign selects a [pinned Happier composition](decisions/maintained-controller.md). The pinned source, affected-file hashes and upstream Windows archive digests were checked on Linux. The restricted build, native runtime checks, migration and Android-over-cellular qualification are pending. The milestones below describe the legacy host.
 
@@ -13,11 +139,15 @@ The November 24 campaign selects a [pinned Happier composition](decisions/mainta
 - The relay supports `--autostart on-demand` for local user installation. The Windows plan registers a manual task with no sign-in trigger. The standalone [Windows process owner](../native/windows-launch/README.md) passed eleven native fixture cases, including separate synthetic stdin/stdout/stderr, supervisor death, and survival of an unrelated peer. The synchronous pipe library is not wired to Codex. Task scheduling, packaged shutdown, and real adapter I/O remain unverified.
 - GitHub did not start the Windows or Linux jobs at Codex witness commit `7164b75d` because of the Actions budget. [Composition workflow run](https://github.com/gthgomez/RemoteAgentConsole/actions/runs/45497483750). There is no hosted pass for that run.
 
-## Current milestone
+## Original ACP prototype
+
+The following sections describe the archived proof-of-concept status recorded in October 2026. The supported application and current qualification are described above.
+
+### Milestone
 
 Milestones 0 and 1 are complete. The deterministic fake ACP agent works through the host REST/SSE API and mobile PWA, including permissions, cancellation, process failure, reconnect, reload, and continued prompting. SQLite persists sessions, event replay, idempotency, and device auth state across host restarts. Device pairing and authenticated REST/SSE work in the PWA. Milestones 2 and 3 remain in progress: Command Code and OpenCode create sessions through the host, but real prompt/permission compatibility remains to be verified.
 
-## Latest known-green commit
+### Known-green commit at the time
 
 `bea5845` — `docs: record SSE reliability hardening`
 
@@ -25,7 +155,7 @@ On 2026-10-13, `pnpm verify` and `pnpm build` passed on this integrated commit. 
 
 The prior integrated-tree verification also passed `pnpm --filter @remote-agent-console/web test:e2e` (10 tests) and `pnpm --filter @remote-agent-console/web test:pwa`; those browser checks were not rerun for this repository publication review.
 
-## What works today
+### Capabilities at the time
 
 - Strict TypeScript/pnpm monorepo with workspace verification, build, and development commands.
 - Stable ACP v1 stdio client and deterministic fake ACP child.
@@ -40,35 +170,35 @@ The prior integrated-tree verification also passed `pnpm --filter @remote-agent-
 - Mobile-first installable PWA with app-shell offline caching, device pairing, authenticated session creation/activity, tool cards, permission controls, cancellation, and reconnect/reload behavior.
 - Playwright E2E covers pair/reload/invalid-code flows, authenticated SSE replay, session streaming, tool activity, permission response/cancel, completion, another prompt, reconnect, and runtime crash.
 - Production host serves the built PWA app shell and static assets from `apps/web/dist` alongside the API, with SPA route fallback from one loopback service. API routes remain authenticated.
-- Normal `pnpm dev` uses pairing and API authentication and prints a one-time pairing code. The unauthenticated `dev:test` entry point is reserved for Playwright E2E.
+- Normal `pnpm dev` uses pairing and API authentication and prints a one-time pairing code. The `dev:test` entry point uses a per-run fixture access key and is reserved for Playwright E2E.
 - The host runtime supervisor exposes the fake runtime plus Command Code and OpenCode. Both local binaries initialized ACP and created a session through the host without sending a model prompt. Observed results are in `docs/compatibility/`.
 
-## What does not work yet
+### Gaps at the time
 
 - Live Command Code/OpenCode prompt streaming, permission, cancellation, and session continuation are unverified.
 - No runtime session reattachment/resume after host restart; persisted sessions are visible but disconnected, and prompts are never replayed.
 - Production PWA serving requires `pnpm build` first; development still uses Vite and its API proxy.
 - No real Windows laptop + Android phone acceptance run.
 
-## Active branch
+### Prototype branch
 
 `feat/fake-acp-vertical-slice`
 
-## Known blockers
+### Blockers at the time
 
 - Real Windows laptop and Android phone are unavailable in this environment. Windows-specific discovery has unit coverage, but native executable behavior and real-device networking still need verification on the target devices.
 
-## Next three tasks
+### Qualification tasks at the time
 
 1. Verify real Command Code/OpenCode prompts, permissions, cancellation, and continuation.
 2. Implement host-restart runtime reattachment where supported and test runtime upgrade/recovery behavior.
 3. Run private Tailscale access on the Windows laptop and Android phone and record acceptance evidence.
 
-## Last real-device test
+### Device testing at the time
 
 Not run. Browser E2E uses the integrated fake ACP runtime on Linux; `docs/runbooks/tailscale-serve.md` documents the private real-device check.
 
-## Runtime compatibility
+### Prototype runtime compatibility
 
 - Command Code 1.75.1: live ACP initialize/session creation confirmed; live prompt/permission behavior pending.
 - OpenCode 2.0.24: live ACP initialize/session creation confirmed; live prompt/permission behavior pending.
