@@ -15,6 +15,8 @@ Build a local-first control plane for coding-agent sessions. The host runs agent
 - Bind to loopback by default. Tailscale Serve is the intended private transport; never enable Funnel by default.
 - Keep MVP scope aligned with `docs/CAMPAIGN.md` and the supplied architecture brief.
 
+For Fieldwork release operations, follow the [Windows activation runbook](docs/runbooks/fieldwork-windows.md#activate-an-approved-release).
+
 ## Commands
 
 - `pnpm dev` — local development.

@@ -158,14 +158,23 @@ Restart the original only before a managed commit. The abort command refuses aft
 unchanged original lacks any work accepted by the managed host after activation. The supervisor does not change network routing or restart the original itself. Use a fresh managed
 target to retry an abandoned import.
 
-Authorize the staged candidate once in a local interactive owner terminal. An engineering agent
-can record the request from any local harness using the installation root in its
-`RAC_FIELDWORK_INSTALL_ROOT` environment. The request returns a receipt immediately so the agent can
-finish its active turn.
+### Activate an approved release
+
+Use the owner's approval for the exact verified release they asked to activate. When the agent is
+running on the Fieldwork host under the same Windows account as the installed supervisor, run the
+built-in authorization command in a local interactive terminal. The maintenance page is the owner
+approval route when an interactive terminal under that account is unavailable.
+
+Use the installed supervisor and the full staged revision. A local harness can get the installation
+root from `RAC_FIELDWORK_INSTALL_ROOT` when it is set. The request receipt identifies the revision and
+manifest digest. Confirm both against the staged release before authorizing it.
 
 ```powershell
-node $supervisor authorize $installation $candidateRevision
 node $supervisor request $installation $candidateRevision
+if ($LASTEXITCODE -ne 0) { throw 'Fieldwork update request failed' }
+# Compare the requested revision and manifest digest with the staged release.
+node $supervisor authorize $installation $candidateRevision
+if ($LASTEXITCODE -ne 0) { throw 'Fieldwork update authorization failed' }
 node $supervisor status $installation
 ```
 
@@ -175,7 +184,8 @@ production database with the candidate. The worker verifies the identified relea
 holds API traffic, commits the new revision, and verifies that the host accepts authenticated
 traffic again. Failed activations before the commit restore the previous SQLite backup and release.
 Open **Settings → Updates** to see the installed revision and the latest
-candidate status.
+candidate status. After the authorized revision is active, verify the private app URL serves its
+built assets.
 
 If the worker has exited, run the recovery command from Windows using the independent supervisor.
 It reads the same journal and resumes the owned installation.
