@@ -12,6 +12,7 @@ import {
   cloudIsWorking,
   cloudPromptLimit,
   cloudStopCanRetry,
+  usageCommand,
 } from "@remote-agent-console/contracts";
 import {
   type ReactNode,
@@ -56,6 +57,7 @@ import {
   settlePermission,
   unavailableStates,
 } from "./transcript";
+import { UsageMonitor } from "./usage-monitor.js";
 import {
   client,
   draftText,
@@ -133,6 +135,7 @@ export function SessionWorkspace({
   const [
     {
       session,
+      usage,
       activity,
       permissions,
       auditPermissions,
@@ -932,7 +935,20 @@ export function SessionWorkspace({
     }
   }
 
+  const [usageRequest, setUsageRequest] = useState<{
+    view: NonNullable<ReturnType<typeof usageCommand>>;
+  }>();
+  const requestedUsage =
+    !pendingPrompt && !draftAttachments.length ? usageCommand(prompt) : undefined;
+
   async function send() {
+    if (requestedUsage) {
+      setUsageRequest({ view: requestedUsage });
+      setPrompt("");
+      saveDraft(draftKey, "");
+      updateCachedDraft(id, "");
+      return;
+    }
     const pending = pendingPrompt;
     const text = pending?.text ?? prompt.trim();
     const attachmentIds = pending
@@ -1810,7 +1826,12 @@ export function SessionWorkspace({
                   (!event.ctrlKey && !event.metaKey && matchMedia("(pointer: coarse)").matches)
                 )
                   return;
-                if (event.currentTarget.value.startsWith("/") && !event.ctrlKey && !event.metaKey)
+                if (
+                  !requestedUsage &&
+                  event.currentTarget.value.startsWith("/") &&
+                  !event.ctrlKey &&
+                  !event.metaKey
+                )
                   return;
                 event.preventDefault();
                 void send();
@@ -1841,7 +1862,11 @@ export function SessionWorkspace({
                 Stop
               </button>
             )}
-            {cloud ? (
+            {requestedUsage ? (
+              <button type="submit" className="secondary">
+                Show usage
+              </button>
+            ) : cloud ? (
               <button
                 className="primary cloud-send"
                 type="submit"
@@ -1895,6 +1920,16 @@ export function SessionWorkspace({
             </div>
           )}
         </form>
+        {session && (
+          <UsageMonitor
+            key={session.id}
+            client={client}
+            runtimeId={cloud ? "command-code-cloud" : session.runtimeId}
+            usage={usage ?? session.usage}
+            connected={connected && !stopped}
+            request={usageRequest}
+          />
+        )}
       </div>
       {desktopInspector && inspectorOpen && !showApproval && (
         <aside className="adaptive-inspector" aria-label="Session details">

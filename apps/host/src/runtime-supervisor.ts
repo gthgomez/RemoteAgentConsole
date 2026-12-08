@@ -147,6 +147,17 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   }
 
   return {
+    async readAccountUsage(runtimeId, refresh) {
+      const adapter = adapters.get(runtimeId);
+      const project = projects.keys().next().value;
+      if (!adapter?.readAccountUsage || project === undefined) return undefined;
+      try {
+        await projectFor(project);
+        return await adapter.readAccountUsage(project, refresh);
+      } catch {
+        return undefined;
+      }
+    },
     async runtimes(): Promise<readonly RuntimeSummary[]> {
       const resolved = await Promise.all(
         summaries.map(async (summary) => {

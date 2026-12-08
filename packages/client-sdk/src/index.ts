@@ -51,7 +51,10 @@ import {
   sessionSnapshotSchema,
   type UpdateProjectRequest,
   type UpdateStatus,
+  type UsageOverview,
   updateStatusSchema,
+  usageOverviewSchema,
+  usagePresentationHeader,
 } from "@remote-agent-console/contracts";
 
 export type {
@@ -223,6 +226,12 @@ export class HostClient {
     );
   }
 
+  async getUsage(refresh = false): Promise<UsageOverview> {
+    return usageOverviewSchema.parse(
+      await this.request<unknown>(refresh ? "/api/v1/usage?refresh=1" : "/api/v1/usage"),
+    );
+  }
+
   async getRuntimes(): Promise<RuntimeSummary[]> {
     const value = await this.request<{ runtimes?: unknown }>("/api/v1/runtimes", {
       headers: { [activityPresentationHeader]: "1" },
@@ -281,7 +290,7 @@ export class HostClient {
     const value = await this.request<unknown>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/snapshot`,
       {
-        headers: { [activityPresentationHeader]: "1" },
+        headers: { [activityPresentationHeader]: "1", [usagePresentationHeader]: "1" },
         ...(signal ? { signal } : {}),
       },
     );
@@ -536,6 +545,7 @@ export class HostClient {
         const headers = new Headers({
           Accept: "text/event-stream",
           [activityPresentationHeader]: "1",
+          [usagePresentationHeader]: "1",
           [cloudHeader]: "1",
           [cloudDetailsHeader]: "1",
         });

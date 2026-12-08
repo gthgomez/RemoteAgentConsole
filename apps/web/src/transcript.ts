@@ -3,7 +3,7 @@ import type {
   SessionSnapshot,
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
-import type { ToolDetails } from "@remote-agent-console/contracts";
+import { applyUsage, type SessionUsage, type ToolDetails } from "@remote-agent-console/contracts";
 
 type Permission = Extract<EventEnvelope, { eventType: "permission.requested" }>["payload"];
 type ToolPayload = Extract<EventEnvelope, { eventType: "tool.updated" }>["payload"];
@@ -55,6 +55,7 @@ type Work = {
 
 export type Conversation = {
   session?: SessionSummary;
+  usage?: SessionUsage;
   activity: Activity[];
   permissions: ActivePermission[];
   auditPermissions: AuditPermission[];
@@ -84,6 +85,7 @@ export function conversationFromSnapshot(snapshotData: SessionSnapshot): Convers
   const snap = snapshotData.snapshot;
   return {
     session: snap.session ?? snapshotData.session,
+    ...(snap.usage && { usage: snap.usage }),
     activity: snap.activity as Activity[],
     permissions: snap.permissions as ActivePermission[],
     auditPermissions: snap.auditPermissions as AuditPermission[],
@@ -252,6 +254,8 @@ export function applyEvent(previous: Conversation, event: EventEnvelope): Conver
     ];
   }
   switch (event.eventType) {
+    case "usage.updated":
+      return { ...previous, usage: applyUsage(previous.usage, event.payload, event.timestamp) };
     case "cloud.updated": {
       if (!state.session?.cloud) return state;
       const { cloud, status, activeTurnId, nativeSessionId, settledTurn } = event.payload;

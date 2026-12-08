@@ -33,6 +33,8 @@ export async function createRuntimeSessionPort(
   const permissionIds = new Map<string, string>();
   const toHostEvent = (event: AcpRuntimeEvent): RuntimeEvent => {
     switch (event.type) {
+      case "usage.updated":
+        return { eventType: "usage.updated", payload: event.usage };
       case "message.user":
       case "message.delta":
         return {
@@ -101,13 +103,14 @@ export async function createRuntimeSessionPort(
         return { eventType: "session.error", payload: { message: event.message } };
     }
   };
-  if (!input.retainHistory) {
-    for (const event of runtimeSession.history ?? []) input.onEvent(toHostEvent(event));
+  for (const event of runtimeSession.history ?? []) {
+    if (!input.retainHistory || event.type === "usage.updated") input.onEvent(toHostEvent(event));
   }
   const unsubscribe = runtimeSession.subscribe((event) => input.onEvent(toHostEvent(event)));
 
   return {
     nativeSessionId: runtimeSession.id,
+    ...(runtimeSession.readAccountUsage && { readAccountUsage: runtimeSession.readAccountUsage }),
     ...(runtimeSession.getControls && {
       getControls: () => runtimeSession.getControls?.() ?? { commands: [] },
     }),

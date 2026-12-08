@@ -11,8 +11,10 @@ import type {
   UpdateStatus,
 } from "@remote-agent-console/contracts";
 import {
+  type AccountUsage,
   activityPresentationHeader,
   apiErrorSchema,
+  applyUsage,
   attachmentLimits,
   type CloudReadiness,
   cancelAcceptedResponseSchema,
@@ -60,6 +62,9 @@ import {
   sessionSnapshotSchema,
   sessionsResponseSchema,
   updateProjectRequestSchema,
+  usageCommand,
+  usageOverviewSchema,
+  usagePresentationHeader,
 } from "@remote-agent-console/contracts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import {
@@ -465,7 +470,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         payload: { message: "Runtime emitted an invalid event" },
       });
     }
-    stored.summary.updatedAt = new Date().toISOString();
+    if (event.eventType === "usage.updated") {
+      stored.summary.usage = applyUsage(stored.summary.usage, event.payload, event.timestamp);
+    } else stored.summary.updatedAt = event.timestamp;
     let interruptedTurnId: string | null = null;
     if (event.eventType === "permission.requested") {
       if (stored.summary.activeTurnId !== event.payload.turnId) return null;
@@ -532,7 +539,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     return event;
   };
 
-  const summary = (stored: StoredSession): SessionSummary => sessionSchema.parse(stored.summary);
+  const summary = (stored: StoredSession): SessionSummary => {
+    const { usage: _usage, ...publicSummary } = stored.summary;
+    return sessionSchema.parse(publicSummary);
+  };
   const cloud = options.cloud;
   const cloudSessions = cloud && createCloudSessions(cloud, store, append);
   const cloudVary = `${cloudHeader}, ${cloudDetailsHeader}`;
@@ -814,6 +824,42 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       }
     },
   );
+
+  app.get<{ Querystring: { refresh?: string } }>("/api/v1/usage", async (request, reply) => {
+    const runtimes = await options.supervisor.runtimes();
+    const refresh = request.query.refresh === "1";
+    const read = async (id: string): Promise<AccountUsage> => {
+      const session = [...store.sessions.values()].find(
+        (item) => item.summary.runtimeId === id && item.runtimeSession?.readAccountUsage,
+      );
+      return (
+        session?.runtimeSession?.readAccountUsage?.(refresh) ??
+        (await options.supervisor.readAccountUsage?.(id, refresh)) ?? {
+          state: id === "codex" ? "unavailable" : "unsupported",
+          limits: [],
+        }
+      );
+    };
+    const overview = await Promise.all(
+      runtimes.map(async (runtime) => ({
+        id: runtime.id,
+        name: runtime.displayName,
+        account: await read(runtime.id),
+      })),
+    );
+    if (!isAuthorized(request))
+      return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+    if (optedIn(request))
+      overview.push({
+        id: "command-code-cloud",
+        name: "Command Code Cloud",
+        account: { state: "unsupported", limits: [] },
+      });
+    return reply
+      .header("cache-control", "no-store")
+      .header("vary", cloudVary)
+      .send(usageOverviewSchema.parse(overview));
+  });
 
   app.get("/api/v1/runtimes", async (request, reply) => {
     const includeActivity = request.headers[activityPresentationHeader] === "1";
@@ -1543,9 +1589,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const sessionSummary = projectSession(request, summary(stored));
       const retained = store.events.get(request.params.sessionId) ?? [];
       const events = hasCloudDetails(request) ? retained : retained.map(withoutCloudEventDetails);
+      const includeUsage = request.headers[usagePresentationHeader] === "1";
       const snapshot = reduceSessionSnapshot(sessionSummary, events, { includeActivityDetails });
+      if (!includeUsage) delete snapshot.snapshot.usage;
+      else if (stored.summary.usage) snapshot.snapshot.usage = stored.summary.usage;
       return reply
-        .header("vary", `${cloudVary}, ${activityPresentationHeader}`)
+        .header("vary", `${cloudVary}, ${activityPresentationHeader}, ${usagePresentationHeader}`)
         .send(sessionSnapshotSchema.parse(snapshot));
     },
   );
@@ -1989,6 +2038,16 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(400).send(emptyError("validation_error", "Invalid prompt request"));
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      if (!parsed.data.reconcileOnly && usageCommand(parsed.data.text)) {
+        return reply
+          .code(422)
+          .send(
+            emptyError(
+              "fieldwork_usage_command",
+              "Open Usage in the composer to inspect telemetry without sending a prompt.",
+            ),
+          );
+      }
       const key = idemKey(`prompt:${request.params.sessionId}`, parsed.data.requestId);
       const { reconcileOnly, ...submission } = parsed.data;
       const fingerprint = JSON.stringify(submission);
@@ -2360,6 +2419,13 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const oldestSequence = store.oldestEventSequence(sessionId) ?? 1;
       const latestSequence = store.nextSequence(sessionId) - 1;
+      const includeUsage = request.headers[usagePresentationHeader] === "1";
+      const replayThrough = includeUsage
+        ? latestSequence
+        : (store.events
+            .get(sessionId)
+            ?.filter((event) => event.eventType !== "usage.updated")
+            .at(-1)?.sequence ?? afterSequence);
       const cursorAhead = afterSequence > latestSequence;
       if (cursorAhead || afterSequence < oldestSequence - 1) {
         return reply.code(410).send(
@@ -2424,7 +2490,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           "cache-control": "no-cache, no-transform",
           connection: "keep-alive",
           "x-accel-buffering": "no",
-          [eventReplayThroughHeader]: latestSequence,
+          [eventReplayThroughHeader]: replayThrough,
           [eventHeartbeatHeader]: heartbeatIntervalMs,
         });
         reply.raw.flushHeaders();
@@ -2444,6 +2510,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           return false;
         };
         const writeEvent = (event: EventEnvelope) => {
+          if (!includeUsage && event.eventType === "usage.updated") return true;
           const cloudEvent = hasCloudDetails(request) ? event : withoutCloudEventDetails(event);
           const projected = includeActivity ? cloudEvent : withoutActivityDetails(cloudEvent);
           return writeFrame(`id: ${event.sequence}\ndata: ${JSON.stringify(projected)}\n\n`);

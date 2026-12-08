@@ -1,4 +1,5 @@
 import type {
+  AccountUsage,
   ChangeSessionControl,
   CodexExecutionSettings,
   EventEnvelope,
@@ -21,6 +22,7 @@ export class NativeSessionBusyError extends Error {}
 export interface RuntimeSessionPort {
   readonly nativeSessionId?: string;
   close?(): Promise<void>;
+  readAccountUsage?(refresh: boolean): Promise<AccountUsage>;
   getControls?(): SessionControls | Promise<SessionControls>;
   setControl?(input: ChangeSessionControl): Promise<SessionControls>;
   prompt(
@@ -36,6 +38,7 @@ export interface RuntimeSessionPort {
 /** Narrow seam for a runtime-core adapter; ACP details stay behind this port. */
 export interface RuntimeSupervisorPort {
   runtimes(): readonly RuntimeSummary[] | Promise<readonly RuntimeSummary[]>;
+  readAccountUsage?(runtimeId: string, refresh: boolean): Promise<AccountUsage | undefined>;
   updateProjects?(projects: readonly HostProject[]): void;
   close?(): Promise<void>;
   listNativeSessions?(input: {

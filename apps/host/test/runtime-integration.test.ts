@@ -21,6 +21,47 @@ describe("host with the fake ACP runtime", () => {
     closeApp = undefined;
   });
 
+  it("reserves Fieldwork usage commands before dispatch and serves an independent overview", async () => {
+    const supervisor = createFakeRuntimeSupervisor({ projects: [project] });
+    const app = createHostApp({ machineId: "machine-test", projects: [project], supervisor });
+    closeApp = () => app.close();
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/v1/sessions",
+      payload: { requestId: "create-usage", projectId: "demo", runtimeId: "fake" },
+    });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().session.id;
+    const path = `/api/v1/sessions/${id}`;
+    const before = (await app.inject(`${path}/snapshot`)).json().highWaterSequence;
+    for (const [index, text] of [
+      "/usage",
+      "/context",
+      "/limits",
+      "/usage all",
+      "/usage refresh",
+      "/usage session",
+    ].entries()) {
+      const rejected = await app.inject({
+        method: "POST",
+        url: `${path}/prompts`,
+        payload: { requestId: `usage-${index}`, text },
+      });
+      expect(rejected.statusCode).toBe(422);
+      expect(rejected.json().error.code).toBe("fieldwork_usage_command");
+    }
+    const snapshot = (await app.inject(`${path}/snapshot`)).json();
+    expect(snapshot.highWaterSequence).toBe(before);
+    expect(snapshot.session.activeTurnId).toBeNull();
+    const overview = await app.inject("/api/v1/usage");
+    expect(overview.statusCode).toBe(200);
+    expect(overview.json()).toContainEqual({
+      id: "fake",
+      name: "Fake ACP",
+      account: { state: "unsupported", limits: [] },
+    });
+  });
+
   it("streams a prompt through ACP, resolves the runtime permission, completes, and cancels", async () => {
     const supervisor = createFakeRuntimeSupervisor({ projects: [project] });
     const app = createHostApp({ machineId: "machine-test", projects: [project], supervisor });

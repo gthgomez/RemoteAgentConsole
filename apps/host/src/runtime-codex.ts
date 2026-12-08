@@ -7,10 +7,13 @@ import {
   codexExecutionSettingsSchema,
   defaultCodexExecution,
   type NativeSessionSummary,
+  nativeTokens,
   type RuntimeCapabilities,
   type SessionControls,
   sameCodexExecution,
   type ToolDetails,
+  usageObject,
+  usageUpdateSchema,
 } from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
@@ -20,6 +23,7 @@ import type {
 } from "@remote-agent-console/runtime-core";
 import { CodexRpc, type RpcFrame } from "./codex-rpc.js";
 import { lockedCodexThreads } from "./codex-thread-locks.js";
+import { createCodexAccountUsage } from "./codex-usage.js";
 import { NativeSessionBusyError } from "./ports.js";
 import type { Launch } from "./runtime-launch.js";
 
@@ -52,6 +56,7 @@ type Turn = { id: string; status: string; items?: Item[] };
 type Thread = {
   id: string;
   cwd: string;
+  modelProvider?: string;
   name?: string;
   preview?: string;
   updatedAt: number;
@@ -151,6 +156,7 @@ export function createCodexAdapter(
   env: NodeJS.ProcessEnv,
   projects: Readonly<Record<string, string>>,
 ): RuntimeAdapter {
+  const accountUsage = createCodexAccountUsage();
   async function connect(projectId: string) {
     const cwd = Object.hasOwn(projects, projectId) ? projects[projectId] : undefined;
     if (!cwd || !isAbsolute(cwd)) throw new Error("Project is not allowlisted");
@@ -167,6 +173,9 @@ export function createCodexAdapter(
   return {
     id: "codex",
     displayName: "Codex",
+    readAccountUsage(projectId, refresh) {
+      return accountUsage.read(async () => (await connect(projectId)).rpc, refresh);
+    },
     async listSessions({ projectId }): Promise<NativeSessionSummary[]> {
       const { rpc, cwd, codexHome } = await connect(projectId);
       try {
@@ -215,7 +224,12 @@ export function createCodexAdapter(
           };
           if (!nativeSessionId) {
             const started = await rpc.request<ThreadResult>("thread/start", security);
-            return codexSession(rpc, started, confirmedCodexExecution(started, requested));
+            return codexSession(
+              rpc,
+              started,
+              confirmedCodexExecution(started, requested),
+              accountUsage,
+            );
           }
           const { thread: existing } = await rpc.request<{ thread: Thread }>("thread/read", {
             threadId: nativeSessionId,
@@ -232,7 +246,12 @@ export function createCodexAdapter(
           });
           if (!(await matchesProject(resumed.thread.cwd, cwd)))
             throw new Error("Codex thread project changed");
-          return codexSession(rpc, resumed, confirmedCodexExecution(resumed, requested));
+          return codexSession(
+            rpc,
+            resumed,
+            confirmedCodexExecution(resumed, requested),
+            accountUsage,
+          );
         },
         close: () => rpc.close(),
       };
@@ -437,6 +456,7 @@ function codexSession(
   rpc: CodexRpc,
   result: ThreadResult,
   codexExecution: CodexExecutionSettings | undefined,
+  accountUsage: ReturnType<typeof createCodexAccountUsage>,
 ): RuntimeSession {
   const { thread } = result;
   let model = result.model;
@@ -557,6 +577,7 @@ function codexSession(
   const seenRequests = new Set<string | number>();
   let active = false;
   let activeId: string | undefined;
+  let compactedTurn: string | undefined;
   let starting: Promise<unknown> | undefined;
   let lost = false;
   const emit = (event: RuntimeEvent) => {
@@ -629,7 +650,39 @@ function codexSession(
       void handleRequest(message, update).catch(() => rpc.onFailure());
       return;
     }
+    if (message.method === "account/updated") accountUsage.invalidate();
+    if (message.method === "account/rateLimits/updated") accountUsage.update(rpc, message.params);
     if (update.threadId !== thread.id) return;
+    if (message.method === "thread/tokenUsage/updated") {
+      const native = usageObject(usageObject(message.params).tokenUsage);
+      const last = nativeTokens(native.last);
+      const total = nativeTokens(native.total);
+      const parsed = usageUpdateSchema.safeParse({
+        provider: thread.modelProvider,
+        total,
+        latest: last && { id: update.turnId, scope: "model-call", tokens: last },
+        context:
+          (last?.total !== undefined && {
+            used: last.total,
+            size: native.modelContextWindow ?? undefined,
+            quality: "estimated",
+          }) ||
+          undefined,
+      });
+      if (parsed.success) emit({ type: "usage.updated", usage: parsed.data });
+      return;
+    }
+    if (message.method === "model/rerouted")
+      emit({ type: "usage.updated", usage: { context: null } });
+    if (
+      message.method === "thread/compacted" ||
+      (message.method === "item/completed" && update.item?.type === "contextCompaction")
+    ) {
+      if (!update.turnId || update.turnId !== compactedTurn) {
+        compactedTurn = update.turnId;
+        emit({ type: "usage.updated", usage: { compacted: true } });
+      }
+    }
     if (message.method === "thread/settings/updated") {
       const settings = (
         message.params as {
@@ -648,6 +701,8 @@ function codexSession(
         settings.model.length <= 256
       ) {
         const followingEffort = settings.effort;
+        if (nativeModel !== settings.model)
+          emit({ type: "usage.updated", usage: { context: null } });
         nativeModel = settings.model;
         nativeEffort =
           followingEffort === null ||
@@ -720,6 +775,9 @@ function codexSession(
     id: thread.id,
     capabilities: codexCapabilities,
     history: history(thread),
+    ...(thread.modelProvider === "openai" && {
+      readAccountUsage: (refresh: boolean) => accountUsage.read(rpc, refresh),
+    }),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -792,6 +850,7 @@ function codexSession(
         const nativeDefault = next?.defaultReasoningEffort;
         const restore = choices.some((choice) => choice.value === remembered);
         model = value;
+        emit({ type: "usage.updated", usage: { context: null } });
         if (restore) {
           effort = remembered;
           effortResolution = "remembered";
