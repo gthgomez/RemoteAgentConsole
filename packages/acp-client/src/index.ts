@@ -62,6 +62,29 @@ const toolLabels: Partial<Record<acp.ToolKind, string>> = {
   fetch: "Fetch resource",
 };
 
+function sanitizeHumanTitle(raw: string | null | undefined): string | undefined {
+  const cleaned = raw
+    ?.replace(/\p{Cc}/gu, " ")
+    .trim()
+    .slice(0, 180);
+  if (!cleaned) return undefined;
+  if (
+    (cleaned.startsWith("{") || cleaned.startsWith("[")) &&
+    (/^[[{]\s*"[^"]+"\s*:/.test(cleaned) ||
+      (() => {
+        try {
+          JSON.parse(cleaned);
+          return true;
+        } catch {
+          return false;
+        }
+      })())
+  ) {
+    return undefined;
+  }
+  return cleaned;
+}
+
 function describeTool(
   tool: acp.ToolCall | acp.ToolCallUpdate,
   turnId: string,
@@ -71,10 +94,7 @@ function describeTool(
     tool.kind && (Object.hasOwn(toolLabels, tool.kind) || tool.kind === "other")
       ? (tool.kind as ToolDetails["kind"])
       : previous?.details?.kind;
-  const title = tool.title
-    ?.replace(/\p{Cc}/gu, " ")
-    .trim()
-    .slice(0, 180);
+  const title = sanitizeHumanTitle(tool.title);
   const name = tool.name?.trim();
   const label =
     title && title !== tool.toolCallId
@@ -214,11 +234,19 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
         const permissionId = `permission-${randomUUID()}`;
         return new Promise<acp.RequestPermissionResponse>((resolve) => {
           permissions.set(permissionId, { resolve, options: params.options });
+          const permissionTitle =
+            sanitizeHumanTitle(params.toolCall.title) ??
+            (params.toolCall.kind && toolLabels[params.toolCall.kind]) ??
+            "Allow tool execution";
           emit({
             type: "permission.requested",
             turnId,
             permissionId,
-            title: params.toolCall.title ?? params.toolCall.toolCallId,
+            title:
+              permissionTitle === params.toolCall.toolCallId
+                ? ((params.toolCall.kind && toolLabels[params.toolCall.kind]) ??
+                  "Allow tool execution")
+                : permissionTitle,
             options: params.options.map(({ optionId, kind, name }) => ({ optionId, kind, name })),
           });
         });

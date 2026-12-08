@@ -6,6 +6,8 @@ const rpc = vi.hoisted(() => ({
   initialize: vi.fn(async () => {}),
   close: vi.fn(async () => {}),
   request: vi.fn(),
+  answer: vi.fn(async () => {}),
+  reject: vi.fn(async () => {}),
   onEvent: (_frame: unknown) => {},
   onFailure: () => {},
 }));
@@ -15,6 +17,8 @@ vi.mock("../src/codex-rpc.js", () => ({
     initialize = rpc.initialize;
     close = rpc.close;
     request = rpc.request;
+    answer = rpc.answer;
+    reject = rpc.reject;
     set onEvent(handler: typeof rpc.onEvent) {
       rpc.onEvent = handler;
     }
@@ -332,4 +336,62 @@ it("uses verified command labels and safe workspace file names without retaining
   ]);
   expect(tools?.find((event) => event.toolCallId === "test")?.details?.exitCode).toBe(1);
   expect(JSON.stringify(tools)).not.toContain("USER_PRIVATE_FIXTURE");
+});
+
+it("keeps Inherited effort aligned with native undefined effort and withholds undocumented file approval", async () => {
+  const fixtures = rpc.request.getMockImplementation();
+  rpc.request.mockImplementation(async (method, params) => {
+    if (method === "thread/start") {
+      return { thread: { id: "thread" }, model: "first", ...workspace };
+    }
+    if (method === "model/list") {
+      return {
+        data: [
+          {
+            model: "first",
+            supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+          },
+          {
+            model: "second",
+            defaultReasoningEffort: "low",
+            supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+          },
+        ],
+      };
+    }
+    if (method === "turn/start") {
+      return { turn: { id: "turn-file" } };
+    }
+    return fixtures?.(method, params);
+  });
+
+  const session = await start();
+  const initialControls = await session.getControls?.();
+  expect(initialControls?.effort?.current).toBe("Inherited");
+  expect(initialControls?.modelEffortState).toBe("runtime");
+
+  // Switching to a model with no default effort while nativeEffort is undefined preserves "Inherited",
+  // and switching back to native model/effort restores "runtime" instead of "next-turn".
+  await session.setControl?.({ kind: "model", value: "second" });
+  expect((await session.getControls?.())?.modelEffortState).toBe("next-turn");
+  await session.setControl?.({ kind: "model", value: "first" });
+  expect((await session.getControls?.())?.effort?.current).toBe("Inherited");
+  expect((await session.getControls?.())?.modelEffortState).toBe("runtime");
+
+  const events: unknown[] = [];
+  session.subscribe((event) => events.push(event));
+  await session.prompt("Edit a file");
+  rpc.onEvent({
+    id: 501,
+    method: "item/fileChange/requestApproval",
+    params: { threadId: "thread", turnId: "turn-file", reason: "Update tsconfig" },
+  });
+  await vi.waitFor(() => {
+    const req = events.find(
+      (event) => (event as { type?: string }).type === "permission.requested",
+    ) as { options?: Array<{ optionId: string }>; title?: string } | undefined;
+    expect(req).toBeDefined();
+    expect(req?.options?.map((o) => o.optionId)).toEqual(["decline", "cancel"]);
+    expect(req?.title).toContain("without a displayable command");
+  });
 });

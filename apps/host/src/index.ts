@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, mkdtempSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -14,13 +14,17 @@ import {
   activityPresentationHeader,
   apiErrorSchema,
   attachmentLimits,
+  type CloudReadiness,
   cancelAcceptedResponseSchema,
   cancelTurnRequestSchema,
   changeSessionControlSchema,
+  cloudBranchSchema,
   cloudDiscoverySchema,
   cloudGrantRequestSchema,
   cloudHeader,
   cloudProjectSchema,
+  cloudReadinessSchema,
+  cloudReconcileSchema,
   cloudReviewSchema,
   cloudSettingsSchema,
   cloudStopSchema,
@@ -75,7 +79,11 @@ import {
   type RuntimeSessionPort,
   type RuntimeSupervisorPort,
 } from "./ports.js";
-import { ProjectRegistryError, ProjectRegistryService } from "./projects/registry.js";
+import {
+  ProjectRegistryError,
+  ProjectRegistryService,
+  type RegisteredProject,
+} from "./projects/registry.js";
 import { RuntimeCapacityError } from "./runtime-supervisor.js";
 import {
   type HostProject,
@@ -105,6 +113,7 @@ export interface HostAppOptions {
   updateStatus?: () => Promise<UpdateStatus>;
   machineId: string;
   projects: readonly HostProject[];
+  registeredProjects?: readonly RegisteredProject[];
   supervisor: RuntimeSupervisorPort;
   cloud?: CommandCloud;
   store?: HostStore;
@@ -165,6 +174,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   const store = options.store ?? new InMemoryHostStore();
   const vault = new AttachmentVault(
     options.vaultDirectory ?? mkdtempSync(join(tmpdir(), "rac-vault-")),
+    store,
   );
   const sseLimits = options.sseConnectionLimits ?? { global: 64, perDevice: 4 };
   for (const [name, value] of Object.entries(sseLimits)) {
@@ -183,7 +193,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   const makeId = options.makeId ?? ((kind: string) => `${kind}-${randomUUID()}`);
   const projects = new Map(options.projects.map((project) => [project.id, project]));
   const projectRegistry = new ProjectRegistryService({
-    initialProjects: options.projects,
+    initialProjects: options.registeredProjects ?? options.projects,
     ...(options.projectsFilePath && { projectsFilePath: options.projectsFilePath }),
     ...(options.ownerRoots && { ownerRoots: options.ownerRoots }),
     onProjectsChanged(activeProjects) {
@@ -524,9 +534,26 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   const summary = (stored: StoredSession): SessionSummary => sessionSchema.parse(stored.summary);
   const cloud = options.cloud;
   const cloudSessions = cloud && createCloudSessions(cloud, store, append);
-  const optedIn = (request: FastifyRequest) => request.headers[cloudHeader] === "1";
+  const hasCloudDetails = (request: FastifyRequest) => request.headers[cloudHeader] === "2";
+  const optedIn = (request: FastifyRequest) =>
+    hasCloudDetails(request) || request.headers[cloudHeader] === "1";
+  function projectSession(request: FastifyRequest, session: SessionSummary) {
+    if (!optedIn(request)) return legacySession(session);
+    return !hasCloudDetails(request) && session.cloud
+      ? { ...session, cloud: withoutCloudDetails(session.cloud) }
+      : session;
+  }
   const isAuthorized = (request: FastifyRequest) =>
     !options.pairingAuth || options.pairingAuth.hasCurrentDevice(request.authenticatedDeviceId);
+  function requireCloudProject(project: HostProject) {
+    const active = projects.get(project.id);
+    if (
+      !active ||
+      active.path !== project.path ||
+      active.cloudRepository !== project.cloudRepository
+    )
+      throw new CloudError("Cloud access for this project changed. Check Settings → Projects.");
+  }
   const availableSession = (id: string, includeCloud = false) => {
     const stored = store.sessions.get(id);
     if (!stored || !projects.has(stored.summary.projectId)) return;
@@ -651,9 +678,21 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     },
   );
 
-  app.get("/api/v1/projects", async (_request, reply) => {
+  app.get("/api/v1/projects", async (request, reply) => {
+    const enhanced = hasCloudDetails(request);
+    reply.header("vary", cloudHeader);
     const result = projectsResponseSchema.parse({
-      projects: [...projects.values()].map(({ id, displayName }) => ({ id, displayName })),
+      projects: [...projects.values()].map((project) =>
+        enhanced
+          ? {
+              id: project.id,
+              displayName: project.displayName,
+              ...(project.cloudRepository
+                ? { cloudRepository: project.cloudRepository, cloudGranted: true }
+                : { cloudGranted: false }),
+            }
+          : { id: project.id, displayName: project.displayName },
+      ),
     });
     return reply.send(result);
   });
@@ -836,21 +875,46 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     },
   );
 
-  app.get<{ Params: { projectId: string } }>(
+  app.get<{ Params: { projectId: string }; Querystring: { branch?: string } }>(
     "/api/v1/projects/:projectId/cloud",
     async (request, reply) => {
       const project = projects.get(request.params.projectId);
       if (!project)
         return reply.code(404).send(emptyError("project_not_found", "Project is not allowlisted"));
+      const requestedBranch =
+        typeof request.query.branch === "string" && request.query.branch.trim()
+          ? request.query.branch.trim()
+          : undefined;
+      if (requestedBranch !== undefined && !cloudBranchSchema.safeParse(requestedBranch).success)
+        return reply.code(400).send(emptyError("validation_error", "Invalid branch name"));
       const details = cloud
-        ? await cloud.project(project)
+        ? await cloud.project(project, requestedBranch)
         : {
             available: false,
+            code: "controller_missing" as const,
+            checkedAt: new Date().toISOString(),
             reason: "The Command Code Cloud controller is unavailable.",
           };
       if (!isAuthorized(request))
         return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
-      return reply.send(cloudProjectSchema.parse(details));
+      try {
+        requireCloudProject(project);
+      } catch (error) {
+        const failure = cloudFailure(error);
+        return reply.code(failure.status).send(failure.body);
+      }
+      const result = cloudProjectSchema.parse(details);
+      const legacy = result.available
+        ? {
+            available: true,
+            repository: result.repository,
+            branch: result.branch,
+            dirty: result.dirty,
+            version: result.version,
+            models: result.models,
+          }
+        : { available: false, reason: result.reason };
+      return reply.header("vary", cloudHeader).send(hasCloudDetails(request) ? result : legacy);
     },
   );
 
@@ -863,9 +927,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           .code(404)
           .send(emptyError("project_not_found", "Cloud project is unavailable"));
       try {
-        const { repository } = await cloud.target(project);
+        const { repository } = await cloud.target(project, undefined, false);
         const results = await cloud.list(repository, true);
         if (!isAuthorized(request)) throw new CloudError("Device access was revoked.", 401);
+        requireCloudProject(project);
         return reply.send(
           cloudDiscoverySchema.parse({
             sessions: results.map(({ id, state }) => ({ id, state })),
@@ -878,6 +943,55 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     },
   );
 
+  app.get("/api/v1/cloud/readiness", async (request, reply) => {
+    const summaries = await projectRegistry.listSummaries(false);
+    const approved = [...projects.values()].filter((p) => Boolean(p.cloudRepository)).length;
+    const eligible = summaries.filter((s) => Boolean(s.cloudRepository)).length;
+    if (!cloud?.readiness) {
+      const checkedAt = new Date().toISOString();
+      const unavailable: CloudReadiness = {
+        checkedAt,
+        controller: {
+          status: "unavailable",
+          source: "none",
+          message: "The Command Code Cloud controller is unavailable.",
+        },
+        authentication: { state: "unavailable" },
+        githubAccount: {
+          state: "unconfirmed",
+          detail: "Install the Command Code Cloud controller to verify status.",
+        },
+        eligibility: { state: "unknown" },
+        repositoryAccess: {
+          approvedProjectsCount: approved,
+          eligibleProjectsCount: eligible,
+          appAccessState: "unknown_until_task",
+          detail: `${approved} GitHub repo(s) authorized on this host.`,
+        },
+        capacity: {
+          hostActiveProcesses: 0,
+          hostMaxProcesses: 4,
+          providerUsageState: "unavailable_via_cli",
+        },
+        availability: "unavailable",
+        recoveryActions: [
+          {
+            id: "install-controller",
+            label: "Install Cloud 1.94 controller",
+            href: "https://commandcode.ai/docs/cloud#before-your-first-session",
+          },
+        ],
+      };
+      if (!isAuthorized(request))
+        return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+      return reply.send(cloudReadinessSchema.parse(unavailable));
+    }
+    const status = await cloud.readiness({ approved, eligible });
+    if (!isAuthorized(request))
+      return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+    return reply.send(cloudReadinessSchema.parse(status));
+  });
+
   app.get("/api/v1/sessions", async (request, reply) => {
     const entries = [...store.sessions.values()].filter(({ summary }) =>
       availableSession(summary.id, optedIn(request)),
@@ -885,27 +999,28 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     cloudSessions?.refreshDashboard(entries);
     return reply.header("vary", cloudHeader).send(
       sessionsResponseSchema.parse({
-        sessions: entries.map((stored) =>
-          optedIn(request) ? summary(stored) : legacySession(summary(stored)),
-        ),
+        sessions: entries.map((stored) => projectSession(request, summary(stored))),
       }),
     );
   });
 
   const createdPayload = async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
-    if (reply.statusCode !== 201) return payload;
+    if (reply.statusCode !== 201 && reply.statusCode !== 200) return payload;
     reply.header("vary", cloudHeader);
-    return optedIn(request)
-      ? payload
-      : { session: legacySession(sessionResponseSchema.parse(payload).session) };
+    return { session: projectSession(request, sessionResponseSchema.parse(payload).session) };
   };
   app.post("/api/v1/sessions", { preSerialization: createdPayload }, async (request, reply) => {
     const parsed = createSessionRequestSchema.safeParse(request.body);
     if (!parsed.success)
       return reply.code(400).send(emptyError("validation_error", "Invalid session request"));
     const { execution: requestedExecution, projectId: requestedProjectId } = parsed.data;
-    const key = idemKey("create-session", parsed.data.requestId);
-    const fingerprint = JSON.stringify(parsed.data);
+    const directCloud = requestedExecution && parsed.data.initialPrompt !== undefined;
+    const key = idemKey(directCloud ? "cloud-launch" : "create-session", parsed.data.requestId);
+    const { reconcileOnly, ...launchInput } = parsed.data;
+    const requestJson = JSON.stringify(launchInput);
+    const fingerprint = directCloud
+      ? createHash("sha256").update(requestJson).digest("hex")
+      : requestJson;
     const project = projects.get(parsed.data.projectId);
     if (!project)
       return reply.code(404).send(emptyError("project_not_found", "Project is not allowlisted"));
@@ -918,6 +1033,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     const cached = store.getIdempotency(key);
     if (cached?.fingerprint === fingerprint && !canReturnCloudSession(cached))
       return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
+    if (directCloud && cached?.fingerprint === fingerprint && cached.statusCode === 201) {
+      const { session } = sessionResponseSchema.parse(cached.body);
+      const stored = availableSession(session.id, true);
+      if (stored)
+        return reply.code(201).send(sessionResponseSchema.parse({ session: summary(stored) }));
+    }
     if (replayIdempotency(key, fingerprint, reply)) return;
     const pending = createInFlight.get(key);
     if (pending) {
@@ -938,6 +1059,15 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
       return reply.code(result.statusCode).send(result.body);
     }
+    if (reconcileOnly)
+      return reply
+        .code(409)
+        .send(
+          emptyError(
+            "cloud_receipt_missing",
+            "No launch receipt was found. Check Command Code Cloud for an existing run before starting another task.",
+          ),
+        );
     if (options.admission?.draining) return drainResponse(reply);
     const localNativeId = requestedExecution ? undefined : parsed.data.nativeSessionId;
     const resumeKey = localNativeId
@@ -958,8 +1088,15 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             parsed.data.nativeSessionId
           )
             throw new CloudError("Cloud location is available only for Command Code.", 400);
+          const initialPrompt = parsed.data.initialPrompt;
+          if (initialPrompt !== undefined) {
+            if (execution.sessionId)
+              throw new CloudError("Initial prompts apply only to new cloud sessions.", 400);
+            cloudSessions.checkPromptText(initialPrompt);
+          }
           const prepared = await cloudSessions.prepare(project, execution);
           if (!isAuthorized(request)) throw new CloudError("Device access was revoked.", 401);
+          requireCloudProject(project);
           const entries = prepared.nativeId ? [...store.sessions.values()] : [];
           const existing =
             prepared.nativeId &&
@@ -1013,6 +1150,69 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
                 ...(prepared.nativeId && { nativeSessionId: prepared.nativeId }),
               },
             });
+            if (initialPrompt !== undefined) {
+              const turnId = makeId("turn");
+              const createdTurnAt = new Date().toISOString();
+              stored.summary.title ??= initialPrompt.replace(/\s+/g, " ").trim().slice(0, 120);
+              stored.summary.activeTurnId = turnId;
+              stored.summary.status = "running";
+              stored.summary.updatedAt = createdTurnAt;
+              store.createTurn({
+                id: turnId,
+                sessionId: stored.summary.id,
+                prompt: initialPrompt,
+                status: "running",
+                createdAt: createdTurnAt,
+              });
+              append(stored.summary.id, { eventType: "turn.started", payload: { turnId } });
+              append(stored.summary.id, {
+                eventType: "message.user",
+                payload: { turnId, text: initialPrompt },
+              });
+              append(stored.summary.id, {
+                eventType: "session.status_changed",
+                payload: { status: "running" },
+              });
+              const receipt = {
+                key,
+                result: { fingerprint, statusCode: 201, body: null },
+                buildResult: () => ({
+                  fingerprint,
+                  statusCode: 201,
+                  body: sessionResponseSchema.parse({ session: summary(stored) }),
+                }),
+              };
+              const submitPromise = cloudSessions.submit(
+                stored,
+                initialPrompt,
+                () => isAuthorized(request),
+                receipt,
+                { expectedSha: execution.expectedSha, recoveryReceipt: receipt },
+              );
+              cloudSubmissions.add(submitPromise);
+              try {
+                await submitPromise;
+              } catch (error) {
+                const failure = cloudFailure(error);
+                if (error instanceof CloudError && error.uncertain) {
+                  const unconfirmedBody = sessionResponseSchema.parse({
+                    session: summary(stored),
+                  });
+                  saveIdempotency(key, fingerprint, 201, unconfirmedBody);
+                  return { fingerprint, statusCode: 201, body: unconfirmedBody };
+                }
+                store.discardUnlaunchedSession(stored.summary.id);
+                saveIdempotency(key, fingerprint, failure.status, failure.body);
+                return { fingerprint, statusCode: failure.status, body: failure.body };
+              } finally {
+                cloudSubmissions.delete(submitPromise);
+              }
+              const acceptedBody =
+                store.getIdempotency(key)?.body ??
+                sessionResponseSchema.parse({ session: summary(stored) });
+              saveIdempotency(key, fingerprint, 201, acceptedBody);
+              return { fingerprint, statusCode: 201, body: acceptedBody };
+            }
           } else await cloudSessions.refresh(stored, true);
           const body = sessionResponseSchema.parse({ session: summary(stored) });
           saveIdempotency(key, fingerprint, 201, body);
@@ -1154,6 +1354,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       }
       let result: IdempotencyResult;
       let attachment: RuntimeSessionPort | undefined;
+      let sendInitialPrompt: (() => void) | undefined;
       const token = Symbol();
       attachmentTokens.set(stored, token);
       const openingEvents: RuntimeEvent[] = [];
@@ -1222,6 +1423,43 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         for (const event of openingEvents) append(sessionId, event);
         openingEvents.length = 0;
         append(sessionId, { eventType: "session.status_changed", payload: { status: "idle" } });
+        if (parsed.data.initialPrompt !== undefined) {
+          const turnId = makeId("turn");
+          const promptText = parsed.data.initialPrompt;
+          const startedAt = new Date().toISOString();
+          stored.summary.title ??= promptText.replace(/\s+/g, " ").trim().slice(0, 120);
+          stored.summary.activeTurnId = turnId;
+          stored.summary.status = "running";
+          stored.summary.updatedAt = startedAt;
+          store.createTurn({
+            id: turnId,
+            sessionId,
+            prompt: promptText,
+            status: "running",
+            createdAt: startedAt,
+          });
+          append(sessionId, { eventType: "turn.started", payload: { turnId } });
+          append(sessionId, {
+            eventType: "message.user",
+            payload: { turnId, text: promptText },
+          });
+          append(sessionId, {
+            eventType: "session.status_changed",
+            payload: { status: "running" },
+          });
+          const runtime = attachment;
+          sendInitialPrompt = () => {
+            void Promise.resolve()
+              .then(() => runtime.prompt(turnId, promptText))
+              .catch(() => {
+                if (stored.summary.activeTurnId === turnId)
+                  append(sessionId, {
+                    eventType: "turn.failed",
+                    payload: { turnId, message: "Runtime rejected the prompt" },
+                  });
+              });
+          };
+        }
         result = {
           fingerprint,
           statusCode: 201,
@@ -1259,6 +1497,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         }
       }
       store.saveIdempotency(key, result);
+      if (result.statusCode === 201) sendInitialPrompt?.();
       return result;
     });
     createInFlight.set(key, { fingerprint, promise });
@@ -1286,7 +1525,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       return reply.header("vary", cloudHeader).send(
         sessionResponseSchema.parse({
-          session: optedIn(request) ? summary(stored) : legacySession(summary(stored)),
+          session: projectSession(request, summary(stored)),
         }),
       );
     },
@@ -1298,8 +1537,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const includeActivityDetails = request.headers[activityPresentationHeader] === "1";
-      const sessionSummary = optedIn(request) ? summary(stored) : legacySession(summary(stored));
-      const events = store.events.get(request.params.sessionId) ?? [];
+      const sessionSummary = projectSession(request, summary(stored));
+      const retained = store.events.get(request.params.sessionId) ?? [];
+      const events = hasCloudDetails(request) ? retained : retained.map(withoutCloudEventDetails);
       const snapshot = reduceSessionSnapshot(sessionSummary, events, { includeActivityDetails });
       return reply
         .header("vary", `${cloudHeader}, ${activityPresentationHeader}`)
@@ -1379,21 +1619,19 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const record = vault.getAttachment(stored.summary.id, request.params.attachmentId);
       if (!record) return reply.code(404).send(emptyError("not_found", "Attachment was not found"));
-      const inlineImage =
-        record.summary.mimeType === "image/png" ||
-        record.summary.mimeType === "image/jpeg" ||
-        record.summary.mimeType === "image/gif" ||
-        record.summary.mimeType === "image/webp";
+      const stream = await vault.openDownload(record);
+      if (!stream) return reply.code(404).send(emptyError("not_found", "Attachment was not found"));
+      if (!isAuthorized(request) || !availableSession(stored.summary.id, optedIn(request))) {
+        stream.destroy();
+        return reply.code(404).send(emptyError("not_found", "Attachment was not found"));
+      }
       const safeName = record.summary.displayName.replace(/["\\\r\n]/g, "_");
       return reply
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", "default-src 'none'; sandbox")
-        .header(
-          "content-disposition",
-          `${inlineImage && request.query === null ? "attachment" : "attachment"}; filename="${safeName}"`,
-        )
+        .header("content-disposition", `attachment; filename="${safeName}"`)
         .type(record.summary.mimeType)
-        .send(createReadStream(record.filePath));
+        .send(stream);
     },
   );
 
@@ -1462,18 +1700,25 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
       const record = vault.getArtifact(stored.summary.id, request.params.artifactId);
       if (!record) return reply.code(404).send(emptyError("not_found", "Artifact was not found"));
+      const stream = await vault.openDownload(record);
+      if (!stream) return reply.code(404).send(emptyError("not_found", "Artifact was not found"));
+      if (!isAuthorized(request) || !availableSession(stored.summary.id, optedIn(request))) {
+        stream.destroy();
+        return reply.code(404).send(emptyError("not_found", "Artifact was not found"));
+      }
       const safeName = record.summary.displayName.replace(/["\\\r\n]/g, "_");
       return reply
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", "default-src 'none'; sandbox")
         .header("content-disposition", `attachment; filename="${safeName}"`)
         .type(record.summary.mimeType)
-        .send(createReadStream(record.filePath));
+        .send(stream);
     },
   );
 
   app.put<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId/cloud/settings",
+    { preSerialization: createdPayload },
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, true);
       if (!cloudSessions || !stored?.summary.cloud)
@@ -1493,6 +1738,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
 
   app.post<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId/cloud/refresh",
+    { preSerialization: createdPayload },
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, true);
       if (!cloudSessions || !stored?.summary.cloud)
@@ -1506,6 +1752,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
 
   app.post<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId/cloud/reviewed",
+    { preSerialization: createdPayload },
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, true);
       if (!cloudSessions || !stored?.summary.cloud)
@@ -1530,7 +1777,30 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   );
 
   app.post<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/cloud/reconcile",
+    { preSerialization: createdPayload },
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, true);
+      if (!cloudSessions || !stored?.summary.cloud)
+        return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
+      try {
+        const parsed = cloudReconcileSchema.safeParse(request.body);
+        if (!parsed.success)
+          return reply
+            .code(400)
+            .send(emptyError("validation_error", "Choose how to reconcile this Cloud session."));
+        await cloudSessions.reconcile(stored, parsed.data, () => isAuthorized(request));
+        return reply.send(sessionResponseSchema.parse({ session: summary(stored) }));
+      } catch (error) {
+        const failure = cloudFailure(error);
+        return reply.code(failure.status).send(failure.body);
+      }
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId/cloud/stop",
+    { preSerialization: createdPayload },
     async (request, reply) => {
       const { sessionId } = request.params;
       const stored = availableSession(sessionId, true);
@@ -2171,7 +2441,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           return false;
         };
         const writeEvent = (event: EventEnvelope) => {
-          const projected = includeActivity ? event : withoutActivityDetails(event);
+          const cloudEvent = hasCloudDetails(request) ? event : withoutCloudEventDetails(event);
+          const projected = includeActivity ? cloudEvent : withoutActivityDetails(cloudEvent);
           return writeFrame(`id: ${event.sequence}\ndata: ${JSON.stringify(projected)}\n\n`);
         };
         subscription = store.subscribe(sessionId, afterSequence, writeEvent);
@@ -2208,6 +2479,17 @@ function legacySession(session: SessionSummary): SessionSummary {
     ...legacy
   } = session;
   return legacy;
+}
+
+function withoutCloudDetails(cloud: NonNullable<SessionSummary["cloud"]>) {
+  const { targetSha: _targetSha, stopRequestedAt: _stopRequestedAt, ...legacy } = cloud;
+  return legacy;
+}
+
+function withoutCloudEventDetails(event: EventEnvelope): EventEnvelope {
+  return event.eventType === "cloud.updated"
+    ? { ...event, payload: { ...event.payload, cloud: withoutCloudDetails(event.payload.cloud) } }
+    : event;
 }
 
 // An installed PWA can keep its previous bundle open during a host upgrade.

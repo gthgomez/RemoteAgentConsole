@@ -509,7 +509,7 @@ function codexSession(
       ...(model && {
         modelEffortState:
           (overrides.model || overrides.effort !== undefined) &&
-          (model !== nativeModel || (effort ?? null) !== nativeEffort)
+          (model !== nativeModel || (effort ?? null) !== (nativeEffort ?? null))
             ? "next-turn"
             : "runtime",
       }),
@@ -809,13 +809,19 @@ function codexSession(
             ? "The model did not advertise a supported default. Select an effort to request it explicitly."
             : undefined;
         }
-        overrides = { model, effort: effort ?? null };
+        overrides =
+          model === nativeModel && (effort ?? null) === (nativeEffort ?? null)
+            ? {}
+            : { model, effort: effort ?? null };
       } else {
         effort = value;
         preferredEfforts.set(model, value);
         effortResolution = "explicit";
         effortNotice = undefined;
-        overrides = { ...overrides, effort };
+        overrides =
+          model === nativeModel && (effort ?? null) === (nativeEffort ?? null)
+            ? {}
+            : { ...overrides, effort };
       }
       return getControls();
     },

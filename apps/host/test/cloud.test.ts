@@ -1,13 +1,16 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CloudState, Session } from "@remote-agent-console/contracts";
 import { afterEach, expect, it, vi } from "vitest";
+import { HostApiError, HostClient } from "../../../packages/client-sdk/src/index.js";
 import {
   CloudError,
   type CommandCloud,
   createCommandCloud,
   githubRepository,
+  parseRemoteBranches,
   readCloudList,
   readCloudModels,
   readCloudStatus,
@@ -25,7 +28,7 @@ const project = {
   cloudRepository: "example/repo",
 };
 const local = { id: "local", path: process.cwd(), displayName: "Local workspace" };
-const headers = { "x-rac-execution": "1" };
+const headers = { "x-rac-execution": "2" };
 const roots: string[] = [];
 const closers: Array<() => Promise<void>> = [];
 
@@ -52,12 +55,19 @@ function provider() {
   });
   const close = vi.fn();
   const port: CommandCloud = {
-    async project(value) {
+    async project(value, requestedBranch) {
       return value.cloudRepository
         ? {
             available: true,
             repository: value.cloudRepository,
-            branch: "feature/current",
+            branch: requestedBranch ?? "main",
+            defaultBranch: "main",
+            defaultBranchSource: "remote",
+            localBranch: "feature/current",
+            branches: [
+              { name: "main", isDefault: true },
+              { name: "feature/current", isLocalCurrent: true },
+            ],
             dirty: true,
             version: "1.94.0",
             models: await port.models(),
@@ -69,8 +79,40 @@ function provider() {
         throw new CloudError("Project is unavailable.", 404);
       return {
         repository: project.cloudRepository,
-        branch: branch ?? "feature/current",
+        branch: branch ?? "main",
+        resolvedSha: "a".repeat(40),
+        sync: {
+          workingTreeDirty: true,
+          untrackedFiles: false,
+          unpushedCommits: 0,
+          behindCommits: 0,
+          diverged: false,
+          localOnlyBranch: false,
+          remoteBranchMissing: false,
+          remoteVerified: true,
+        },
         dirty: true,
+      };
+    },
+    async readiness(counts) {
+      return {
+        checkedAt: new Date().toISOString(),
+        controller: { status: "ready", version: "1.94.0", source: "host_controller" },
+        authentication: { state: "confirmed", user: "alice", provider: "command-code" },
+        githubAccount: { state: "unconfirmed", detail: "Checked on dispatch." },
+        eligibility: { state: "unknown", detail: "Checked on dispatch." },
+        repositoryAccess: {
+          approvedProjectsCount: counts.approved,
+          eligibleProjectsCount: counts.eligible,
+          appAccessState: "unknown_until_task",
+        },
+        capacity: {
+          hostActiveProcesses: 0,
+          hostMaxProcesses: 4,
+          providerUsageState: "unavailable_via_cli",
+        },
+        availability: counts.approved > 0 ? "ready" : "setup_required",
+        recoveryActions: [{ id: "pricing", label: "Pricing" }],
       };
     },
     async models() {
@@ -267,7 +309,7 @@ it("creates a Cloud draft, persists identity, handles follow-up and stop, and pr
   expect(response.json()).toMatchObject({
     available: true,
     dirty: true,
-    branch: "feature/current",
+    branch: "main",
   });
   const cloud = await draft(app, { settings: { effort: "low" } });
   expect(cloud.cloud?.state).toBe("draft");
@@ -282,7 +324,7 @@ it("creates a Cloud draft, persists identity, handles follow-up and stop, and pr
   expect((await post("1", "One task")).statusCode).toBe(202);
   expect((await post("1", "One task")).statusCode).toBe(202);
   expect(remote.submit).toHaveBeenCalledTimes(1);
-  expect(remote.submit.mock.calls[0]?.[1]).toBe("feature/current");
+  expect(remote.submit.mock.calls[0]?.[1]).toBe("main");
   expect((await app.inject({ url: "/api/v1/sessions" })).json().sessions).toEqual([]);
   expect((await app.inject({ url: `/api/v1/sessions/${cloud.id}` })).statusCode).toBe(404);
   const refresh = () =>
@@ -633,4 +675,415 @@ it("records an accepted fast follow-up as unconfirmed when its native status nev
   });
   expect(store.turns.get(turnId)?.status).toBe("unconfirmed");
   expect(remote.submit).toHaveBeenCalledOnce();
+});
+
+it("parses remote branches accurately and verifies real Git remote state independently of local branch checkout", async () => {
+  const parsed = parseRemoteBranches(
+    [
+      "ref: refs/heads/main\tHEAD",
+      `${"a".repeat(40)}\trefs/heads/zeta`,
+      `${"b".repeat(40)}\trefs/heads/main`,
+      `${"c".repeat(40)}\trefs/heads/feature/active`,
+    ].join("\n"),
+    "feature/active",
+  );
+  expect(parsed.defaultBranch).toBe("main");
+  expect(parsed.branches.map((b) => b.name)).toEqual(["main", "feature/active", "zeta"]);
+  expect(parsed.branches[0]).toMatchObject({ name: "main", isDefault: true });
+  expect(parsed.branches[1]).toMatchObject({ name: "feature/active", isLocalCurrent: true });
+
+  const root = await temp();
+  const bareDir = join(root, "bare.git");
+  const seedDir = join(root, "seed");
+  const workDir = join(root, "work");
+  const binDir = join(root, "bin");
+  await mkdir(binDir, { recursive: true });
+
+  const realGit = process.platform === "win32" ? "git.exe" : "git";
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.com",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.com",
+  };
+  execFileSync(realGit, ["init", "--bare", bareDir], { env: gitEnv });
+  execFileSync(realGit, ["clone", bareDir, seedDir], { env: gitEnv });
+  execFileSync(realGit, ["checkout", "-b", "main"], { cwd: seedDir, env: gitEnv });
+  execFileSync(realGit, ["commit", "--allow-empty", "-m", "initial"], {
+    cwd: seedDir,
+    env: gitEnv,
+  });
+  execFileSync(realGit, ["push", "-u", "origin", "main"], { cwd: seedDir, env: gitEnv });
+  execFileSync(realGit, ["symbolic-ref", "HEAD", "refs/heads/main"], {
+    cwd: bareDir,
+    env: gitEnv,
+  });
+  execFileSync(realGit, ["checkout", "-b", "feature/pushed"], { cwd: seedDir, env: gitEnv });
+  execFileSync(realGit, ["commit", "--allow-empty", "-m", "pushed feature"], {
+    cwd: seedDir,
+    env: gitEnv,
+  });
+  execFileSync(realGit, ["push", "-u", "origin", "feature/pushed"], {
+    cwd: seedDir,
+    env: gitEnv,
+  });
+
+  execFileSync(realGit, ["clone", bareDir, workDir], { env: gitEnv });
+  execFileSync(realGit, ["checkout", "main"], { cwd: workDir, env: gitEnv });
+  execFileSync(realGit, ["remote", "set-url", "origin", "https://github.com/example/repo.git"], {
+    cwd: workDir,
+    env: gitEnv,
+  });
+  execFileSync(realGit, ["checkout", "-b", "feature/local-only"], { cwd: workDir, env: gitEnv });
+  await writeFile(join(workDir, "scratch.txt"), "untracked change");
+
+  const shimJs = join(binDir, "git-shim.mjs");
+  await writeFile(
+    shimJs,
+    [
+      'import { execFileSync } from "node:child_process";',
+      "const args = process.argv.slice(2);",
+      'const lsRemoteIdx = args.indexOf("ls-remote");',
+      'if (lsRemoteIdx >= 0 && args[lsRemoteIdx + 1] === "--get-url" && args.at(-1) === "https://github.com/example/repo.git") {',
+      '  process.stdout.write("https://github.com/example/repo.git\\n");',
+      "  process.exit(0);",
+      "}",
+      "const forwarded = lsRemoteIdx >= 0",
+      `  ? args.map((arg) => (arg === "https://github.com/example/repo.git" ? ${JSON.stringify(bareDir)} : arg)) : args;`,
+      `try { const out = execFileSync(${JSON.stringify(realGit)}, forwarded, { encoding: "utf8" }); process.stdout.write(out); }`,
+      "catch (e) { if (e.stdout) process.stdout.write(e.stdout); if (e.stderr) process.stderr.write(e.stderr); process.exit(e.status ?? 1); }",
+    ].join("\n"),
+  );
+
+  const fakeCli = join(root, "cmd-fake.mjs");
+  await writeFile(
+    fakeCli,
+    [
+      "const a = process.argv.slice(2);",
+      'if (a.includes("--version")) { console.log("1.94.0"); process.exit(0); }',
+      'if (a.includes("status") && a.includes("--json")) { console.log(JSON.stringify({ authenticated: true, user: "tester", provider: "command-code" })); process.exit(0); }',
+      'if (a.includes("--list-models")) { console.log("Public\\ndeepseek/flash  Flash"); process.exit(0); }',
+      "process.exit(1);",
+    ].join("\n"),
+  );
+
+  const cloudCtrl = createCommandCloud(process.env, fakeCli, shimJs);
+  closers.push(async () => cloudCtrl.close());
+
+  const realProjectPath = await realpath(workDir);
+  const inspected = await cloudCtrl.project({
+    id: "real",
+    displayName: "Real Repo",
+    path: realProjectPath,
+    cloudRepository: "example/repo",
+  });
+  expect(inspected).toMatchObject({
+    available: true,
+    repository: "example/repo",
+    branch: "main",
+    defaultBranch: "main",
+    defaultBranchSource: "remote",
+    localBranch: "feature/local-only",
+    sync: {
+      workingTreeDirty: false,
+      untrackedFiles: true,
+      unpushedCommits: 0,
+      behindCommits: 0,
+      diverged: false,
+      localOnlyBranch: false,
+      remoteBranchMissing: false,
+      remoteVerified: true,
+    },
+  });
+
+  const featureInspected = await cloudCtrl.project(
+    {
+      id: "real",
+      displayName: "Real Repo",
+      path: realProjectPath,
+      cloudRepository: "example/repo",
+    },
+    "feature/pushed",
+  );
+  expect(featureInspected).toMatchObject({
+    available: true,
+    branch: "feature/pushed",
+    sync: { remoteVerified: true, remoteBranchMissing: false },
+  });
+
+  const missingRemote = await cloudCtrl.project(
+    {
+      id: "real",
+      displayName: "Real Repo",
+      path: realProjectPath,
+      cloudRepository: "example/repo",
+    },
+    "feature/local-only",
+  );
+  expect(missingRemote).toMatchObject({
+    available: true,
+    sync: { localOnlyBranch: true, remoteBranchMissing: true, remoteVerified: true },
+  });
+});
+
+it("serves enriched projects with opt-in, cloud readiness, atomic initialPrompt launch, and reconcile recovery", async () => {
+  const remote = provider();
+  const store = new InMemoryHostStore();
+  const app = host(remote.port, store);
+
+  // /api/v1/projects preserves minimal shape without x-rac-execution: 1
+  const plainProjects = await app.inject({ url: "/api/v1/projects" });
+  expect(plainProjects.json()).toEqual({
+    projects: [
+      { id: "approved", displayName: "Example" },
+      { id: "local", displayName: "Local workspace" },
+    ],
+  });
+  const enrichedProjects = await app.inject({ url: "/api/v1/projects", headers });
+  expect(enrichedProjects.json()).toEqual({
+    projects: [
+      {
+        id: "approved",
+        displayName: "Example",
+        cloudRepository: "example/repo",
+        cloudGranted: true,
+      },
+      { id: "local", displayName: "Local workspace", cloudGranted: false },
+    ],
+  });
+
+  // /api/v1/cloud/readiness and ?branch=
+  const readiness = await app.inject({ url: "/api/v1/cloud/readiness", headers });
+  expect(readiness.statusCode).toBe(200);
+  expect(readiness.json()).toMatchObject({
+    availability: "ready",
+    authentication: { state: "confirmed", user: "alice" },
+    repositoryAccess: { approvedProjectsCount: 1, eligibleProjectsCount: 1 },
+  });
+  expect(
+    (await app.inject({ url: "/api/v1/projects/approved/cloud?branch=..bad", headers })).statusCode,
+  ).toBe(400);
+  expect(
+    (await app.inject({ url: "/api/v1/projects/approved/cloud?branch=main", headers })).json(),
+  ).toMatchObject({ available: true, branch: "main" });
+
+  // Atomic Cloud task creation with initialPrompt + idempotent retry
+  const reqId = crypto.randomUUID();
+  const created = await app.inject({
+    method: "POST",
+    url: "/api/v1/sessions",
+    headers,
+    payload: {
+      requestId: reqId,
+      projectId: "approved",
+      runtimeId: "command-code",
+      execution: { location: "cloud", baseBranch: "main" },
+      initialPrompt: "Investigate test flake",
+    },
+  });
+  expect(created.statusCode).toBe(201);
+  const createdSession = created.json<{ session: Session }>().session;
+  expect(createdSession).toMatchObject({
+    status: "running",
+    nativeSessionId: taskId,
+    cloud: { state: "submitted", baseBranch: "main", targetSha: "a".repeat(40) },
+  });
+  expect(createdSession.activeTurnId).toBeTruthy();
+
+  const replay = await app.inject({
+    method: "POST",
+    url: "/api/v1/sessions",
+    headers,
+    payload: {
+      requestId: reqId,
+      projectId: "approved",
+      runtimeId: "command-code",
+      execution: { location: "cloud", baseBranch: "main" },
+      initialPrompt: "Investigate test flake",
+    },
+  });
+  expect(replay.statusCode).toBe(201);
+  expect(replay.json<{ session: Session }>().session.id).toBe(createdSession.id);
+  expect(remote.submit).toHaveBeenCalledTimes(1);
+
+  // Deterministic submit rejection rolls back unlaunched session cleanly
+  const countBefore = store.sessions.size;
+  remote.submit.mockRejectedValueOnce(new CloudError("Branch missing on remote", 409, false));
+  const rejected = await app.inject({
+    method: "POST",
+    url: "/api/v1/sessions",
+    headers,
+    payload: {
+      requestId: crypto.randomUUID(),
+      projectId: "approved",
+      runtimeId: "command-code",
+      execution: { location: "cloud", baseBranch: "main" },
+      initialPrompt: "Should rollback",
+    },
+  });
+  expect(rejected.statusCode).toBe(409);
+  expect(store.sessions.size).toBe(countBefore);
+
+  // Uncertain initial launch persists with deliveryUnconfirmed and can be reconciled
+  remote.submit.mockRejectedValueOnce(new CloudError("Network lost mid-submit", 502, true));
+  const uncertain = await app.inject({
+    method: "POST",
+    url: "/api/v1/sessions",
+    headers,
+    payload: {
+      requestId: crypto.randomUUID(),
+      projectId: "approved",
+      runtimeId: "command-code",
+      execution: { location: "cloud", baseBranch: "main" },
+      initialPrompt: "Uncertain task",
+    },
+  });
+  expect(uncertain.statusCode).toBe(201);
+  const uncertainSession = uncertain.json<{ session: Session }>().session;
+  expect(uncertainSession.cloud).toMatchObject({
+    state: "unknown",
+    deliveryUnconfirmed: true,
+  });
+
+  // Clearing unlocks draft state cleanly
+  const cleared = await app.inject({
+    method: "POST",
+    url: `/api/v1/sessions/${uncertainSession.id}/cloud/reconcile`,
+    headers,
+    payload: { action: "clear" },
+  });
+  expect(cleared.statusCode).toBe(200);
+  expect(cleared.json<{ session: Session }>().session.cloud).toMatchObject({ state: "draft" });
+  expect(cleared.json<{ session: Session }>().session.cloud?.deliveryUnconfirmed).toBeUndefined();
+
+  // A normal draft cannot claim a remote run through recovery.
+  remote.setState("running");
+  const attached = await app.inject({
+    method: "POST",
+    url: `/api/v1/sessions/${uncertainSession.id}/cloud/reconcile`,
+    headers,
+    payload: { action: "attach", nativeSessionId: cloudId },
+  });
+  expect(attached.statusCode).toBe(409);
+
+  // Deterministic follow-up rejection on a completed session records turn status "failed" (never "completed")
+  const finished = await draft(app, { sessionId: cloudId });
+  remote.setState("completed");
+  await app.inject({
+    method: "POST",
+    url: `/api/v1/sessions/${finished.id}/cloud/refresh`,
+    headers,
+  });
+  remote.submit.mockRejectedValueOnce(new CloudError("Remote policy denied", 409, false));
+  const failedFollowUp = await app.inject({
+    method: "POST",
+    url: `/api/v1/sessions/${finished.id}/prompts`,
+    headers,
+    payload: { requestId: "follow-up-reject", text: "Try follow-up" },
+  });
+  expect(failedFollowUp.statusCode).toBe(409);
+  const failedTurn = [...store.turns.values()].find(
+    (entry) => entry.sessionId === finished.id && entry.prompt === "Try follow-up",
+  );
+  expect(failedTurn?.status).toBe("failed");
+});
+
+it("wraps invalid or HTML server payloads in friendly HostApiError invalid_response", async () => {
+  const err1 = await new HostClient({
+    baseUrl: "http://127.0.0.1",
+    fetch: async () =>
+      new Response("<html><body>Bad Gateway</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+  })
+    .getProjects()
+    .catch((e: unknown) => e);
+  expect(err1).toBeInstanceOf(HostApiError);
+  if (err1 instanceof HostApiError) {
+    expect(err1.code).toBe("invalid_response");
+    expect(err1.message).not.toContain("invalid_type");
+  }
+
+  const err2 = await new HostClient({
+    baseUrl: "http://127.0.0.1",
+    fetch: async () =>
+      new Response(JSON.stringify({ wrong: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  })
+    .getCloudReadiness()
+    .catch((e: unknown) => e);
+  expect(err2).toBeInstanceOf(HostApiError);
+  if (err2 instanceof HostApiError) {
+    expect(err2.code).toBe("invalid_response");
+    expect(err2.message).not.toContain("ZodError");
+    expect(err2.message).not.toContain("Unrecognized");
+  }
+});
+
+it("blocks cached and moved branch tips at dispatch and retains an ambiguous launch after receipt expiry", async () => {
+  const remote = provider();
+  const filename = join(await temp(), "state.sqlite");
+  const app = host(remote.port, new SQLiteHostStore({ filename }));
+  const expectedSha = "a".repeat(40);
+  const verified = await remote.port.target(project, "main");
+  if (!verified.sync) throw new Error("The fixture requires a verified GitHub branch");
+  const target = vi.spyOn(remote.port, "target");
+  target.mockResolvedValueOnce({
+    ...verified,
+    defaultBranchSource: "local_origin_head",
+    sync: { ...verified.sync, remoteVerified: false },
+  });
+  const payload = {
+    requestId: "new-cloud-check",
+    projectId: project.id,
+    runtimeId: "command-code",
+    execution: { location: "cloud", baseBranch: "main", expectedSha },
+    initialPrompt: "Inspect the verified branch",
+  };
+  const request = { method: "POST", url: "/api/v1/sessions", headers, payload } as const;
+  const missingReceipt = await app.inject({
+    ...request,
+    payload: { ...payload, reconcileOnly: true },
+  });
+  expect(missingReceipt.statusCode).toBe(409);
+  expect(missingReceipt.json().error.code).toBe("cloud_receipt_missing");
+  expect(remote.submit).not.toHaveBeenCalled();
+
+  const unverified = await app.inject(request);
+  expect(unverified.statusCode).toBe(409);
+  expect(remote.submit).not.toHaveBeenCalled();
+
+  target.mockResolvedValueOnce(verified);
+  target.mockResolvedValueOnce({ ...verified, resolvedSha: "b".repeat(40) });
+  const moved = await app.inject({ ...request, payload: { ...payload, requestId: "changed-tip" } });
+  expect(moved.statusCode).toBe(409);
+  expect(moved.json().error.message).toContain("branch changed");
+  expect(remote.submit).not.toHaveBeenCalled();
+
+  remote.submit.mockRejectedValueOnce(new CloudError("Response lost", 502, true));
+  const launch = { ...request, payload: { ...payload, requestId: "ambiguous-launch" } };
+  const started = await app.inject(launch);
+  expect(started.statusCode).toBe(201);
+  const session = started.json<{ session: Session }>().session;
+  expect(session.cloud).toMatchObject({ state: "unknown", deliveryUnconfirmed: true });
+  await app.close();
+
+  const reopened = host(remote.port, new SQLiteHostStore({ filename, idempotencyRetentionMs: 1 }));
+  const recovered = await reopened.inject(launch);
+  expect(recovered.statusCode).toBe(201);
+  expect(recovered.json<{ session: Session }>().session).toMatchObject({
+    id: session.id,
+    cloud: { state: "unknown", deliveryUnconfirmed: true },
+  });
+  expect(remote.submit).toHaveBeenCalledTimes(1);
+
+  const oldClient = await reopened.inject({
+    url: `/api/v1/sessions/${session.id}`,
+    headers: { "x-rac-execution": "1" },
+  });
+  expect(oldClient.json().session.cloud).not.toHaveProperty("targetSha");
 });

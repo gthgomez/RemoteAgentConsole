@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createFakeRuntimeSupervisor } from "../src/fake-runtime.js";
 import { createHostApp } from "../src/index.js";
-import { InMemoryHostStore } from "../src/store.js";
+import { InMemoryHostStore, SQLiteHostStore } from "../src/store.js";
 
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
 
@@ -139,6 +139,86 @@ describe("Attachments vault & artifact download security", () => {
       expect(artDl.body).toBe("hello artifact");
     } finally {
       await app.close();
+    }
+  });
+
+  it("persists attachment and artifact metadata in SQLite across host restarts", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rac-att-persist-"));
+    const vaultDir = mkdtempSync(join(tmpdir(), "rac-vault-persist-"));
+    const dbFile = join(vaultDir, "host.sqlite");
+    dirs.push(root, vaultDir);
+    writeFileSync(join(root, "summary.txt"), "persisted artifact body", "utf8");
+
+    const projects = [{ id: "proj-1", displayName: "Proj 1", path: root }];
+    let sessionId = "";
+    let attachmentId = "";
+    let artifactId = "";
+
+    const app1 = await createHostApp({
+      store: new SQLiteHostStore({ filename: dbFile, projects }),
+      projects,
+      vaultDirectory: vaultDir,
+      supervisor: createFakeRuntimeSupervisor({ projects }),
+      machineId: "test-host",
+    });
+    try {
+      const created = await app1.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "persist-1", projectId: "proj-1", runtimeId: "fake" },
+      });
+      sessionId = created.json<{ session: { id: string } }>().session.id;
+
+      const draftRes = await app1.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${sessionId}/attachments`,
+        headers: { "content-type": "image/png", "x-rac-filename": "persisted.png" },
+        payload: PNG_HEADER,
+      });
+      expect(draftRes.statusCode).toBe(201);
+      attachmentId = draftRes.json<{ attachment: { id: string } }>().attachment.id;
+
+      const artRes = await app1.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${sessionId}/artifacts`,
+        payload: { path: "summary.txt" },
+      });
+      expect(artRes.statusCode).toBe(201);
+      artifactId = artRes.json<{ artifact: { id: string } }>().artifact.id;
+    } finally {
+      await app1.close();
+    }
+
+    const app2 = await createHostApp({
+      store: new SQLiteHostStore({ filename: dbFile, projects }),
+      projects,
+      vaultDirectory: vaultDir,
+      supervisor: createFakeRuntimeSupervisor({ projects }),
+      machineId: "test-host",
+    });
+    try {
+      const attDl = await app2.inject({
+        method: "GET",
+        url: `/api/v1/sessions/${sessionId}/attachments/${attachmentId}/download`,
+      });
+      expect(attDl.statusCode).toBe(200);
+      expect(attDl.rawPayload).toEqual(PNG_HEADER);
+
+      const artifactsRes = await app2.inject({
+        method: "GET",
+        url: `/api/v1/sessions/${sessionId}/artifacts`,
+      });
+      expect(artifactsRes.statusCode).toBe(200);
+      expect(artifactsRes.json<{ artifacts: Array<{ id: string }> }>().artifacts).toHaveLength(1);
+
+      const artDl = await app2.inject({
+        method: "GET",
+        url: `/api/v1/sessions/${sessionId}/artifacts/${artifactId}/download`,
+      });
+      expect(artDl.statusCode).toBe(200);
+      expect(artDl.body).toBe("persisted artifact body");
+    } finally {
+      await app2.close();
     }
   });
 });

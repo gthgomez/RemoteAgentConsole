@@ -25,6 +25,42 @@ input.on("line", (line) => {
       respond(request.id, { sessionId: "protocol-error-session" });
     }
   } else if (request.method === "session/prompt") {
+    if (process.argv[2] === "raw-json-tool") {
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "protocol-error-session",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_opaque_1",
+              title: '{"command":"cat .env","cwd":"/tmp"}',
+              kind: "execute",
+              status: "in_progress",
+            },
+          },
+        })}\n`,
+      );
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 99,
+          method: "session/request_permission",
+          params: {
+            sessionId: "protocol-error-session",
+            toolCall: {
+              toolCallId: "call_opaque_1",
+              title: '{"command":"rm -rf /tmp/x"}',
+              kind: "execute",
+            },
+            options: [{ optionId: "allow_once", kind: "allow_once", name: "Allow once" }],
+          },
+        })}\n`,
+      );
+      respond(request.id, { stopReason: "end_turn" });
+      return;
+    }
     process.stdout.write(
       `${JSON.stringify({
         jsonrpc: "2.0",
