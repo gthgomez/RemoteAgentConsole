@@ -60,6 +60,7 @@ import {
   sessionSchema,
   sessionSnapshotSchema,
   sessionsResponseSchema,
+  type UsageOverview,
   updateProjectRequestSchema,
   usageCommand,
   usageOverviewSchema,
@@ -829,42 +830,49 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     },
   );
 
-  app.get<{ Querystring: { refresh?: string } }>("/api/v1/usage", async (request, reply) => {
-    if (options.admission?.draining) return drainResponse(reply);
-    const runtimes = await options.supervisor.runtimes();
-    const refresh = request.query.refresh === "1";
-    const read = async (id: string): Promise<AccountUsage> => {
-      const session = [...store.sessions.values()].find(
-        (item) => item.summary.runtimeId === id && item.runtimeSession?.readAccountUsage,
+  app.get<{ Querystring: { refresh?: string; activity?: string } }>(
+    "/api/v1/usage",
+    async (request, reply) => {
+      if (options.admission?.draining) return drainResponse(reply);
+      const runtimes = await options.supervisor.runtimes();
+      const refresh = request.query.refresh === "1";
+      const read = async (id: string): Promise<AccountUsage> => {
+        const session = [...store.sessions.values()].find(
+          (item) => item.summary.runtimeId === id && item.runtimeSession?.readAccountUsage,
+        );
+        return (
+          session?.runtimeSession?.readAccountUsage?.(refresh) ??
+          (await options.supervisor.readAccountUsage?.(id, refresh)) ?? {
+            state: id === "codex" ? "unavailable" : "unsupported",
+            limits: [],
+          }
+        );
+      };
+      const overview: UsageOverview = await Promise.all(
+        runtimes.map(async (runtime) => {
+          const [account, localActivity] = await Promise.all([
+            read(runtime.id),
+            request.query.activity === "1"
+              ? options.supervisor.readUsageActivity?.(runtime.id)
+              : undefined,
+          ]);
+          return { id: runtime.id, name: runtime.displayName, account, localActivity };
+        }),
       );
-      return (
-        session?.runtimeSession?.readAccountUsage?.(refresh) ??
-        (await options.supervisor.readAccountUsage?.(id, refresh)) ?? {
-          state: id === "codex" ? "unavailable" : "unsupported",
-          limits: [],
-        }
-      );
-    };
-    const overview = await Promise.all(
-      runtimes.map(async (runtime) => ({
-        id: runtime.id,
-        name: runtime.displayName,
-        account: await read(runtime.id),
-      })),
-    );
-    if (!isAuthorized(request))
-      return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
-    if (optedIn(request))
-      overview.push({
-        id: "command-code-cloud",
-        name: "Command Code Cloud",
-        account: { state: "unsupported", limits: [] },
-      });
-    return reply
-      .header("cache-control", "no-store")
-      .header("vary", cloudVary)
-      .send(usageOverviewSchema.parse(overview));
-  });
+      if (!isAuthorized(request))
+        return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+      if (optedIn(request))
+        overview.push({
+          id: "command-code-cloud",
+          name: "Command Code Cloud",
+          account: { state: "unsupported", limits: [] },
+        });
+      return reply
+        .header("cache-control", "no-store")
+        .header("vary", cloudVary)
+        .send(usageOverviewSchema.parse(overview));
+    },
+  );
 
   app.get("/api/v1/runtimes", async (request, reply) => {
     const includeActivity = request.headers[activityPresentationHeader] === "1";

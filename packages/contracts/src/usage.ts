@@ -137,11 +137,23 @@ export const accountUsageSchema = z.object({
   credits: z.string().max(32).optional(),
   lifetimeTokens: count.optional(),
 });
+export const localUsageActivitySchema = z.object({
+  state: z.enum(["observed", "stale", "unavailable"]),
+  observedAt: z.iso.datetime().optional(),
+  from: z.iso.datetime().optional(),
+  to: z.iso.datetime().optional(),
+  sessions: count.optional(),
+  tokens: usageTokensSchema.optional(),
+  cost: cost.optional(),
+});
+export type LocalUsageActivity = z.infer<typeof localUsageActivitySchema>;
+
 export const usageOverviewSchema = z.array(
   z.object({
     id: z.string(),
     name: z.string(),
     account: accountUsageSchema,
+    localActivity: localUsageActivitySchema.optional(),
   }),
 );
 export type AccountUsage = z.infer<typeof accountUsageSchema>;

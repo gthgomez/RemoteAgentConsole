@@ -1,6 +1,7 @@
 import type { HostClient } from "@remote-agent-console/client-sdk";
 import type {
   AccountUsage,
+  LocalUsageActivity,
   SessionUsage,
   UsageOverview,
   usageCommand,
@@ -52,6 +53,43 @@ function AccountDetails({ account }: { account?: AccountUsage | undefined }) {
   );
 }
 
+function LocalActivityDetails({
+  activity,
+  online,
+}: {
+  activity: LocalUsageActivity;
+  online: boolean;
+}) {
+  const state = !online && activity.state === "observed" ? "stale" : activity.state;
+  return (
+    <>
+      <h4>OpenCode local activity</h4>
+      <p>
+        {state}
+        {activity.from && activity.to && (
+          <>
+            {" "}
+            · {stamp(activity.from)} to {stamp(activity.to)}
+          </>
+        )}
+      </p>
+      {activity.observedAt && <p>Checked {stamp(activity.observedAt)}</p>}
+      {activity.sessions !== undefined && <p>{activity.sessions.toLocaleString()} sessions</p>}
+      {activity.tokens && <TokenDetails tokens={activity.tokens} />}
+      {activity.cost && (
+        <p>
+          Recorded cost{" "}
+          {activity.cost.amount.toLocaleString(undefined, {
+            style: "currency",
+            currency: activity.cost.currency,
+            maximumFractionDigits: 6,
+          })}
+        </p>
+      )}
+    </>
+  );
+}
+
 function TokenDetails({ tokens }: { tokens: NonNullable<SessionUsage["total"]> }) {
   const fields = [
     ["Total", tokens.total],
@@ -96,13 +134,14 @@ export function UsageMonitor({
   const external = request !== dismissed ? request : undefined;
   const view = opened?.view ?? external?.view;
   const enabled = Boolean(runtimeId || view);
+  const includeActivity = view === "all";
   const refresh = opened?.refresh ? opened : external?.view === "refresh" ? external : undefined;
   useEffect(() => {
     if (!connected || !enabled) return;
     let alive = true;
     async function read(force: boolean) {
       try {
-        const response = await client.getUsage(force);
+        const response = await client.getUsage(force, includeActivity);
         if (alive) {
           setOverview(response);
           setFailure(false);
@@ -119,7 +158,7 @@ export function UsageMonitor({
       alive = false;
       clearInterval(interval);
     };
-  }, [client, connected, enabled, refresh]);
+  }, [client, connected, enabled, includeActivity, refresh]);
 
   function accountForDisplay(account: AccountUsage) {
     return (!connected || failure) && account.state === "observed"
@@ -208,10 +247,16 @@ export function UsageMonitor({
             )}
             {view === "all" ? (
               overview?.length ? (
-                overview.map(({ id, name, account }) => (
+                overview.map(({ id, name, account, localActivity }) => (
                   <section key={id}>
                     <h3>{name}</h3>
                     <AccountDetails account={accountForDisplay(account)} />
+                    {localActivity && (
+                      <LocalActivityDetails
+                        activity={localActivity}
+                        online={connected && !failure}
+                      />
+                    )}
                   </section>
                 ))
               ) : (

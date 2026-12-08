@@ -50,6 +50,17 @@ test("usage inspection in an active conversation never posts a prompt", async ({
             name: "Codex",
             account: { state: "observed", limits: [{ label: "Weekly", remainingPercent: 12 }] },
           },
+          {
+            id: "opencode",
+            name: "OpenCode",
+            account: { state: "unsupported", limits: [] },
+            localActivity: {
+              state: "observed",
+              observedAt: timestamp,
+              sessions: 9,
+              tokens: { input: 1000 },
+            },
+          },
         ],
       });
     if (path.endsWith("/controls")) return route.fulfill({ json: { commands: [] } });
@@ -81,6 +92,8 @@ test("usage inspection in an active conversation never posts a prompt", async ({
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("heading", { name: "Codex" })).toBeVisible();
   await expect(panel.getByText("Weekly · 12% remaining")).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "OpenCode local activity" })).toBeVisible();
+  await expect(panel.getByText("9 sessions")).toBeVisible();
   await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
   const trigger = page.getByRole("button", { name: /context.*Usage|context.*allowance/ });

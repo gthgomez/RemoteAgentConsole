@@ -10,6 +10,7 @@ import type { RuntimeAdapter } from "@remote-agent-console/runtime-core";
 import { createFakeRuntimeSupervisor } from "./fake-runtime.js";
 import { withoutFieldworkEnvironment } from "./fieldwork-environment.js";
 import type { HostProject } from "./index.js";
+import { createOpenCodeActivityReader, supportsOpenCodeStats } from "./opencode-usage.js";
 import type { RuntimeSessionPort, RuntimeSupervisorPort } from "./ports.js";
 import { codexCapabilities, createCodexAdapter } from "./runtime-codex.js";
 import { queryRuntime, resolveRuntimeLaunch } from "./runtime-launch.js";
@@ -95,6 +96,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
     },
   ] as const;
 
+  let openCodeActivity: ReturnType<typeof createOpenCodeActivityReader> | undefined;
   const adapters = new Map<string, RuntimeAdapter>();
   const summaries = definitions.map(
     ({ id, displayName, executable, ...definition }): RuntimeSummary => {
@@ -105,6 +107,8 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         id === "command-code"
           ? output.split(/\r?\n/, 1)[0]
           : /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/m.exec(output)?.[1];
+      if (id === "opencode" && supportsOpenCodeStats(version))
+        openCodeActivity = createOpenCodeActivityReader(launch, childEnv);
       adapters.set(
         id,
         id === "codex"
@@ -157,6 +161,9 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       } catch {
         return undefined;
       }
+    },
+    async readUsageActivity(runtimeId) {
+      return runtimeId === "opencode" ? openCodeActivity?.read() : undefined;
     },
     async runtimes(): Promise<readonly RuntimeSummary[]> {
       const resolved = await Promise.all(
@@ -257,6 +264,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
     },
     async close() {
       await Promise.all([
+        openCodeActivity?.close(),
         ...[...sessions].map((session) => session.close()),
         ...[...adapters.values()].map((adapter) => adapter.close?.()),
       ]);
