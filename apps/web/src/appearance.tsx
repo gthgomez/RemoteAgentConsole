@@ -11,6 +11,7 @@ type ThemeMode = "cli" | "default" | "custom" | "unified";
 export type ActivityDetail = "compact" | "balanced" | "detailed";
 export type AppearanceSettings = {
   mode: ThemeMode;
+  harnessAppearance: boolean;
   scheme: Scheme | "system";
   accents: Record<Scheme, string>;
   motion: ActivityMotionSettings;
@@ -69,65 +70,70 @@ const runtimes: Record<
   string,
   { name: string; mark: string; light: Partial<Palette>; dark: Partial<Palette> }
 > = {
-  codex: { name: "Codex", mark: "◌", light: {}, dark: {} },
+  codex: {
+    name: "Codex",
+    mark: "◌",
+    light: { background: "#f6f7fa", surface: "#ffffff", border: "#d7daf0", accent: "#4734bb" },
+    dark: { background: "#121327", surface: "#1a1c36", border: "#37385d", accent: "#bba5f9" },
+  },
   "command-code": {
     name: "Command Code",
     mark: ">_",
     light: {
-      background: "#f7f6ef",
-      surface: "#fffdf6",
-      border: "#dcd8bf",
-      accent: "#655000",
-      codeBackground: "#efebd8",
-      syntaxKeyword: "#795200",
+      background: "#f7f3fd",
+      surface: "#fdfaff",
+      border: "#ded3f0",
+      accent: "#6033a4",
+      codeBackground: "#f0e9fa",
+      syntaxKeyword: "#632ba3",
     },
     dark: {
-      background: "#171a15",
-      surface: "#21251d",
-      border: "#3c4432",
-      accent: "#d7e48b",
-      codeBackground: "#1b2017",
-      syntaxKeyword: "#e9d792",
+      background: "#171229",
+      surface: "#211a36",
+      border: "#44335b",
+      accent: "#c7b8f5",
+      codeBackground: "#201834",
+      syntaxKeyword: "#c7b8f5",
     },
   },
   opencode: {
     name: "OpenCode",
     mark: "◧",
     light: {
-      background: "#f5f7f6",
-      surface: "#fbfffd",
-      border: "#cbded6",
-      accent: "#176c5f",
-      codeBackground: "#e8f2ed",
-      syntaxKeyword: "#405ba5",
+      background: "#f4f4f5",
+      surface: "#fcfcfc",
+      border: "#d8d8db",
+      accent: "#414147",
+      codeBackground: "#ececef",
+      syntaxKeyword: "#4c4e64",
     },
     dark: {
-      background: "#121c1b",
-      surface: "#1a2928",
-      border: "#354d4b",
-      accent: "#8ce0ce",
-      codeBackground: "#162322",
-      syntaxKeyword: "#a8caff",
+      background: "#171719",
+      surface: "#222225",
+      border: "#3d3d43",
+      accent: "#e4e4e8",
+      codeBackground: "#1c1c1f",
+      syntaxKeyword: "#c4c4d1",
     },
   },
   antigravity: {
     name: "Antigravity",
     mark: "✦",
     light: {
-      background: "#f7f5fb",
-      surface: "#fdfcff",
-      border: "#dcd5eb",
-      accent: "#6d48c7",
-      codeBackground: "#efecf7",
-      syntaxKeyword: "#5b37b7",
+      background: "#f2f6ff",
+      surface: "#fbfdff",
+      border: "#d1dcef",
+      accent: "#355994",
+      codeBackground: "#e8eef9",
+      syntaxKeyword: "#38569b",
     },
     dark: {
-      background: "#16141d",
-      surface: "#1f1c29",
-      border: "#3d3652",
-      accent: "#b59cf8",
-      codeBackground: "#1b1824",
-      syntaxKeyword: "#c9b6ff",
+      background: "#0a0b12",
+      surface: "#101a32",
+      border: "#2b3d65",
+      accent: "#a8c7fa",
+      codeBackground: "#0d1837",
+      syntaxKeyword: "#b7c9fa",
     },
   },
 };
@@ -150,6 +156,7 @@ const keys: Record<keyof Palette, string> = {
 const settingsKey = "rac-appearance";
 const defaults: AppearanceSettings = {
   mode: "cli",
+  harnessAppearance: true,
   scheme: "system",
   accents: { light: base.light.accent, dark: base.dark.accent },
   motion: defaultActivityMotion,
@@ -167,6 +174,7 @@ export function readAppearance(): AppearanceSettings {
     const value = JSON.parse(localStorage.getItem(settingsKey) ?? "null");
     if (!value) return defaults;
     return {
+      harnessAppearance: value.harnessAppearance !== false,
       mode:
         value.mode === "default" || value.mode === "custom" || value.mode === "unified"
           ? value.mode
@@ -262,16 +270,14 @@ export function presentation(
   runtime?: RuntimeSummary,
   runtimeId = runtime?.id,
 ) {
-  const appearance = settings.mode === "cli" && runtime?.installed ? runtime.appearance : undefined;
+  const identity =
+    settings.harnessAppearance && settings.mode !== "unified" ? runtimeId : undefined;
+  const appearance =
+    identity && settings.mode === "cli" && runtime?.installed ? runtime.appearance : undefined;
   const scheme =
     settings.scheme === "system" ? (appearance?.preferred ?? systemScheme) : settings.scheme;
-  const fallback = { ...base[scheme], ...(runtimeId ? runtimes[runtimeId]?.[scheme] : undefined) };
-  const palette = settings.mode === "unified" ? { ...base[scheme] } : { ...fallback };
-  if (settings.mode === "unified") {
-    const accents: Record<string, string> = { "command-code": "#d6e29b", opencode: "#cfb8fc" };
-    palette.accent =
-      scheme === "dark" ? (accents[runtimeId ?? ""] ?? base.dark.accent) : fallback.accent;
-  }
+  const fallback = { ...base[scheme], ...(identity ? runtimes[identity]?.[scheme] : undefined) };
+  const palette = { ...fallback };
   const supplied = appearance?.[scheme];
 
   if (supplied) {
@@ -321,7 +327,12 @@ export function presentation(
   style["--warning"] = legibleColor(["#754b0e", "#ffda96"], surfaces) ?? palette.text;
   style["--danger"] = legibleColor(["#a33935", "#ffb6a8"], surfaces) ?? palette.text;
   style["--on-accent"] = contrast("#ffffff", palette.accent) >= 4.5 ? "#ffffff" : "#101418";
-  return { scheme, style, motion: activityMotion(settings.motion, runtime, runtimeId) };
+  return {
+    scheme,
+    style,
+    identity,
+    motion: activityMotion(settings.motion, runtime, identity ?? ""),
+  };
 }
 
 export function AppearancePanel({
@@ -348,6 +359,16 @@ export function AppearancePanel({
           <option value="light">Light</option>
           <option value="dark">Dark</option>
         </select>
+      </label>
+      <label className="qp-motion-preference">
+        <input
+          type="checkbox"
+          checked={value.harnessAppearance}
+          onChange={(event) =>
+            onChange({ ...value, harnessAppearance: event.currentTarget.checked })
+          }
+        />
+        Harness appearance
       </label>
       <label className="qp-motion-preference">
         <input

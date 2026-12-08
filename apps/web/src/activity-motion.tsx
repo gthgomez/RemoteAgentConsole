@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { LiquidCloud, NeuralAurora } from "./harness-mark";
 import type { MotionProfile } from "./motion-profile";
 
 export type ActivityPhase = "waiting" | "streaming" | "tools" | "approval" | "input" | "stopping";
@@ -63,6 +64,8 @@ export function ActivityGlyph({ profile }: { profile: MotionProfile }) {
           <span className="glyph-block" />
         </>
       )}
+      {profile.glyph === "cloud" && <LiquidCloud />}
+      {profile.glyph === "sparkle" && <NeuralAurora />}
     </span>
   );
 }

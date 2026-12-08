@@ -18,6 +18,18 @@
 
 ## Campaign Checklist
 
+### Cloud launch and harness appearance follow-up
+
+This follow-up builds on `11ebd00`. It integrates direct task submission, separate drafts,
+verified branch selection, a Cloud administration panel, and identity treatments for all four
+harnesses. Cloud grant checks remain host-authoritative. The launcher remembers successful
+choices in the browser and rechecks the selected repository before a run.
+
+Qualification distinguishes local fixtures, hosted PR checks, a sealed release, activation,
+and physical-device use. The Cloud fixtures exercise dispatch and recovery without using
+provider credits. A paid Cloud run, an owner grant for this revision, and physical Galaxy
+Chrome and TalkBack remain separate acceptance items.
+
 ### RAC-U01 (P0) — Conversation Restoration & Incremental Sync
 - [x] **A1/A2** O(N) `reduceSessionSnapshot` verified on 50,000 events (`<24ms` in `packages/contracts/test/snapshot.test.ts`)
 - [x] **B1/B4** Bounded in-memory LRU (`24` sessions / `16 MiB`) + optional partitioned IndexedDB store (`apps/web/src/session-store.ts`), cleared via `clearCachedSessions()`

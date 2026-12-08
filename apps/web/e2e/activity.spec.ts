@@ -162,7 +162,12 @@ test("keeps interleaved output, overlapping tools, and late results in sequence"
     { eventType: "message.user", payload: { turnId: "first", text: "Check the fixture" } },
   );
   await expect(active.locator(".work-label")).toHaveText("Waiting for output");
-  await expect(active.locator(".work-shine")).toHaveCSS("animation-name", "work-shimmer");
+  await expect(active.locator(".liquid-cloud-emblem")).toHaveCSS(
+    "animation-name",
+    "harness-revolve",
+  );
+  await expect(active.locator(".liquid-cloud-terminal")).toHaveCSS("transform", "none");
+  await expect(active.locator(".liquid-cloud-container")).toHaveCSS("transform", "none");
   await emit(
     {
       eventType: "message.delta",
@@ -365,6 +370,26 @@ test("honors a saved unified activity style and the reduced motion control", asy
   await expect(active.locator(".activity-glyph")).toHaveAttribute("data-glyph", "cursor");
   await expect(active).not.toHaveAttribute("data-animate", "true");
   await expect(page.locator(".workspace")).toHaveAttribute("data-scheme", "dark");
+});
+
+test("settles active motion on a browser disconnect and preserves the submitted prompt", async ({
+  page,
+}) => {
+  const { open, emit, active } = await fixture(page, "antigravity");
+  await open();
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  await emit(
+    { eventType: "turn.started", payload: { turnId: "offline-turn" } },
+    { eventType: "message.user", payload: { turnId: "offline-turn", text: "Retain this task" } },
+  );
+  await expect(active.locator(".neural-sparkle")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+  await expect(active).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeDisabled();
+  await expect(page.getByText("Retain this task")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  await expect(page.getByText("Retain this task")).toBeVisible();
 });
 
 test("reconciles the active turn when retained replay starts after a lost outcome", async ({

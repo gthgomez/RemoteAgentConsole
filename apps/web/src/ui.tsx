@@ -15,10 +15,14 @@ import {
   WorkspaceNavigation,
 } from "./adaptive-navigation";
 import { presentation, useAppearance } from "./appearance";
+import { cloudPreferencesKey } from "./cloud-ui";
 import { Dashboard } from "./dashboard";
 import {
   type LauncherIntent,
   type LaunchRequest,
+  launchExecutionKey,
+  launchPreferenceKey,
+  launchTaskKey,
   preferredAgentKey,
   preferredProjectKey,
   SessionLauncher,
@@ -191,7 +195,8 @@ export function App() {
       Boolean(dialogId) &&
       launchOverlay.current === dialogId &&
       history.state?.fieldworkOverlayId === dialogId;
-    const fingerprint = JSON.stringify(input);
+    const { draftPrompt, ...request } = input;
+    const fingerprint = JSON.stringify(request);
     let receiptKey = "";
     try {
       if (globalThis.crypto?.subtle) {
@@ -204,14 +209,34 @@ export function App() {
       launchReceipts.current.set(fingerprint, attemptId);
       if (receiptKey) saveText(receiptKey, attemptId);
       const result = await client.createSession(
-        { requestId: attemptId, ...input },
+        {
+          requestId: attemptId,
+          ...request,
+          ...(input.execution && input.initialPrompt && requestId && { reconcileOnly: true }),
+        },
         AbortSignal.timeout(45_000),
       );
       launchReceipts.current.delete(fingerprint);
       if (receiptKey) saveText(receiptKey, "");
-      if (!input.execution && overlay === "new") {
-        saveDraft(preferredAgentKey, input.runtimeId);
-        saveDraft(preferredProjectKey, input.projectId);
+      if (overlay === "new") {
+        if (input.execution) {
+          if (draftPrompt) saveDraft(`rac-draft:${result.id}`, draftPrompt);
+          if (input.initialPrompt && result.nativeSessionId && !result.cloud?.deliveryUnconfirmed) {
+            saveDraft(launchPreferenceKey(result.machineId, "cloud"), input.projectId);
+            saveDraft(launchExecutionKey(result.machineId), "cloud");
+            saveDraft(
+              cloudPreferencesKey(result.machineId, input.projectId),
+              JSON.stringify(input.execution.settings ?? {}),
+            );
+          }
+        } else {
+          saveDraft(preferredAgentKey, input.runtimeId);
+          saveDraft(preferredProjectKey, input.projectId);
+          saveDraft(launchPreferenceKey(result.machineId, "local"), input.projectId);
+          saveDraft(launchExecutionKey(result.machineId), "local");
+        }
+        if (storageText(launchTaskKey) === (draftPrompt ?? input.initialPrompt ?? ""))
+          saveText(launchTaskKey, "");
       }
       setSessions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
       if (stillOpen()) openSession(result.id);
@@ -219,11 +244,23 @@ export function App() {
     } catch (reason) {
       let message =
         "The host could not confirm the launch. Retry the same selection to check the original request.";
-      if (reason instanceof HostApiError && reason.code && reason.code !== "invalid_response") {
+      if (
+        reason instanceof HostApiError &&
+        reason.code &&
+        ![
+          "invalid_response",
+          "cloud_pending",
+          "cloud_outcome_unknown",
+          "cloud_request_in_progress",
+          "cloud_receipt_missing",
+        ].includes(reason.code)
+      ) {
         launchReceipts.current.delete(fingerprint);
         if (receiptKey) saveText(receiptKey, "");
         message = errorMessage(reason, "Could not open session");
       }
+      if (reason instanceof HostApiError && reason.code === "cloud_receipt_missing")
+        message = reason.message;
       if (stillOpen()) {
         if (
           input.nativeSessionId &&

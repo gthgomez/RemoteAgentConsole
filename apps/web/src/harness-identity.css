@@ -1,0 +1,166 @@
+.runtime-mark:has(.liquid-cloud-mark, .neural-aurora-mark) {
+  padding: 0.125rem;
+}
+
+.liquid-cloud-mark,
+.neural-aurora-mark {
+  display: block;
+  width: 100%;
+  height: 100%;
+  flex: none;
+}
+
+.liquid-cloud-emblem,
+.neural-sparkle {
+  transform-origin: 50% 50%;
+}
+
+.neural-aurora-mark {
+  position: relative;
+  isolation: isolate;
+}
+
+.neural-sparkle {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.neural-halo,
+.neural-ripple,
+.neural-dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 50%;
+}
+
+.neural-halo {
+  background: radial-gradient(
+    circle,
+    rgb(99 147 242 / 38%),
+    rgb(138 109 231 / 14%) 42%,
+    transparent 70%
+  );
+}
+
+.neural-ripple {
+  opacity: 0;
+  border: 1px solid #93b2ff;
+}
+
+.neural-dots {
+  inset: -25%;
+  opacity: 0.2;
+  background: radial-gradient(circle, #92aff4 1px, transparent 1.4px) 0 0 / 5px 5px;
+  mask-image: radial-gradient(circle, transparent 22%, black 45%, transparent 69%);
+}
+
+.activity-glyph:is([data-glyph="cloud"], [data-glyph="sparkle"]) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+[data-harness="command-code"] {
+  --harness-ambient: #8c4edd;
+}
+
+[data-harness="opencode"] {
+  --harness-ambient: #929298;
+}
+
+[data-harness="codex"] {
+  --harness-ambient: #507cf4;
+}
+
+[data-harness="antigravity"] {
+  --harness-ambient: #4567b3;
+}
+
+.qp-task-launcher .qp-sheet-frame[data-harness],
+[data-harness] .activity-empty {
+  background-image: radial-gradient(
+    ellipse at top center,
+    color-mix(in srgb, var(--harness-ambient) 12%, transparent),
+    transparent 78%
+  );
+}
+
+[data-harness="antigravity"] .activity-empty {
+  background-image: radial-gradient(
+    ellipse at 50% 10%,
+    color-mix(in srgb, #4c69b7 20%, transparent),
+    transparent 75%
+  );
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-animate="true"] .liquid-cloud-emblem {
+    animation: harness-revolve 2.8s linear infinite;
+  }
+
+  [data-animate="true"] .neural-sparkle {
+    animation: harness-revolve 3.9s linear infinite;
+  }
+
+  [data-animate="true"] .neural-halo {
+    animation: neural-breathe 2.8s ease-in-out infinite alternate;
+  }
+
+  [data-animate="true"] .neural-ripple {
+    animation: neural-ripple-out 3.9s ease-out 2;
+  }
+
+  [data-animate="true"] .neural-dots {
+    animation: neural-breathe 3.9s ease-in-out 2 alternate;
+  }
+
+  @supports (d: path("M0 0")) {
+    [data-animate="true"] .neural-sparkle-shape {
+      animation: neural-curvature 2.8s ease-in-out 2 alternate;
+    }
+  }
+}
+
+@keyframes harness-revolve {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes neural-breathe {
+  from {
+    opacity: 0.38;
+    transform: scale(0.86);
+  }
+
+  to {
+    opacity: 0.72;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes neural-ripple-out {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.45);
+  }
+
+  58%,
+  100% {
+    opacity: 0;
+    transform: scale(1.48);
+  }
+}
+
+@keyframes neural-curvature {
+  from {
+    d: path("M24 3C26 15 32 21 45 24C32 27 26 33 24 45C22 33 16 27 3 24C16 21 22 15 24 3Z");
+  }
+
+  to {
+    d: path("M24 5C29 14 34 19 43 24C34 29 29 34 24 43C19 34 14 29 5 24C14 19 19 14 24 5Z");
+  }
+}

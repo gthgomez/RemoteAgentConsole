@@ -10,11 +10,17 @@ import {
   cloudEffortSchema,
   cloudIdSchema,
   cloudIsWorking,
+  cloudPromptLimit,
+  cloudSettingsSchema,
 } from "@remote-agent-console/contracts";
 import { useEffect, useRef, useState } from "react";
 import { ActivityGlyph, useActivityAnimation } from "./activity-motion";
 import type { MotionProfile } from "./motion-profile";
-import { client, errorMessage, formatDate, useModalFocus } from "./workspace";
+import { client, draftText, errorMessage, formatDate, useModalFocus } from "./workspace";
+
+export function cloudPreferencesKey(hostname: string, projectId: string) {
+  return `rac-command-code-cloud-settings:${JSON.stringify([hostname, projectId])}`;
+}
 
 const stateLabels: Record<CloudState, string> = {
   draft: "Draft",
@@ -49,7 +55,8 @@ export function CloudExecutionStatus({
   motion: MotionProfile;
   animate: boolean;
 }) {
-  const working = connected && !unconfirmed && cloudIsWorking(cloud.state);
+  const working =
+    connected && !unconfirmed && cloudIsWorking(cloud.state) && cloud.state !== "stopping";
   const ref = useActivityAnimation<HTMLSpanElement>(working && animate);
   return (
     <span
@@ -63,7 +70,9 @@ export function CloudExecutionStatus({
         ? "Delivery unconfirmed"
         : connected
           ? cloudStateText(cloud.state)
-          : "Status unconfirmed"}
+          : cloud.stopRequestedAt
+            ? "Cancellation requested · status unconfirmed"
+            : "Status unconfirmed"}
     </span>
   );
 }
@@ -135,156 +144,265 @@ function CloudSettingsFields({
   );
 }
 
-function useCloudProject(projectId: string, online = true) {
-  const [project, setProject] = useState<CloudProject>();
-  const [error, setError] = useState("");
+function useCloudProject(projectId: string, online = true, branch?: string) {
+  const [result, setResult] = useState<{
+    key: string;
+    project?: CloudProject;
+    error?: string;
+  }>();
   const [retry, setRetry] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly repeats the setup check.
+  const key = JSON.stringify([projectId, branch, retry, online]);
   useEffect(() => {
-    const controller = new AbortController();
-    setProject(undefined);
-    setError("");
     if (!online) return;
-    void client.getCloudProject(projectId, controller.signal).then(
-      (result) => {
-        if (!controller.signal.aborted) setProject(result);
-      },
-      (reason) => {
-        if (!controller.signal.aborted)
-          setError(errorMessage(reason, "Could not check cloud setup."));
-      },
-    );
+    const controller = new AbortController();
+    void client
+      .getCloudProject(projectId, { ...(branch && { branch }), signal: controller.signal })
+      .then(
+        (project) => {
+          if (!controller.signal.aborted) setResult({ key, project });
+        },
+        (reason) => {
+          if (!controller.signal.aborted)
+            setResult({ key, error: errorMessage(reason, "Could not check Cloud setup.") });
+        },
+      );
     return () => controller.abort();
-  }, [online, projectId, retry]);
-  return { project, error, retry: () => setRetry((value) => value + 1) };
+  }, [online, projectId, branch, key]);
+  const current = result?.key === key ? result : undefined;
+  return { ...current, retry: () => setRetry((value) => value + 1) };
+}
+
+function branchMessages(project: Extract<CloudProject, { available: true }>, branch: string) {
+  const sync = project.sync;
+  if (!sync?.remoteVerified)
+    return [sync?.verificationError ?? "The host could not verify the remote branch list."];
+  if (sync.localOnlyBranch) return [`Publish ${branch} to GitHub or select a remote branch.`];
+  if (sync.remoteBranchMissing)
+    return [`${branch} is missing from GitHub. It may have been deleted or renamed.`];
+  if (project.localBranch !== branch) return [];
+  const messages: string[] = [];
+  if (sync.diverged)
+    messages.push("Your local branch and GitHub have diverged. Cloud uses the GitHub branch.");
+  else if (sync.unpushedCommits)
+    messages.push(`${sync.unpushedCommits} local commit(s) are absent from the GitHub branch.`);
+  else if (sync.unpushedCommits === null)
+    messages.push("The GitHub tip is verified. Local commit differences could not be calculated.");
+  if (sync.workingTreeDirty) messages.push("Uncommitted tracked changes stay on this host.");
+  if (sync.untrackedFiles) messages.push("Untracked files stay on this host.");
+  return messages;
 }
 
 export function CloudCreation({
   projectId,
+  hostname,
   online,
   pending,
+  task,
+  onTask,
   error,
   onCreate,
 }: {
   projectId: string;
+  hostname: string;
   online: boolean;
   pending: boolean;
+  task: string;
+  onTask(text: string): void;
   error: string;
-  onCreate(input: CloudCreate): void;
+  onCreate(input: CloudCreate, start: boolean): void;
 }) {
-  const check = useCloudProject(projectId, online);
-  const [branch, setBranch] = useState<string>();
-  const [settings, setSettings] = useState<CloudSettings>({});
-  const [branchError, setBranchError] = useState("");
-  const project = check.project;
-  if (!project?.available) {
-    return (
-      <div className="cloud-setup">
-        {project ? (
-          <p className="notice" role="status">
-            {project.reason}
-          </p>
-        ) : check.error ? (
-          <p className="error-banner" role="alert">
-            {check.error}
-          </p>
-        ) : (
-          <p role="status">Checking cloud setup…</p>
-        )}
-        {(project || check.error) && (
-          <button type="button" className="secondary cloud-button" onClick={check.retry}>
-            Check again
-          </button>
-        )}
-      </div>
+  const [branch, setBranch] = useState("");
+  const [search, setSearch] = useState("");
+  const [settings, setSettings] = useState<CloudSettings>(() => {
+    try {
+      return cloudSettingsSchema.parse(
+        JSON.parse(draftText(cloudPreferencesKey(hostname, projectId))),
+      );
+    } catch {
+      return {};
+    }
+  });
+  const check = useCloudProject(projectId, online, branch || undefined);
+  const project = check.project?.available ? check.project : undefined;
+  const branches = project?.branches ?? [];
+  const defaultBranch =
+    project?.defaultBranchSource === "remote" ? (project.defaultBranch ?? "") : "";
+  const selectedBranch = branch || defaultBranch;
+  const selected = branches.find(({ name }) => name === selectedBranch);
+  const ready = Boolean(online && project?.sync?.remoteVerified && selected?.sha);
+  const messages = project ? branchMessages(project, selectedBranch) : [];
+  const branchMatches = branches.filter(
+    ({ name }) =>
+      name === selectedBranch || name.toLowerCase().includes(search.trim().toLowerCase()),
+  );
+  const unavailableSettings =
+    !!settings.model && !project?.models.some(({ id }) => id === settings.model);
+  const canCreate = ready && !pending && !unavailableSettings;
+  const checking = online && !check.project && !check.error;
+  function create(start: boolean) {
+    const value = cloudBranchSchema.safeParse(selectedBranch);
+    if (!canCreate || !value.success || !selected?.sha || (start && !task.trim())) return;
+    onCreate(
+      { location: "cloud", baseBranch: value.data, expectedSha: selected.sha, settings },
+      start,
     );
   }
 
-  const selectedBranch = branch ?? project.branch ?? "";
   return (
     <form
-      className="cloud-setup"
+      className="cloud-setup qp-cloud-launch"
       onSubmit={(event) => {
         event.preventDefault();
-        if (pending) return;
-        const value = cloudBranchSchema.safeParse(selectedBranch.trim());
-        if (!value.success) {
-          setBranchError("Enter an existing GitHub branch.");
-          return;
-        }
-        onCreate({ location: "cloud", baseBranch: value.data, settings });
+        create(true);
       }}
     >
-      <p className="cloud-repository">
-        <strong>{project.repository}</strong>
-      </p>
-      <p className="field-help">
-        An eligible account, linked GitHub login and repository app access are required.
-      </p>
-      <p className="field-help">
-        Cloud uses the pushed GitHub branch and the linked account’s repository access. Tasks run
-        without individual tool approvals and use infrastructure and model credits.
-        <a
-          className="cloud-doc-link"
-          href="https://commandcode.ai/docs/cloud"
-          target="_blank"
-          rel="noreferrer"
-        >
-          Cloud requirements and pricing
-        </a>
-      </p>
-      <label>
-        Base branch
-        <input
-          type="text"
-          className="cloud-branch"
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          maxLength={160}
-          value={selectedBranch}
+      <div className="qp-cloud-target">
+        <div role="status">
+          {project ? (
+            <span className="cloud-repository">
+              <strong>{project.repository}</strong>
+              {selected?.sha && <small>GitHub tip {selected.sha.slice(0, 8)}</small>}
+            </span>
+          ) : (
+            !check.error &&
+            (check.project?.available === false
+              ? check.project.reason
+              : checking
+                ? "Checking Cloud setup…"
+                : "Reconnect to check Cloud setup.")
+          )}
+        </div>
+        {(project || check.project || check.error) && (
+          <button type="button" className="quiet-action" onClick={check.retry} disabled={pending}>
+            {project ? "Refresh branches" : "Check again"}
+          </button>
+        )}
+      </div>
+      {check.error && (
+        <p className="error-banner" role="alert">
+          {check.error}
+        </p>
+      )}
+      {!project && check.project && (
+        <p className="field-help">
+          Choose an approved repository or open Settings → Command Code Cloud.
+        </p>
+      )}
+      {(project || branch) && (
+        <div className="qp-cloud-branches">
+          <label>
+            Base branch
+            <select
+              value={selectedBranch}
+              disabled={pending || !project?.sync?.remoteVerified}
+              onChange={(event) => {
+                setBranch(event.currentTarget.value);
+                setSearch("");
+              }}
+            >
+              <option value="">Choose a remote branch</option>
+              {!!selectedBranch && !selected && (
+                <option value={selectedBranch} disabled>
+                  {selectedBranch} · unavailable
+                </option>
+              )}
+              {branchMatches.map(({ name, isDefault }) => (
+                <option key={name} value={name}>
+                  {name}
+                  {isDefault ? " · default" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          {branches.length > 1 && (
+            <label>
+              Find branch
+              <input
+                type="search"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={search}
+                disabled={pending}
+                onChange={(event) => setSearch(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.preventDefault();
+                }}
+              />
+            </label>
+          )}
+          {search &&
+            !branchMatches.some(({ name }) => name === search.trim()) &&
+            cloudBranchSchema.safeParse(search.trim()).success && (
+              <button
+                type="button"
+                className="quiet-action"
+                onClick={() => setBranch(search.trim())}
+              >
+                Verify branch
+              </button>
+            )}
+          {branch && !selected && !checking && (
+            <button type="button" className="quiet-action" onClick={() => setBranch("")}>
+              Choose another branch
+            </button>
+          )}
+        </div>
+      )}
+      {checking && branch && <p className="field-help">Verifying the selected branch…</p>}
+      {messages.length > 0 && (
+        <p className="notice" role="status">
+          {messages.join(" ")}
+        </p>
+      )}
+      {project?.localBranch && ready && project.localBranch !== selectedBranch && project.dirty && (
+        <p className="field-help">
+          The local checkout is on {project.localBranch}. Cloud uses {selectedBranch} from GitHub.
+        </p>
+      )}
+      <label className="qp-task-composer">
+        <span>Task</span>
+        <textarea
+          rows={3}
+          placeholder="Describe what you want Command Code to do"
+          value={task}
+          maxLength={cloudPromptLimit}
           disabled={pending}
-          aria-invalid={Boolean(branchError)}
-          aria-describedby={branchError ? "cloud-branch-error" : "cloud-branch-help"}
-          onChange={(event) => {
-            setBranch(event.currentTarget.value);
-            setBranchError("");
-          }}
+          onChange={(event) => onTask(event.currentTarget.value)}
         />
       </label>
-      <p className="field-help" id="cloud-branch-help">
-        {project.branch
-          ? "Choose a branch that already exists on GitHub."
-          : "Choose an existing GitHub branch explicitly."}
-      </p>
-      {branchError && (
-        <p className="error-banner" id="cloud-branch-error" role="alert">
-          {branchError}
-        </p>
+      {project && (
+        <CloudSettingsFields
+          settings={settings}
+          models={project.models}
+          disabled={pending}
+          onChange={setSettings}
+        />
       )}
-      {project.dirty && (
-        <p className="notice">
-          Some local changes or commits may be absent from the selected branch.
-        </p>
-      )}
-      <CloudSettingsFields
-        settings={settings}
-        models={project.models}
-        disabled={pending}
-        onChange={setSettings}
-      />
-      <p className="field-help">
-        Requested settings apply to the next task. The cloud summary leaves the values used
-        unconfirmed.
-      </p>
       {error && (
         <p className="error-banner" role="alert">
           {error}
         </p>
       )}
-      <div className="qp-inline-actions">
-        <button type="submit" className="primary" disabled={pending}>
-          {pending ? "Opening…" : "Create cloud draft"}
+      <p className="field-help">
+        Cloud uses the linked account’s GitHub access without individual tool approvals. Running a
+        task uses infrastructure and model credits.
+      </p>
+      <div className="qp-inline-actions qp-cloud-actions">
+        <button
+          type="button"
+          className="quiet-action"
+          disabled={!canCreate}
+          onClick={() => create(false)}
+        >
+          Save cloud draft
+        </button>
+        <button
+          type="submit"
+          className="primary"
+          disabled={!canCreate || !task.trim() || task.length > cloudPromptLimit}
+        >
+          {pending ? "Opening…" : "Start cloud task"}
         </button>
       </div>
     </form>
@@ -471,6 +589,100 @@ export function CloudResume({
         </button>
       </div>
     </form>
+  );
+}
+
+export function CloudRecovery({
+  projectId,
+  disabled,
+  attach,
+}: {
+  projectId: string;
+  disabled: boolean;
+  attach(nativeId: string): Promise<void>;
+}) {
+  const [sessions, setSessions] = useState<CloudDiscovery["sessions"]>();
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function check() {
+    setBusy(true);
+    setError("");
+    setSelected("");
+    try {
+      setSessions((await client.getCloudSessions(projectId)).sessions);
+    } catch (reason) {
+      setSessions(undefined);
+      setError(errorMessage(reason, "Could not check Command Code sessions."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function recover() {
+    setBusy(true);
+    setError("");
+    try {
+      await attach(selected);
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not link this remote run."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details className="cloud-details cloud-recovery">
+      <summary>Recover an existing Cloud run</summary>
+      <p className="field-help">
+        Check Command Code for this repository. Link a run only after you recognize it in the native
+        Cloud session list.
+      </p>
+      <button
+        type="button"
+        className="quiet-action"
+        disabled={busy || disabled}
+        onClick={() => void check()}
+      >
+        {busy ? "Checking Cloud…" : "Find Cloud runs"}
+      </button>
+      {sessions?.length ? (
+        <label>
+          Cloud run
+          <select
+            value={selected}
+            disabled={busy || disabled}
+            onChange={(event) => setSelected(event.currentTarget.value)}
+          >
+            <option value="">Select a run</option>
+            {sessions.map(({ id, state }) => (
+              <option key={id} value={id}>
+                {cloudStateText(state)} · {id}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        sessions && (
+          <p className="field-help" role="status">
+            No runs were returned for this repository. Delivery remains unconfirmed.
+          </p>
+        )
+      )}
+      {selected && (
+        <button
+          type="button"
+          className="secondary"
+          disabled={busy || disabled}
+          onClick={() => void recover()}
+        >
+          Link this run
+        </button>
+      )}
+      {error && (
+        <p className="error-banner" role="alert">
+          {error}
+        </p>
+      )}
+    </details>
   );
 }
 

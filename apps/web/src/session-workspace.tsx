@@ -29,7 +29,12 @@ import {
   WorkspaceSheet,
 } from "./adaptive-navigation";
 import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
-import { CloudExecutionStatus, CloudSessionDetails, CloudSettingsButton } from "./cloud-ui";
+import {
+  CloudExecutionStatus,
+  CloudRecovery,
+  CloudSessionDetails,
+  CloudSettingsButton,
+} from "./cloud-ui";
 import { ActivityItem } from "./conversation";
 import type { ReviewConfiguration } from "./conversation-data";
 import { ConversationExport, CopyText, ResponseActions } from "./conversation-export";
@@ -255,6 +260,7 @@ export function SessionWorkspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry replaces the session snapshot and event subscription.
   useEffect(() => {
     let active = true;
+    let offline = !navigator.onLine;
     let unsubscribe: (() => void) | undefined;
     let lastSequence = 0;
     let hasReplayBoundary = false;
@@ -321,7 +327,7 @@ export function SessionWorkspace({
           scheduleFlush(immediate);
         },
         onOpen: (hasBoundary) => {
-          if (!active) return;
+          if (!active || offline) return;
           flushPending();
           hasReplayBoundary = hasBoundary;
           setConnected(true);
@@ -330,7 +336,7 @@ export function SessionWorkspace({
         },
         onReplay: () => {
           hasReplayBoundary = true;
-          if (active) {
+          if (active && !offline) {
             setReplayReady(false);
             setSyncState("synchronizing");
           }
@@ -507,10 +513,19 @@ export function SessionWorkspace({
     });
 
     const handleOnline = () => {
-      if (active && !connected) setSyncState("synchronizing");
+      if (!active || !offline) return;
+      offline = false;
+      setSyncState("synchronizing");
+      setRefresh((value) => value + 1);
     };
     const handleOffline = () => {
-      if (active) setSyncState("offline");
+      if (!active) return;
+      offline = true;
+      flushPending();
+      setConnected(false);
+      setReachable(false);
+      setReplayReady(false);
+      setSyncState("offline");
     };
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
@@ -594,7 +609,7 @@ export function SessionWorkspace({
   const activeToolClock = phase === "tools" ? work?.runningTools.values().next().value : undefined;
   const animatedTool = theme.motion.animatedTools ? activeToolClock : undefined;
   const canCancel = Boolean(
-    !cloud && activeTurn && (runtime?.capabilities?.interaction.cancel ?? true),
+    !cloud && reachable && activeTurn && (runtime?.capabilities?.interaction.cancel ?? true),
   );
   const canSend = Boolean(
     session &&
@@ -1033,7 +1048,7 @@ export function SessionWorkspace({
   }
 
   async function stop() {
-    if (!activeTurn || busy) return;
+    if (!activeTurn || !canCancel || busy) return;
     setBusy(true);
     setError("");
     try {
@@ -1095,6 +1110,7 @@ export function SessionWorkspace({
       className="workspace adaptive-workspace"
       style={theme.style}
       data-scheme={theme.scheme}
+      data-harness={theme.identity}
       data-motion={theme.motion.animate}
       data-nav={desktopNavigation && !navigationCollapsed}
       data-inspector={desktopInspector && inspectorOpen}
@@ -1377,7 +1393,15 @@ export function SessionWorkspace({
                   streaming={false}
                 />
               )}
-              {!activity.length && !showLegacyPrompt && !phase && (
+              {!activity.length && !showLegacyPrompt && !phase && !replayReady && (
+                <div className="activity-empty" role="status">
+                  <RuntimeMark id={session?.runtimeId ?? ""} />
+                  <p>
+                    {reachable ? "Restoring conversation…" : "Connecting to restore conversation…"}
+                  </p>
+                </div>
+              )}
+              {!activity.length && !showLegacyPrompt && !phase && replayReady && (
                 <div className="activity-empty">
                   <RuntimeMark id={session?.runtimeId ?? ""} />
                   <h2>{cloud ? "Start a cloud task" : "Start a conversation"}</h2>
@@ -1592,6 +1616,18 @@ export function SessionWorkspace({
         )}
         {cloud && session && (
           <>
+            {cloud.deliveryUnconfirmed && !session.nativeSessionId && (
+              <CloudRecovery
+                projectId={session.projectId}
+                disabled={!canControlCloud}
+                attach={async (nativeSessionId) => {
+                  applyCloudSnapshot(
+                    await client.reconcileCloudSession(id, { action: "attach", nativeSessionId }),
+                  );
+                  savePromptRequest(null, pendingPrompt?.requestId);
+                }}
+              />
+            )}
             <div className="cloud-actions">
               <button
                 type="button"

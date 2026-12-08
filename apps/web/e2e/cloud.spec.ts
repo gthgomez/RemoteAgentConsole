@@ -12,6 +12,7 @@ const localId = "local-session";
 const cloudId = "cloud-session";
 const date = "2026-12-04T12:00:00Z";
 const task = "Review the contribution guide.";
+const branchSha = "a".repeat(40);
 const makeSession = (id: string, projectId: string): Session => ({
   id,
   projectId,
@@ -55,6 +56,7 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   const hiddenCloud: CloudSession = { location: "cloud", repository, state: "draft", settings: {} };
   let cloud = { ...makeSession(cloudId, "approved"), cloud: hiddenCloud };
   const createRequests: CloudCreate[] = [];
+  const starts: { requestId: string; initialPrompt: string }[] = [];
   const promptRequests: { requestId: string; text: string }[] = [];
   let stopRequests = 0;
   let sequence = 0;
@@ -119,7 +121,7 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
         },
       });
     }
-    expect(request.headers()["x-rac-execution"]).toBe("1");
+    expect(request.headers()["x-rac-execution"]).toBe("2");
     if (path === "/api/v1/projects/workspace/cloud") {
       return route.fulfill({
         json: { available: false, reason: "This project has no approved cloud repository." },
@@ -131,6 +133,24 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
           available: true,
           repository,
           branch: "review",
+          defaultBranch: "review",
+          defaultBranchSource: "remote",
+          localBranch: "review",
+          branches: [
+            { name: "review", sha: branchSha, isDefault: true, isLocalCurrent: true },
+            { name: "feature/another-task", sha: "b".repeat(40) },
+          ],
+          sync: {
+            workingTreeDirty: false,
+            untrackedFiles: false,
+            unpushedCommits: 1,
+            behindCommits: 0,
+            diverged: false,
+            localOnlyBranch: false,
+            remoteBranchMissing: false,
+            remoteVerified: true,
+            resolvedSha: branchSha,
+          },
           dirty: true,
           version: "1.94.0",
           models: [{ id: "provider/coder", label: "Fixture coder" }],
@@ -159,9 +179,24 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
           },
         };
       }
+      if (input.initialPrompt) {
+        starts.push(input);
+        cloud = {
+          ...cloud,
+          id: "direct-cloud",
+          nativeSessionId: remoteId,
+          status: "running",
+          activeTurnId: "direct-turn",
+          cloud: { ...cloud.cloud, state: "submitted" },
+        };
+      }
       return route.fulfill({ status: 201, json: { session: cloud } });
     }
-    if (path === `/api/v1/sessions/${cloudId}` || path.endsWith("/cloud/refresh")) {
+    if (
+      path === `/api/v1/sessions/${cloudId}` ||
+      path === "/api/v1/sessions/direct-cloud" ||
+      path.endsWith("/cloud/refresh")
+    ) {
       return route.fulfill({ json: { session: cloud } });
     }
     if (path.endsWith("/prompts")) {
@@ -204,26 +239,26 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   const dialog = page.getByRole("dialog", { name: "New session" });
   await expect(dialog.getByRole("radio", { name: /^Local/ })).toBeChecked();
   await dialog.getByRole("radio", { name: "Cloud", exact: true }).check();
-  await dialog.getByRole("button", { name: "Configure cloud session" }).click();
   await expect(dialog.getByText("This project has no approved cloud repository.")).toBeVisible();
   await dialog.getByRole("button", { name: /^Project/ }).click();
   await dialog.getByRole("button", { name: /Approved/ }).click();
-  await dialog.getByRole("button", { name: "Configure cloud session" }).click();
   await expect(dialog.getByLabel("Base branch")).toHaveValue("review");
-  await expect(dialog.getByText(/may be absent from the selected branch/)).toBeVisible();
+  await expect(dialog.getByText(/local commit.*absent from the GitHub branch/)).toBeVisible();
   await dialog.getByLabel("Requested model").selectOption("provider/coder");
   await dialog.getByLabel("Requested effort").selectOption("medium");
-  await dialog.getByRole("button", { name: "Create cloud draft" }).click();
+  await dialog.getByRole("button", { name: "Save cloud draft" }).click();
   await expect(page.getByRole("heading", { name: repository })).toBeVisible();
   await expect(page.getByText("Host connected")).toBeVisible();
   expect(createRequests).toEqual([
     {
       location: "cloud",
       baseBranch: "review",
+      expectedSha: branchSha,
       settings: { model: "provider/coder", effort: "medium" },
     },
   ]);
   expect(promptRequests).toHaveLength(0);
+  expect(starts).toHaveLength(0);
 
   const composer = page.getByRole("textbox", { name: "Cloud task" });
   const start = page.getByRole("button", { name: "Start cloud task" });
@@ -350,4 +385,18 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   await expect(composer).toHaveValue(laterDraft);
   expect(promptRequests).toHaveLength(6);
   expect(promptRequests[5]).toEqual({ ...promptRequests[4], reconcileOnly: true });
+
+  await page.getByRole("button", { name: "Back to sessions" }).click();
+  await page.getByRole("button", { name: "New session" }).click();
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await dialog.getByRole("button", { name: /Approved/ }).click();
+  await dialog.getByRole("radio", { name: "Cloud", exact: true }).check();
+  await expect(dialog.getByRole("button", { name: /^Project/ })).toContainText("Approved repo");
+  await dialog.getByRole("textbox", { name: "Task" }).fill("Start directly from the launcher.");
+  await dialog.getByRole("button", { name: "Start cloud task", exact: true }).click();
+  await expect(page).toHaveURL(/\/sessions\/direct-cloud$/);
+  expect(starts).toHaveLength(1);
+  expect(starts[0]?.initialPrompt).toBe("Start directly from the launcher.");
+  expect(createRequests).toHaveLength(2);
+  expect(promptRequests).toHaveLength(6);
 });
