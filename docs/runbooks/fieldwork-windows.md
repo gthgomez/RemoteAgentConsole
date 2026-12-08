@@ -45,7 +45,7 @@ Select **Copy response** below a completed reply to copy its retained Markdown. 
 
 **AI review** prepares a report locally. Select sections, inspect the exact preview, then copy or download it. Fieldwork masks recognizable secrets and common local paths by default. Inspect the preview before sharing. Recorded tool outcomes and agent statements have separate labels. Independently verified artifacts and historical execution settings appear only when retained evidence supports them. Under **Session details**, select Markdown, plain text, or JSON to export the retained transcript.
 
-In **Appearance**, select the runtime theme, activity detail, timestamps, elapsed time, and tool motion. Balanced detail is the recommended default. Compact folds adjacent completed tool calls and keeps failures visible. Detailed opens available tool details. **Reset to recommended defaults** applies appearance defaults without changing runtime permissions.
+Tool rows show their recorded status and duration when available. Open a row to see the details it retained.
 
 ## Session controls
 
@@ -59,11 +59,11 @@ Use **Commands** or type `/` to find supported session commands. Choosing one fi
 
 ## Appearance
 
-Follow CLI uses allowlisted color tokens and supplements them with contrast-checked application colors. Command Code supplies its explicit light or dark preference. Codex custom TextMate themes affect syntax colors. OpenCode uses its explicit mode, a supported custom V2 palette, or the built-in Night Owl mapping verified against OpenCode 2.4.4. System mode follows the browser's preferred appearance. An unavailable palette falls back to Fieldwork's runtime treatment. Settings also offers Runtime default, Fieldwork unified, and Custom.
+In **Settings**, choose **Automatic**, **Light**, or **Dark** under **Color scheme**. For the default theme, Automatic uses the agent’s preferred scheme when available and otherwise follows the device. Fieldwork uses supported agent colors and falls back to its runtime palette.
 
 ### Activity motion
 
-Open **Appearance → Activity motion** to choose **Runtime default**, **Fieldwork unified**, or **Reduced motion**. Show elapsed time and Animate active tool rows are enabled for unset preferences. Previously saved choices stay in effect. When tool animation is enabled, one running tool carries the animation, and the activity row shows the count. System reduced motion overrides both animated styles.
+Use **Reduce motion** in **Settings** to turn off Fieldwork animations. Fieldwork also honors the device’s reduced motion preference. Previously saved theme, detail and timing choices still apply. **Reset appearance** restores the default theme, animation and activity display.
 
 - Codex uses a web recreation of the native working shimmer and ring. Runtime default honors `[tui].animations = false`. [Codex 0.173.0 motion](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/tui/src/motion.rs) · [Status row](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/tui/src/status_indicator_widget.rs)
 - Command Code uses a working shimmer and a Fieldwork `>_` cursor in the session palette. Runtime default honors `reducedMotion`. [Command Code settings](https://commandcode.ai/docs/settings) · [Mod UI reference](https://commandcode.ai/docs/mods#restyle-built-in-rows)
@@ -174,7 +174,7 @@ new work, and waits for accepted local turns to finish. It backs up SQLite befor
 production database with the candidate. The worker verifies the identified release while the host
 holds API traffic, commits the new revision, and verifies that the host accepts authenticated
 traffic again. Failed activations before the commit restore the previous SQLite backup and release.
-The Appearance page includes **Updates and recovery** with the installed revision and the latest
+Open **Settings → Updates** to see the installed revision and the latest
 candidate status.
 
 If the worker has exited, run the recovery command from Windows using the independent supervisor.

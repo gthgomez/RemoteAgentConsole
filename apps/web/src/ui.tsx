@@ -250,10 +250,6 @@ export function App() {
         theme={theme}
         settings={settings}
         onChange={setSettings}
-        projects={projects}
-        runtimes={runtimes}
-        hostname={hostname}
-        hostOnline={hostOnline}
         onClose={closeOverlay}
       />
     ) : (

@@ -4,7 +4,6 @@ import {
   type ActivityMotionSettings,
   activityMotion,
   defaultActivityMotion,
-  type MotionMode,
 } from "./motion-profile";
 
 type Scheme = "light" | "dark";
@@ -308,174 +307,47 @@ export function presentation(
 export function AppearancePanel({
   value,
   onChange,
-  runtimes,
 }: {
   value: AppearanceSettings;
   onChange(value: AppearanceSettings): void;
-  runtimes: RuntimeSummary[];
 }) {
   return (
-    <>
-      <details>
-        <summary>Appearance</summary>
-        <div className="settings-panel">
-          <label>
-            Session theme
-            <select
-              value={value.mode}
-              onChange={(event) => onChange({ ...value, mode: event.target.value as ThemeMode })}
-            >
-              <option value="cli">Follow CLI</option>
-              <option value="default">Runtime default</option>
-              <option value="unified">Fieldwork unified</option>
-              <option value="custom">Custom</option>
-            </select>
-          </label>
-          <label>
-            Color scheme
-            <select
-              value={value.scheme}
-              onChange={(event) =>
-                onChange({ ...value, scheme: event.target.value as AppearanceSettings["scheme"] })
-              }
-            >
-              <option value="system">Automatic</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </label>
-          {value.mode === "cli" && (
-            <ul className="theme-sources">
-              {runtimes.map((runtime) => (
-                <li key={runtime.id}>
-                  <strong>{runtime.displayName}</strong>
-                  <span>
-                    {runtime.installed && (runtime.appearance?.light || runtime.appearance?.dark)
-                      ? "CLI colors available"
-                      : runtime.installed && runtime.appearance?.preferred
-                        ? "CLI color scheme"
-                        : "Fieldwork runtime palette"}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {value.mode === "custom" && (
-            <div className="accent-inputs">
-              {(["light", "dark"] as const).map((scheme) => (
-                <label key={scheme}>
-                  {scheme === "light" ? "Light accent" : "Dark accent"}
-                  <input
-                    type="color"
-                    value={value.accents[scheme]}
-                    onChange={(event) =>
-                      onChange({
-                        ...value,
-                        accents: { ...value.accents, [scheme]: event.target.value },
-                      })
-                    }
-                  />
-                </label>
-              ))}
-              <p className="field-help">
-                Fieldwork uses the runtime accent if the chosen color is hard to read.
-              </p>
-            </div>
-          )}
-        </div>
-      </details>
-      <details>
-        <summary>Agent activity</summary>
-        <div className="settings-panel">
-          <label>
-            Activity motion
-            <select
-              value={value.motion.mode}
-              onChange={(event) =>
-                onChange({
-                  ...value,
-                  motion: { ...value.motion, mode: event.target.value as MotionMode },
-                })
-              }
-            >
-              <option value="runtime">Runtime default</option>
-              <option value="unified">Fieldwork unified</option>
-              <option value="reduced">Reduced motion</option>
-            </select>
-          </label>
-          <label>
-            Tool activity detail
-            <select
-              value={value.detail}
-              onChange={(event) =>
-                onChange({ ...value, detail: event.currentTarget.value as ActivityDetail })
-              }
-            >
-              <option value="compact">Compact</option>
-              <option value="balanced">Balanced</option>
-              <option value="detailed">Detailed</option>
-            </select>
-          </label>
-          <div className="activity-preferences">
-            <label>
-              <input
-                type="checkbox"
-                checked={value.timestamps}
-                onChange={(event) =>
-                  onChange({ ...value, timestamps: event.currentTarget.checked })
-                }
-              />
-              Show message timestamps
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={value.toolDurations}
-                onChange={(event) =>
-                  onChange({ ...value, toolDurations: event.currentTarget.checked })
-                }
-              />
-              Show tool durations
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={value.motion.elapsed}
-                onChange={(event) =>
-                  onChange({ ...value, motion: { ...value.motion, elapsed: event.target.checked } })
-                }
-              />
-              Show elapsed time
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={value.motion.animatedTools}
-                disabled={value.motion.mode === "reduced"}
-                onChange={(event) =>
-                  onChange({
-                    ...value,
-                    motion: { ...value.motion, animatedTools: event.target.checked },
-                  })
-                }
-              />
-              Animate active tool rows
-            </label>
-          </div>
-        </div>
-      </details>
-      <details>
-        <summary>Accessibility</summary>
-        <div className="settings-panel">
-          <p>
-            Fieldwork follows your system’s reduced motion preference. Choose Reduced motion under
-            Agent activity to turn off motion in Fieldwork.
-          </p>
-          <button type="button" className="secondary" onClick={() => onChange(defaults)}>
-            Reset to recommended defaults
-          </button>
-        </div>
-      </details>
-    </>
+    <div className="qp-display-preferences">
+      <label>
+        Color scheme
+        <select
+          value={value.scheme}
+          onChange={(event) =>
+            onChange({
+              ...value,
+              scheme: event.currentTarget.value as AppearanceSettings["scheme"],
+            })
+          }
+        >
+          <option value="system">Automatic</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <label className="qp-motion-preference">
+        <input
+          type="checkbox"
+          checked={value.motion.mode === "reduced"}
+          onChange={(event) =>
+            onChange({
+              ...value,
+              motion: {
+                ...value.motion,
+                mode: event.currentTarget.checked ? "reduced" : "runtime",
+              },
+            })
+          }
+        />
+        Reduce motion
+      </label>
+      <button type="button" className="text-button" onClick={() => onChange(defaults)}>
+        Reset appearance
+      </button>
+    </div>
   );
 }

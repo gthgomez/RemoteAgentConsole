@@ -334,7 +334,7 @@
 
 .qp-custom label,
 .qp-sheet .cloud-setup label,
-.qp-settings-page label:has(select) {
+.qp-display-preferences label:has(select) {
   display: grid;
   gap: 0.2rem;
   min-width: 0;
@@ -383,12 +383,40 @@
   overflow-wrap: anywhere;
 }
 
-.qp-settings {
-  width: min(37rem, calc(100% - 2rem));
+.qp-display-preferences {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.qp-motion-preference {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  gap: 0.65rem;
+  cursor: pointer;
+}
+
+.qp-motion-preference input {
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.qp-display-preferences .text-button {
+  justify-self: start;
+  margin-inline-start: -0.5rem;
+  color: var(--muted);
+  white-space: normal;
+  text-align: start;
+}
+
+.qp-display-preferences .text-button:hover {
+  color: var(--text);
 }
 
 .qp-settings-page > details {
-  margin: 0;
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
 
@@ -401,8 +429,7 @@
   overflow-wrap: anywhere;
 }
 
-.qp-settings-page .settings-panel,
-.qp-settings-body {
+.qp-settings-page .settings-panel {
   display: grid;
   gap: 0.65rem;
   padding: 0.3rem 0.2rem 0.9rem;
@@ -410,11 +437,6 @@
   min-width: 0;
   background: transparent;
   overflow-wrap: anywhere;
-}
-
-.qp-settings-page p,
-.qp-settings-page ul {
-  margin: 0;
 }
 
 @keyframes qp-sheet-in {
@@ -440,8 +462,7 @@
 }
 
 @media (max-width: 40rem) {
-  .qp-sheet,
-  .qp-settings {
+  .qp-sheet {
     inset: auto 0 0;
     margin: 0;
     width: 100%;
