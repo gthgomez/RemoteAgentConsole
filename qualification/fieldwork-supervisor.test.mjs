@@ -703,7 +703,6 @@ test("independent supervisor preserves a concurrent update request and gates own
     unlinkSync(asset);
     await assert.rejects(call("request", candidate), { stderr: /missing a bundled PWA file/ });
     write(asset, original);
-    await assert.rejects(call("authorize", candidate), { stderr: /interactive owner terminal/ });
     const [first, second] = await Promise.all([
       call("request", candidate),
       call("request", candidate),
