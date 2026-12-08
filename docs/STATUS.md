@@ -49,10 +49,10 @@ mapped local conversation reuses its Fieldwork record and retained transcript. I
 synchronize external CLI turns written after Fieldwork detached. Setting changes remain scoped
 to the current native attachment.
 
-The Codex launcher shows requested preset semantics and effective permission confirmation remains
-in the active session. Fieldwork requests workspace write and on-request approvals for a new
-Codex session using the host default option. Codex supplies the approval reviewer. An existing
-Codex conversation reattaches read-only unless a client explicitly supplies another policy.
+New Codex sessions start directly. Fieldwork requests workspace write and on-request approvals,
+and Codex supplies the approval reviewer. The chat shows the effective permissions and offers
+supported modes while the session is idle. An existing Codex conversation reattaches read-only
+unless a client explicitly supplies another policy.
 The application keeps paid Cloud submission separate from creating a draft.
 
 Settings groups themes, animation, agent availability, browser-local defaults, authorized

@@ -53,7 +53,9 @@ Open the model and effort button in the composer to see the current model and it
 
 Select the model name inside the picker to search by name or native identifier. Fieldwork recalls an explicitly selected effort for each model within the same live attachment when the runtime supports it. A new attachment discovers its own settings. Where the runtime supplies a default or inherits the effort, the picker identifies that choice. Review any configuration error before sending. Fieldwork keeps the draft and refreshes settings if another device has changed them.
 
-Codex **Agent behavior** selects Default or Plan for the next prompt when advertised by the runtime. **Permissions** shows the effective sandbox, approval policy, and reviewer. Changing behavior leaves permissions in effect. Command Code and OpenCode display their own advertised modes. **Session details** lists the current session settings. Use its **Technical details** to see the native session ID or disconnect a local idle session.
+New Codex chats start with workspace write and approvals on request. Codex supplies the reviewer from host configuration. Open **Permissions** in the chat to see the effective mode and switch among the modes the runtime offers while idle. **Auto** uses workspace write, approvals on request, and the user as reviewer. **Auto review** routes eligible approval requests to the native reviewer.
+
+Codex **Agent behavior** selects Default or Plan for the next prompt when advertised by the runtime. Changing behavior leaves permissions in effect. Command Code and OpenCode display their own advertised modes. **Session details** lists the current session settings. Use its **Technical details** to see the native session ID or disconnect a local idle session.
 
 Use **Commands** or type `/` to find supported session commands. Choosing one fills the composer for review before sending. For Codex, `/compact` uses native app-server compaction. OpenCode and Command Code supply commands and settings through ACP.
 
