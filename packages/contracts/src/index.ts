@@ -6,7 +6,7 @@ import {
   cloudRepositorySchema,
   cloudSessionSchema,
 } from "./cloud.js";
-import { sessionUsageSchema, usageUpdateSchema } from "./usage.js";
+import { usageUpdateSchema } from "./usage.js";
 
 export * from "./attachments.js";
 export * from "./cloud.js";
@@ -235,7 +235,6 @@ export type PermissionResponseRequest = z.infer<typeof permissionResponseRequest
 
 export const sessionSchema = z
   .object({
-    usage: sessionUsageSchema.optional(),
     id: nonEmpty,
     machineId: nonEmpty,
     projectId: nonEmpty,

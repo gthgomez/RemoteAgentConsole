@@ -1925,7 +1925,7 @@ export function SessionWorkspace({
             key={session.id}
             client={client}
             runtimeId={cloud ? "command-code-cloud" : session.runtimeId}
-            usage={usage ?? session.usage}
+            usage={usage}
             connected={connected && !stopped}
             request={usageRequest}
           />

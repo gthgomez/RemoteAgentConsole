@@ -4,6 +4,7 @@ import type {
   EventEnvelope,
   SessionSummary,
 } from "@remote-agent-console/contracts";
+import { applyUsage, type SessionUsage, sessionUsageSchema } from "@remote-agent-console/contracts";
 import Database from "better-sqlite3";
 import type { AuthStore, DeviceRecord, PairingRecord } from "./auth/device-auth.js";
 import type { RuntimeSessionPort } from "./ports.js";
@@ -17,6 +18,7 @@ export interface HostProject {
 
 export interface StoredSession {
   summary: SessionSummary;
+  usage?: SessionUsage;
   runtimeSession: RuntimeSessionPort | null;
   modeRevisionRequired?: boolean;
 }
@@ -118,6 +120,10 @@ abstract class BaseHostStore implements HostStore {
   }
 
   appendEvent(sessionId: string, event: EventEnvelope, receipt?: StoreReceipt): void {
+    if (event.eventType === "usage.updated") {
+      const stored = this.sessions.get(sessionId);
+      if (stored) stored.usage = applyUsage(stored.usage, event.payload, event.timestamp);
+    }
     if (receipt) this.saveIdempotency(receipt.key, receipt.buildResult?.() ?? receipt.result);
     if (event.eventType === "cloud.updated" && event.payload.settledTurn) {
       const turn = this.turns.get(event.payload.settledTurn.id);
@@ -255,6 +261,10 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         id TEXT PRIMARY KEY,
         summary_json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS session_usage (
+        session_id TEXT PRIMARY KEY,
+        snapshot_json TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS turns (
         id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
@@ -340,6 +350,20 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         summary: JSON.parse(row.summary_json) as SessionSummary,
         runtimeSession: null,
       });
+    }
+
+    const usageRows = this.database
+      .prepare("SELECT session_id, snapshot_json FROM session_usage")
+      .all() as Array<{ session_id: string; snapshot_json: string }>;
+    for (const row of usageRows) {
+      const stored = this.sessions.get(row.session_id);
+      if (!stored) continue;
+      try {
+        const usage = sessionUsageSchema.safeParse(JSON.parse(row.snapshot_json));
+        if (usage.success) stored.usage = usage.data;
+      } catch {
+        // Session history remains available if its usage snapshot cannot be decoded.
+      }
     }
 
     const turnRows = this.database
@@ -482,6 +506,12 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
           .prepare("INSERT OR REPLACE INTO sessions(id, summary_json) VALUES (?, ?)")
           .run(sessionId, JSON.stringify(storedSession.summary));
       }
+      if (event.eventType === "usage.updated" && storedSession) {
+        const usage = applyUsage(storedSession.usage, event.payload, event.timestamp);
+        this.database
+          .prepare("INSERT OR REPLACE INTO session_usage(session_id, snapshot_json) VALUES (?, ?)")
+          .run(sessionId, JSON.stringify(usage));
+      }
       if (event.eventType === "turn.started") {
         const turn = this.turns.get(event.payload.turnId);
         if (turn && turn.sessionId === sessionId) {
@@ -548,6 +578,7 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
       this.database.prepare("DELETE FROM permissions WHERE session_id = ?").run(sessionId);
       this.database.prepare("DELETE FROM turns WHERE session_id = ?").run(sessionId);
       this.database.prepare("DELETE FROM events WHERE session_id = ?").run(sessionId);
+      this.database.prepare("DELETE FROM session_usage WHERE session_id = ?").run(sessionId);
       this.database.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
     });
     clean();

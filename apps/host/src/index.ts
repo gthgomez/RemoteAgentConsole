@@ -14,7 +14,6 @@ import {
   type AccountUsage,
   activityPresentationHeader,
   apiErrorSchema,
-  applyUsage,
   attachmentLimits,
   type CloudReadiness,
   cancelAcceptedResponseSchema,
@@ -471,9 +470,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         payload: { message: "Runtime emitted an invalid event" },
       });
     }
-    if (event.eventType === "usage.updated") {
-      stored.summary.usage = applyUsage(stored.summary.usage, event.payload, event.timestamp);
-    } else stored.summary.updatedAt = event.timestamp;
+    if (event.eventType !== "usage.updated") stored.summary.updatedAt = event.timestamp;
     let interruptedTurnId: string | null = null;
     if (event.eventType === "permission.requested") {
       if (stored.summary.activeTurnId !== event.payload.turnId) return null;
@@ -550,10 +547,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         ),
       );
 
-  const summary = (stored: StoredSession): SessionSummary => {
-    const { usage: _usage, ...publicSummary } = stored.summary;
-    return sessionSchema.parse(publicSummary);
-  };
+  const summary = (stored: StoredSession): SessionSummary => sessionSchema.parse(stored.summary);
   const cloud = options.cloud;
   const cloudSessions = cloud && createCloudSessions(cloud, store, append);
   const cloudVary = `${cloudHeader}, ${cloudDetailsHeader}`;
@@ -1613,7 +1607,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const includeUsage = request.headers[usagePresentationHeader] === "1";
       const snapshot = reduceSessionSnapshot(sessionSummary, events, { includeActivityDetails });
       if (!includeUsage) delete snapshot.snapshot.usage;
-      else if (stored.summary.usage) snapshot.snapshot.usage = stored.summary.usage;
+      else if (stored.usage) snapshot.snapshot.usage = stored.usage;
       return reply
         .header("vary", `${cloudVary}, ${activityPresentationHeader}, ${usagePresentationHeader}`)
         .send(sessionSnapshotSchema.parse(snapshot));
