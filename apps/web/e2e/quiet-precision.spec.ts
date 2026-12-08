@@ -103,6 +103,7 @@ test("launch is explicit and a lost response reuses the same request and selecti
   expect(requests[1]).toEqual(requests[0]);
   await page.goBack();
   await launch.click();
+  await expect(dialog.getByRole("button", { name: /Project Target project/ })).toBeVisible();
   await expect(dialog.getByRole("button", { name: /Permissions Use host default/ })).toBeVisible();
   await page.goBack();
   await expect(dialog).toBeHidden();

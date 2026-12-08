@@ -194,15 +194,13 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
 
   await page.getByRole("button", { name: "Back to sessions" }).click();
   await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByText("Appearance", { exact: true }).click();
-  await page.getByLabel("Session theme").selectOption("default");
   await page.getByLabel("Color scheme").selectOption("light");
   await page
     .getByRole("dialog", { name: "Settings" })
     .getByRole("button", { name: "Close" })
     .click();
   await page.getByRole("button", { name: /OpenCode/ }).click();
-  await expect(page.locator("main.workspace")).toHaveCSS("background-color", "rgb(245, 247, 246)");
+  await expect(page.locator("main.workspace")).toHaveAttribute("data-scheme", "light");
   for (const [width, height] of [
     [480, 830],
     [390, 720],
@@ -243,36 +241,80 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   }
 });
 
-test("applies recommended defaults only to unset settings", async ({ page }) => {
+test("opens directly to display preferences and preserves saved choices", async ({
+  page,
+}, testInfo) => {
   await page.addInitScript(() => {
     if (!localStorage.getItem("rac-appearance")) {
-      localStorage.setItem("rac-appearance", JSON.stringify({ motion: { elapsed: false } }));
+      localStorage.setItem(
+        "rac-appearance",
+        JSON.stringify({
+          mode: "custom",
+          accents: { light: "#234567" },
+          detail: "compact",
+          timestamps: false,
+          toolDurations: false,
+          motion: { elapsed: false, animatedTools: false },
+        }),
+      );
     }
   });
   await page.route("**/api/v1/**", async (route) => {
     const name = new URL(route.request().url()).pathname.split("/").at(-1);
     return route.fulfill({ json: name === "updates" ? {} : { [name ?? ""]: [] } });
   });
+  await page.setViewportSize({ width: 320, height: 510 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByText("Agent activity", { exact: true }).click();
-  await expect(page.getByLabel("Show elapsed time")).not.toBeChecked();
-  await expect(page.getByLabel("Animate active tool rows")).toBeChecked();
-  await expect(page.getByLabel("Show tool durations")).toBeChecked();
-  await expect(page.getByLabel("Show message timestamps")).toBeChecked();
-  await expect(page.getByLabel("Tool activity detail")).toHaveValue("balanced");
-  await page.getByLabel("Tool activity detail").selectOption("compact");
-  await page
-    .getByRole("dialog", { name: "Settings" })
-    .getByRole("button", { name: "Close" })
-    .click();
+  const trigger = page.getByRole("button", { name: "Settings", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  const scheme = dialog.getByLabel("Color scheme");
+  const motion = dialog.getByRole("checkbox", { name: "Reduce motion" });
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await expect(scheme).toBeInViewport();
+  await expect(motion).toBeInViewport();
+  await expect(dialog.getByText("Updates", { exact: true })).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath("settings-320.png"), animations: "disabled" });
+  await expect(dialog.getByRole("combobox")).toHaveCount(1);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(1);
+  await expect(dialog.getByText("Session defaults", { exact: true })).toHaveCount(0);
+  await expect(scheme).toHaveValue("system");
+  await expect(motion).not.toBeChecked();
+  await scheme.selectOption("dark");
+  await motion.check();
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem("rac-appearance") ?? "{}")),
+  ).toMatchObject({
+    mode: "custom",
+    accents: { light: "#234567" },
+    detail: "compact",
+    timestamps: false,
+    toolDurations: false,
+    motion: { mode: "reduced", elapsed: false, animatedTools: false },
+  });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
   await page.reload();
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByText("Agent activity", { exact: true }).click();
-  await expect(page.getByLabel("Tool activity detail")).toHaveValue("compact");
-  await expect(page.getByLabel("Show elapsed time")).not.toBeChecked();
-  await page.getByText("Accessibility", { exact: true }).click();
-  await page.getByRole("button", { name: "Reset to recommended defaults" }).click();
-  await expect(page.getByLabel("Show elapsed time")).toBeChecked();
-  await expect(page.getByLabel("Tool activity detail")).toHaveValue("balanced");
+  await trigger.click();
+  await expect(scheme).toHaveValue("dark");
+  await expect(motion).toBeChecked();
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await expect(scheme).toHaveValue("system");
+  await expect(motion).not.toBeChecked();
+  expect(
+    await page.evaluate(() => JSON.parse(localStorage.getItem("rac-appearance") ?? "{}")),
+  ).toMatchObject({
+    mode: "cli",
+    detail: "balanced",
+    timestamps: true,
+    toolDurations: true,
+    motion: { mode: "runtime", elapsed: true, animatedTools: true },
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({
+    path: testInfo.outputPath("settings-desktop.png"),
+    animations: "disabled",
+  });
 });

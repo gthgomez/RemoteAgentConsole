@@ -317,19 +317,16 @@ test("stays still during replay, approval, stop, a hidden tab, and reduced motio
   await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
 });
 
-test("persists unified and reduced activity styles across sessions and theme changes", async ({
-  page,
-}) => {
+test("honors a saved unified activity style and the reduced motion control", async ({ page }) => {
   const { open, emit, active } = await fixture(page, "command-code");
-  await page.goto("/");
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByText("Agent activity", { exact: true }).click();
-  await page.getByText("Appearance", { exact: true }).click();
-  await page.getByLabel("Activity motion").selectOption("unified");
-  await page.getByLabel("Show elapsed time").check();
-  await page.getByLabel("Animate active tool rows").check();
-  await page.getByLabel("Session theme").selectOption("custom");
-  await page.getByLabel("Color scheme").selectOption("light");
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("rac-appearance")) {
+      localStorage.setItem(
+        "rac-appearance",
+        JSON.stringify({ mode: "custom", scheme: "light", motion: { mode: "unified" } }),
+      );
+    }
+  });
   await open();
   await expect(page.getByText("Live", { exact: true })).toBeVisible();
   await emit({ eventType: "turn.started", payload: { turnId: "unified" } });
@@ -360,10 +357,7 @@ test("persists unified and reduced activity styles across sessions and theme cha
   await page.getByRole("button", { name: "Back to sessions" }).click();
   await expect(page.locator("[data-animate='true']")).toHaveCount(0);
   await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByText("Agent activity", { exact: true }).click();
-  await page.getByText("Appearance", { exact: true }).click();
-  await page.getByLabel("Activity motion").selectOption("reduced");
-  await expect(page.getByLabel("Animate active tool rows")).toBeDisabled();
+  await page.getByRole("checkbox", { name: "Reduce motion" }).check();
   await page.getByLabel("Color scheme").selectOption("dark");
   await open();
   await expect(page.getByText("Live", { exact: true })).toBeVisible();

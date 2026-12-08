@@ -1,5 +1,12 @@
 # Status
 
+## Simpler settings
+
+Settings opens with color scheme and reduced motion controls. Reset appearance restores the
+recommended defaults. Previously saved theme, activity detail and timing preferences take effect
+until reset. The launcher remembers the last successful local agent and project selection.
+Installed revision and recovery status are available under Updates.
+
 ## Operational independence
 
 The supervisor's optional owner maintenance page serves a distinct loopback endpoint. It uses a
