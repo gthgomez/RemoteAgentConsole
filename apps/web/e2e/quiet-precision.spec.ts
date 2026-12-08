@@ -39,14 +39,28 @@ function session(id: string, status: Session["status"], title: string): Session 
   };
 }
 
-test("launch is explicit and a lost response reuses the same request and selection", async ({
+test("Codex launches with Auto and a lost response reuses the same request and selection", async ({
   page,
 }) => {
   const requests: CreateSessionRequest[] = [];
-  const result = session("created", "idle", "Selected project session");
+  const result = {
+    ...session("created", "idle", "Selected project session"),
+    nativeSessionId: "native-created",
+  };
   await page.setViewportSize({ width: 320, height: 510 });
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.addInitScript(() => localStorage.setItem("rac-preferred-project", "removed-project"));
+  await page.addInitScript(() => {
+    localStorage.setItem("rac-preferred-project", "removed-project");
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) =>
+      typeof input === "string" && input.endsWith("/created/events")
+        ? Promise.resolve(
+            new Response(new ReadableStream(), {
+              headers: { "content-type": "text/event-stream" },
+            }),
+          )
+        : fetch(input, init);
+  });
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
@@ -58,9 +72,26 @@ test("launch is explicit and a lost response reuses the same request and selecti
     }
     if (path.endsWith("/sessions"))
       return route.fulfill({ json: { sessions: requests.length > 1 ? [result] : [] } });
-    if (path.endsWith("/controls")) return route.fulfill({ json: { commands: [] } });
-    if (path.endsWith("/events"))
-      return route.fulfill({ contentType: "text/event-stream", body: "" });
+    if (path.endsWith("/controls")) {
+      return route.fulfill({
+        json: {
+          commands: [],
+          mode: {
+            current: "workspace",
+            choices: [
+              { value: "workspace", label: "Workspace with approvals" },
+              { value: "read-only", label: "Read-only" },
+            ],
+            revision: 0,
+          },
+          codexExecution: {
+            sandbox: "workspace-write",
+            approvalPolicy: "on-request",
+            approvalReviewer: "user",
+          },
+        },
+      });
+    }
     return route.fulfill({ json: { session: result } });
   });
   await page.goto("/");
@@ -79,32 +110,32 @@ test("launch is explicit and a lost response reuses the same request and selecti
   await dialog.getByRole("searchbox", { name: "Find a project" }).fill("target");
   await dialog.getByRole("button", { name: "Target project" }).click();
   await expect(dialog.getByRole("button", { name: /^Project/ })).toBeFocused();
-  await dialog.getByRole("button", { name: /Permissions Use host default/ }).click();
-  await dialog.getByRole("button", { name: /^Full access/ }).click();
-  await expect(start).toBeDisabled();
-  await dialog.getByRole("button", { name: /Permissions Full access/ }).click();
-  await dialog.getByRole("button", { name: /^Custom permissions/ }).click();
-  await dialog.getByLabel("Sandbox").selectOption("read-only");
-  await dialog.getByLabel("Approval policy").selectOption("never");
+  await expect(dialog.getByRole("region", { name: "Launch permissions" })).toHaveCount(0);
   await expect(start).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await start.click();
   await expect(dialog.getByRole("alert")).toContainText("Retry the same selection");
   await expect(dialog.getByRole("button", { name: /Project Target project/ })).toBeVisible();
-  await expect(dialog.getByLabel("Sandbox")).toHaveValue("read-only");
   await start.click();
   await expect(page).toHaveURL(/\/sessions\/created$/);
   expect(requests).toHaveLength(2);
   expect(requests[0]).toMatchObject({
     projectId: "target",
     runtimeId: "codex",
-    codexExecution: { sandbox: "read-only", approvalPolicy: "never", approvalReviewer: "user" },
   });
+  expect(requests[0]).not.toHaveProperty("codexExecution");
   expect(requests[1]).toEqual(requests[0]);
+  await page.getByRole("button", { name: "Permissions: Auto", exact: true }).click();
+  const permissions = page.getByRole("dialog", { name: "Permissions", exact: true });
+  await expect(permissions.getByRole("button", { name: "Auto", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(permissions.getByRole("button", { name: "Read-only" })).toBeEnabled();
+  await page.keyboard.press("Escape");
   await page.goBack();
   await launch.click();
   await expect(dialog.getByRole("button", { name: /Project Target project/ })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: /Permissions Use host default/ })).toBeVisible();
   await page.goBack();
   await expect(dialog).toBeHidden();
   await expect(launch).toBeFocused();

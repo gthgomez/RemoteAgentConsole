@@ -3,16 +3,11 @@ import type {
   RuntimeSummary,
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
-import type {
-  CloudCreate,
-  CodexExecutionSettings,
-  NativeSessionSummary,
-} from "@remote-agent-console/contracts";
+import type { CloudCreate, NativeSessionSummary } from "@remote-agent-console/contracts";
 import { useEffect, useRef, useState } from "react";
 import { WorkspaceSheet } from "./adaptive-navigation";
 import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
 import { CloudCreation, CloudResume } from "./cloud-ui";
-import { CodexLaunchSettings } from "./codex-launch-settings";
 import {
   client,
   draftText,
@@ -34,7 +29,6 @@ export type LaunchRequest = {
   nativeSessionId?: string;
   resumeFieldworkId?: string;
   execution?: CloudCreate;
-  codexExecution?: CodexExecutionSettings;
 };
 
 type LauncherProps = {
@@ -103,8 +97,6 @@ export function SessionLauncher({
     () => history.state?.fieldworkProjectPicker === true,
   );
   const [projectSearch, setProjectSearch] = useState("");
-  const [permission, setPermission] = useState<CodexExecutionSettings>();
-  const [confirmedFull, setConfirmedFull] = useState(false);
   const projectTrigger = useRef<HTMLButtonElement>(null);
   const projectField = useRef<HTMLInputElement>(null);
   const agentRows = useRef<HTMLDivElement>(null);
@@ -122,8 +114,7 @@ export function SessionLauncher({
   } as const;
   const agentAccent = presentation(identityTheme, theme.scheme, runtime, agent).style;
   const unavailableProject = projectId && !project;
-  const full = permission?.sandbox === "danger-full-access";
-  const enabled = Boolean(online && project && local && (!full || confirmedFull));
+  const enabled = Boolean(online && project && local);
 
   useEffect(() => {
     if (pickProject) projectField.current?.focus();
@@ -161,13 +152,11 @@ export function SessionLauncher({
     setAgent(id);
     setLocation("local");
     setConfigured(false);
-    setConfirmedFull(false);
   }
 
   function selectProject(id: string) {
     setProjectId(id);
     setConfigured(false);
-    setConfirmedFull(false);
     closeProject();
   }
 
@@ -369,27 +358,6 @@ export function SessionLauncher({
               Host unavailable. Launch and discovery resume when it reconnects.
             </p>
           )}
-          {!resume && !cloud && agent === "codex" && local && (
-            <CodexLaunchSettings
-              value={permission}
-              disabled={pending}
-              onChange={(value) => {
-                setPermission(value);
-                setConfirmedFull(false);
-              }}
-            />
-          )}
-          {!resume && !cloud && full && agent === "codex" && (
-            <label className="qp-authority">
-              <input
-                type="checkbox"
-                checked={confirmedFull}
-                disabled={pending}
-                onChange={(event) => setConfirmedFull(event.currentTarget.checked)}
-              />
-              Allow unrestricted commands and file access for this launch
-            </label>
-          )}
           {project && agent && resume && !cloud && (
             <LocalResume
               key={JSON.stringify([project.id, agent])}
@@ -452,12 +420,7 @@ export function SessionLauncher({
               }
               onClick={() => {
                 if (cloud) setConfigured(true);
-                else if (project && enabled)
-                  onLaunch({
-                    projectId: project.id,
-                    runtimeId: agent,
-                    ...(agent === "codex" && permission && { codexExecution: permission }),
-                  });
+                else if (project && enabled) onLaunch({ projectId: project.id, runtimeId: agent });
               }}
             >
               {pending

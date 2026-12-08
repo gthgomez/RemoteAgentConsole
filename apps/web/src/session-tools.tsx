@@ -1,4 +1,5 @@
 import type { ChangeSessionControl, SessionControls } from "@remote-agent-console/client-sdk";
+import { codexExecutionPresets, sameCodexExecution } from "@remote-agent-console/contracts";
 import {
   type MouseEvent,
   type ReactNode,
@@ -8,7 +9,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { codexExecutionLabel, permissionChoice } from "./codex-launch-settings";
 import { LiquidEffort } from "./liquid-effort";
 import { ChoiceRows } from "./session-selectors";
 import { client, errorMessage } from "./workspace";
@@ -27,6 +27,12 @@ function selectedLabel(selector?: Selector) {
   return (
     selector?.choices.find(({ value }) => value === selector.current)?.label ?? selector?.current
   );
+}
+
+function codexPermissionLabel(id: string, label: string) {
+  if (id === "workspace") return "Auto";
+  if (id === "review") return "Auto review";
+  return label;
 }
 
 function recentModels(key: string): string[] {
@@ -300,8 +306,15 @@ export function SessionTools({
     fullAccessReview.mode === mode?.revision &&
     fullAccessReview.configuration === controls?.configurationRevision;
   const nativeModeLabel = selectedLabel(mode);
-  const effectiveLabel = controls?.codexExecution
-    ? codexExecutionLabel(controls.codexExecution)
+  const codexExecution = controls?.codexExecution;
+  const confirmedPreset =
+    codexExecution &&
+    codexExecutionPresets.find(({ settings }) => sameCodexExecution(settings, codexExecution));
+  const effectiveLabel = codexExecution
+    ? codexPermissionLabel(
+        confirmedPreset?.id ?? "",
+        confirmedPreset?.label ?? "Custom permissions",
+      )
     : nativeModeLabel;
   const permissionLabel = effectiveLabel === "Automatic review" ? "Auto review" : effectiveLabel;
   const modeTitle =
@@ -669,9 +682,10 @@ export function SessionTools({
               <ChoiceRows
                 choices={
                   runtimeId === "codex"
-                    ? mode.choices.map(({ value, label, description }) =>
-                        permissionChoice(value, label, description),
-                      )
+                    ? mode.choices.map((choice) => ({
+                        ...choice,
+                        label: codexPermissionLabel(choice.value, choice.label),
+                      }))
                     : mode.choices
                 }
                 selected={mode.current}
