@@ -2099,9 +2099,6 @@ async function main([action, root, ...args]) {
     );
   }
   if ((action === "request" || action === "authorize") && args.length === 1) {
-    if (action === "authorize" && (!process.stdin.isTTY || !process.stdout.isTTY)) {
-      throw new Error("Authorize the exact Fieldwork release in an interactive owner terminal");
-    }
     const artifact = await release(layout.root, revision(args[0]));
     return submit(layout, config, action, artifact);
   }
