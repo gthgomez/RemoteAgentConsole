@@ -491,7 +491,10 @@ function LocalResume({
     const abort = new AbortController();
     void client.getNativeSessions(agent, projectId, abort.signal).then(
       (items) => {
-        if (!abort.signal.aborted) setResult({ items });
+        if (!abort.signal.aborted) {
+          setResult({ items });
+          setResumeConflicts([]);
+        }
       },
       (reason) => {
         if (!abort.signal.aborted)
@@ -542,13 +545,16 @@ function LocalResume({
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const key = (item: ResumeChoice) => `${item.managed ? "fieldwork" : "native"}:${item.id}`;
   const selected = visible.find((item) => key(item) === selection);
+  const checkingNative =
+    discover && !result && !!selected && (!selected.managed || !!selected.reattach);
+  const canSubmit = !!selected && !selected.unavailable && !pending && !checkingNative;
 
   return (
     <form
       className="qp-resume"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!selected || selected.unavailable || pending) return;
+        if (!selected || !canSubmit) return;
         if (selected.managed && !selected.reattach) onOpen(selected.id);
         else if (discover) {
           const nativeSessionId = selected.reattach ?? selected.id;
@@ -589,7 +595,8 @@ function LocalResume({
           className="quiet-action"
           disabled={!result || pending}
           onClick={() => {
-            setResumeConflicts([]);
+            setResumeConflicts([...busy]);
+            setResult(undefined);
             setRetry((value) => value + 1);
           }}
         >
@@ -652,12 +659,11 @@ function LocalResume({
           {error}
         </p>
       )}
+      <span className="sr-only" role="status">
+        {selected?.unavailable && "Open in another Codex app."}
+      </span>
       <div className="qp-inline-actions">
-        <button
-          type="submit"
-          className="primary"
-          disabled={!selected || selected.unavailable || pending}
-        >
+        <button type="submit" className="primary" disabled={!canSubmit}>
           {pending
             ? "Opening…"
             : selected?.managed && !selected.reattach
