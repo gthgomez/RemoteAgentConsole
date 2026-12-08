@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createFakeRuntimeSupervisor } from "../src/fake-runtime.js";
 import { createHostApp } from "../src/index.js";
+import { canonicalizeConfiguredProjects } from "../src/projects/canonicalize.js";
 import { InMemoryHostStore, SQLiteHostStore } from "../src/store.js";
 
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
@@ -26,7 +27,9 @@ describe("Attachments vault & artifact download security", () => {
     const outsideFile = join(vaultDir, "secret.txt");
     writeFileSync(outsideFile, "outside", "utf8");
 
-    const projects = [{ id: "proj-1", displayName: "Proj 1", path: root }];
+    const projects = await canonicalizeConfiguredProjects([
+      { id: "proj-1", displayName: "Proj 1", path: root },
+    ]);
     const app = await createHostApp({
       store: new InMemoryHostStore(),
       projects,
@@ -149,7 +152,9 @@ describe("Attachments vault & artifact download security", () => {
     dirs.push(root, vaultDir);
     writeFileSync(join(root, "summary.txt"), "persisted artifact body", "utf8");
 
-    const projects = [{ id: "proj-1", displayName: "Proj 1", path: root }];
+    const projects = await canonicalizeConfiguredProjects([
+      { id: "proj-1", displayName: "Proj 1", path: root },
+    ]);
     let sessionId = "";
     let attachmentId = "";
     let artifactId = "";
