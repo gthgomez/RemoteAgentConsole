@@ -15,7 +15,7 @@ export const defaultActivityMotion: ActivityMotionSettings = {
   animatedTools: true,
 };
 
-type Glyph = "ring" | "cursor" | "blocks" | "dot";
+type Glyph = "cloud" | "sparkle" | "cursor" | "blocks" | "dot";
 export type MotionProfile = {
   glyph: Glyph;
   shimmer: boolean;
@@ -24,10 +24,10 @@ export type MotionProfile = {
 
 const unified: MotionProfile = { glyph: "dot", shimmer: false };
 const profiles: Record<string, MotionProfile> = {
-  codex: { glyph: "ring", shimmer: true },
+  codex: { glyph: "cloud", shimmer: false },
   "command-code": { glyph: "cursor", shimmer: true },
   opencode: { glyph: "blocks", shimmer: false, spinner: "block-soft-slide" },
-  antigravity: { glyph: "ring", shimmer: true },
+  antigravity: { glyph: "sparkle", shimmer: false },
 };
 
 export function activityMotion(

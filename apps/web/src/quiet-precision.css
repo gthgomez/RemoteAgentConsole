@@ -414,6 +414,144 @@
   overflow-wrap: anywhere;
 }
 
+.qp-task-launcher {
+  width: min(42rem, calc(100% - 2rem));
+}
+
+.qp-task-launcher .qp-agent-track {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.qp-task-launcher .qp-agent {
+  min-height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.4rem 0.5rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.4rem;
+}
+
+.qp-task-launcher .qp-agent:has(input:checked) {
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.qp-launch-targets {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.qp-task-launcher .qp-launch-targets {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+}
+
+.qp-task-launcher .qp-launch-targets .qp-project {
+  min-height: 44px;
+  margin: 0;
+}
+
+.qp-task-launcher .qp-launch-targets .qp-location {
+  margin: 0;
+}
+
+.qp-task-composer {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.qp-task-composer textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
+  padding: 0.7rem 0.8rem;
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+  font-weight: normal;
+  resize: vertical;
+}
+
+.qp-cloud-target,
+.qp-cloud-branches,
+.qp-cloud-actions {
+  display: flex;
+  align-items: end;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.qp-cloud-target {
+  align-items: center;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+
+.qp-cloud-target small {
+  display: block;
+  color: var(--muted);
+}
+
+.qp-cloud-launch .qp-cloud-branches > label,
+.qp-cloud-launch .cloud-setting-fields > label {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.qp-cloud-launch .cloud-setting-fields {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.qp-cloud-actions {
+  position: static;
+  justify-content: end;
+  background: none;
+}
+
+.qp-sheet .qp-cloud-launch {
+  gap: 0.5rem;
+}
+
+.qp-cloud-launch .field-help {
+  margin-block: 0;
+}
+
+.qp-sheet .qp-cloud-actions .primary {
+  width: auto;
+}
+
+.qp-cloud-readiness {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.qp-cloud-readiness > div {
+  border-block-end: 1px solid var(--border);
+  padding-block-end: 0.55rem;
+}
+
+.qp-cloud-readiness dt {
+  font-weight: 600;
+}
+
+.qp-cloud-readiness dd {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+}
+
+.qp-cloud-readiness small {
+  display: block;
+  color: var(--muted);
+}
+
 @keyframes qp-sheet-in {
   from {
     opacity: 0;
@@ -448,6 +586,22 @@
     max-height: calc(100dvh - env(safe-area-inset-top) - 0.5rem);
     padding-bottom: env(safe-area-inset-bottom);
     border-radius: 1.5rem 1.5rem 0 0;
+  }
+
+  .qp-task-launcher {
+    width: 100%;
+  }
+
+  .qp-task-launcher .qp-sheet-frame {
+    min-height: min(34rem, calc(100dvh - env(safe-area-inset-top)));
+  }
+
+  .qp-task-launcher .qp-agent-track {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .qp-task-launcher .qp-launch-targets {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .qp-sheet-header,

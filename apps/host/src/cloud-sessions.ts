@@ -1,9 +1,11 @@
 import {
   type CloudCreate,
+  type CloudReconcile,
   type CloudSession,
   type CloudSettings,
   cloudIsWorking,
   cloudPromptLimit,
+  cloudStopCanRetry,
   type SessionStatus,
 } from "@remote-agent-console/contracts";
 import { CloudError, type CommandCloud } from "./command-cloud.js";
@@ -57,6 +59,40 @@ export function createCloudSessions(
     return { cloud, project, id: stored.summary.id, nativeId: stored.summary.nativeSessionId };
   }
 
+  function requireCurrentProject(project: HostProject) {
+    const active = store.projects.get(project.id);
+    if (
+      !active ||
+      active.path !== project.path ||
+      active.cloudRepository !== project.cloudRepository
+    )
+      throw new CloudError(
+        "Cloud access for the approved project changed. Check Settings → Projects.",
+      );
+  }
+
+  function requireVerifiedBranch(
+    target: Awaited<ReturnType<CommandCloud["target"]>>,
+    expectedSha?: string,
+  ) {
+    if (!target.sync?.remoteVerified)
+      throw new CloudError(
+        target.sync?.verificationError ?? "Could not verify branches on GitHub.",
+      );
+    if (!target.branch) throw new CloudError("Choose an existing GitHub branch for this project.");
+    if (target.sync.localOnlyBranch)
+      throw new CloudError(
+        `Branch '${target.branch}' exists only locally. Publish it or select a remote branch.`,
+      );
+    if (!target.resolvedSha)
+      throw new CloudError(`Branch '${target.branch}' is no longer available on GitHub.`);
+    if (expectedSha && target.resolvedSha !== expectedSha.toLowerCase())
+      throw new CloudError(
+        "The GitHub branch changed. Refresh branches and review the current tip before starting.",
+      );
+    return { branch: target.branch, sha: target.resolvedSha };
+  }
+
   function publish(
     stored: StoredSession,
     cloud: CloudSession,
@@ -64,6 +100,7 @@ export function createCloudSessions(
     nativeSessionId = stored.summary.nativeSessionId,
     receipt?: StoreReceipt,
     outcomeUnconfirmed = false,
+    settledStatusOverride?: "completed" | "failed" | "interrupted" | "unconfirmed",
   ) {
     // Fastify drains submissions before closing SQLite. Preserve acceptance
     // received while the owned CLI process is shutting down.
@@ -74,13 +111,14 @@ export function createCloudSessions(
         ? {
             id: previousTurn,
             status:
-              outcomeUnconfirmed || cloud.deliveryUnconfirmed
+              settledStatusOverride ??
+              (outcomeUnconfirmed || cloud.deliveryUnconfirmed
                 ? ("unconfirmed" as const)
                 : cloud.state === "completed"
                   ? ("completed" as const)
                   : cloud.state === "failed" || cloud.state === "timed_out"
                     ? ("failed" as const)
-                    : ("interrupted" as const),
+                    : ("interrupted" as const)),
           }
         : undefined;
     append(
@@ -110,6 +148,16 @@ export function createCloudSessions(
       : new CloudError("Could not reach the Command Code Cloud controller.", 502, true);
   }
 
+  function checkPromptText(text: string) {
+    if (text.length > cloudPromptLimit || /\p{Cc}/u.test(text.replace(/[\r\n\t]/g, "")))
+      throw new CloudError(
+        `Enter up to ${cloudPromptLimit} characters without terminal controls.`,
+        400,
+      );
+    if (/\b(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{16,}/i.test(text))
+      throw new CloudError("Remove the credential from the cloud prompt.", 400);
+  }
+
   async function refresh(stored: StoredSession, force = false) {
     if (closed || !stored.summary.cloud || !stored.summary.nativeSessionId) return;
     const id = stored.summary.id;
@@ -124,21 +172,38 @@ export function createCloudSessions(
         try {
           const { cloud, project, nativeId } = current(stored);
           if (!nativeId) return;
-          await control.target(project);
+          await control.target(project, undefined, false);
           const status = await control.status(cloud.repository, nativeId);
+          requireCurrentProject(project);
           if (closed || busy.has(id) || stored.summary.cloud !== before) return;
           const now = new Date();
-          const { issue: _issue, awaitingFollowUp, ...prior } = cloud;
+          const {
+            issue: _issue,
+            awaitingFollowUp,
+            stopRequestedAt: existingStopRequestedAt,
+            ...prior
+          } = cloud;
           const waitingForNewStatus =
             awaitingFollowUp &&
             (status.state === awaitingFollowUp.previousState || status.state === "unknown");
           const lateStatus =
             waitingForNewStatus &&
             now.valueOf() - Date.parse(awaitingFollowUp.acceptedAt) >= followUpStatusWindowMs;
+          const providerState = waitingForNewStatus
+            ? lateStatus
+              ? "unknown"
+              : "submitted"
+            : status.state;
+          const cancellationPending =
+            existingStopRequestedAt &&
+            (cloudIsWorking(providerState) || providerState === "unknown");
+          const nextState =
+            cancellationPending && cloudIsWorking(providerState) ? "stopping" : providerState;
           const next: CloudSession = {
             ...prior,
-            state: waitingForNewStatus ? (lateStatus ? "unknown" : "submitted") : status.state,
+            state: nextState,
             lastSyncAt: now.toISOString(),
+            ...(cancellationPending && { stopRequestedAt: existingStopRequestedAt }),
             ...(status.prUrl && { prUrl: status.prUrl }),
             ...(cloud.deliveryUnconfirmed && {
               issue: cloud.issue ?? "Task delivery is unconfirmed. Check the native session.",
@@ -159,6 +224,7 @@ export function createCloudSessions(
             next.state !== cloud.state ||
             next.prUrl !== cloud.prUrl ||
             next.issue !== cloud.issue ||
+            next.stopRequestedAt !== cloud.stopRequestedAt ||
             activeTurnId !== stored.summary.activeTurnId ||
             !cloud.lastSyncAt ||
             now.valueOf() - Date.parse(cloud.lastSyncAt) >= 60_000
@@ -188,10 +254,10 @@ export function createCloudSessions(
 
   return {
     async prepare(project: HostProject, input: CloudCreate) {
-      const { repository, branch } = await control.target(project);
       const settings = input.settings ?? {};
       await checkSettings(settings);
       if (input.sessionId) {
+        const { repository } = await control.target(project, undefined, false);
         const nativeId = input.sessionId.toLowerCase();
         const status = await control.status(repository, nativeId);
         return {
@@ -205,14 +271,14 @@ export function createCloudSessions(
           nativeId,
         };
       }
-      const baseBranch = input.baseBranch ?? branch;
-      if (!baseBranch) throw new CloudError("Choose an existing GitHub branch for this project.");
-      const verified = await control.target(project, baseBranch);
+      const verified = await control.target(project, input.baseBranch, true);
+      const { branch: baseBranch, sha } = requireVerifiedBranch(verified, input.expectedSha);
       return {
         cloud: {
           location: "cloud",
-          repository,
+          repository: verified.repository,
           baseBranch,
+          targetSha: sha,
           localChangesExcluded: verified.dirty,
           state: "draft",
           settings,
@@ -257,6 +323,7 @@ export function createCloudSessions(
         busy.delete(id);
       }
     },
+    checkPromptText,
     checkPrompt(stored: StoredSession, text: string) {
       const { cloud, id } = current(stored);
       if (
@@ -270,40 +337,64 @@ export function createCloudSessions(
         throw new CloudError(
           "The previous submission is unconfirmed. Review the native conversation before continuing.",
         );
-      if (text.length > cloudPromptLimit || /\p{Cc}/u.test(text.replace(/[\r\n\t]/g, "")))
-        throw new CloudError(
-          `Enter up to ${cloudPromptLimit} characters without terminal controls.`,
-          400,
-        );
-      if (/\b(?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{16,}/i.test(text))
-        throw new CloudError("Remove the credential from the cloud prompt.", 400);
+      checkPromptText(text);
     },
     async submit(
       stored: StoredSession,
       text: string,
       authorized: () => boolean,
       receipt: StoreReceipt,
+      initial?: { expectedSha?: string | undefined; recoveryReceipt: StoreReceipt },
     ) {
       const { cloud, project, id, nativeId } = current(stored);
       busy.add(id);
-      const { issue: _issue, ...prior } = cloud;
-      publish(stored, { ...prior, state: "submitting" });
+      const { issue: _issue, stopRequestedAt: _stopRequested, ...prior } = cloud;
       try {
-        const target = await control.target(project, nativeId ? undefined : cloud.baseBranch);
-        if (target.repository !== cloud.repository || (!nativeId && !target.branch))
+        publish(
+          stored,
+          { ...prior, state: "submitting" },
+          undefined,
+          undefined,
+          initial?.recoveryReceipt,
+        );
+        const target = await control.target(
+          project,
+          nativeId ? undefined : cloud.baseBranch,
+          !nativeId,
+        );
+        if (target.repository !== cloud.repository)
           throw new CloudError("Cloud cannot verify the approved repository and base branch.");
+        const verified = nativeId ? undefined : requireVerifiedBranch(target, initial?.expectedSha);
+        requireCurrentProject(project);
         const started = await control.submit(
           cloud.repository,
-          target.branch ?? undefined,
+          verified?.branch,
           nativeId,
           text,
           cloud.settings,
-          authorized,
+          () => {
+            requireCurrentProject(project);
+            return authorized();
+          },
         );
+        if (
+          [...store.sessions.values()].some(
+            ({ summary }) =>
+              summary.id !== id &&
+              summary.cloud?.repository === cloud.repository &&
+              summary.nativeSessionId === started.id,
+          )
+        )
+          throw new CloudError(
+            "The remote run is already linked to another Fieldwork session.",
+            409,
+            true,
+          );
         publish(
           stored,
           {
             ...prior,
+            ...(verified && { targetSha: verified.sha, localChangesExcluded: target.dirty }),
             state: "submitted",
             ...(started.previousState && {
               awaitingFollowUp: {
@@ -316,7 +407,7 @@ export function createCloudSessions(
           started.id,
           receipt,
         );
-        if (store.getIdempotency(receipt.key)?.statusCode !== 202)
+        if (store.getIdempotency(receipt.key)?.statusCode !== receipt.result.statusCode)
           throw new CloudError(
             "Cloud acceptance could not be saved. Check the native session.",
             502,
@@ -334,6 +425,10 @@ export function createCloudSessions(
             ...(problem.uncertain && { deliveryUnconfirmed: true }),
           },
           null,
+          undefined,
+          undefined,
+          problem.uncertain,
+          problem.uncertain ? "unconfirmed" : "failed",
         );
         throw problem;
       } finally {
@@ -388,6 +483,74 @@ export function createCloudSessions(
         busy.delete(id);
       }
     },
+    async reconcile(stored: StoredSession, input: CloudReconcile, authorized: () => boolean) {
+      const { cloud, project, id, nativeId } = current(stored);
+      if (busy.has(id)) throw new CloudError("Cloud is busy updating this session.");
+      if (
+        input.expectedSequence !== undefined &&
+        input.expectedSequence !== store.nextSequence(id) - 1
+      )
+        throw new CloudError("Cloud history changed. Review the current native conversation.");
+      const {
+        awaitingFollowUp: _awaiting,
+        deliveryUnconfirmed: _delivery,
+        issue: _issue,
+        stopRequestedAt: _stopRequested,
+        ...prior
+      } = cloud;
+      if (input.action === "clear") {
+        if (nativeId)
+          throw new CloudError(
+            "This session already links to a remote cloud run. Refresh status or review the native conversation instead.",
+          );
+        if (!cloud.deliveryUnconfirmed && cloud.state !== "unknown")
+          throw new CloudError("There is no unconfirmed initial cloud submission to clear.");
+        if (!authorized()) throw new CloudError("Device access was revoked.", 401);
+        publish(stored, { ...prior, state: "draft" }, null);
+        return;
+      }
+      const attachedId = input.nativeSessionId?.toLowerCase();
+      if (!attachedId) throw new CloudError("Select a remote session ID to attach.", 400);
+      if (!cloud.deliveryUnconfirmed)
+        throw new CloudError("Only an unconfirmed submission can be reconciled here.");
+      if (nativeId && nativeId !== attachedId)
+        throw new CloudError("This session is already linked to a different remote cloud run.");
+      if (nativeId && !cloud.deliveryUnconfirmed && cloud.state !== "unknown")
+        throw new CloudError("This cloud session is already attached.");
+      busy.add(id);
+      try {
+        await control.target(project, undefined, false);
+        const status = await control.status(cloud.repository, attachedId);
+        requireCurrentProject(project);
+        if (closed) throw new CloudError("Fieldwork is stopping. Reopen the session.", 503);
+        if (!authorized()) throw new CloudError("Device access was revoked.", 401);
+        if (status.state === "unknown")
+          throw new CloudError("Could not find that cloud session in Command Code.");
+        if (
+          [...store.sessions.values()].some(
+            ({ summary }) =>
+              summary.id !== id &&
+              summary.cloud?.repository === cloud.repository &&
+              summary.nativeSessionId === attachedId,
+          )
+        )
+          throw new CloudError("This remote run is already linked to another Fieldwork session.");
+        publish(
+          stored,
+          {
+            ...prior,
+            ...status,
+            lastSyncAt: new Date().toISOString(),
+          },
+          cloudIsWorking(status.state) ? stored.summary.activeTurnId : null,
+          attachedId,
+          undefined,
+          Boolean(cloud.deliveryUnconfirmed),
+        );
+      } finally {
+        busy.delete(id);
+      }
+    },
     async stop(stored: StoredSession, authorized: () => boolean) {
       const { cloud, project, id, nativeId } = current(stored);
       if (
@@ -395,17 +558,25 @@ export function createCloudSessions(
         !nativeId ||
         cloud.awaitingFollowUp ||
         !cloudIsWorking(cloud.state) ||
-        cloud.state === "stopping"
+        ((cloud.stopRequestedAt || cloud.state === "stopping") && !cloudStopCanRetry(cloud))
       )
         throw new CloudError("There is no confirmed running cloud session to stop.");
       busy.add(id);
-      publish(stored, { ...cloud, state: "stopping" });
+      const stopRequestedAt = new Date().toISOString();
+      publish(stored, { ...cloud, state: "stopping", stopRequestedAt });
       try {
-        await control.target(project);
-        await control.stop(cloud.repository, nativeId, authorized);
+        await control.target(project, undefined, false);
+        await control.stop(cloud.repository, nativeId, () => {
+          requireCurrentProject(project);
+          return authorized();
+        });
       } catch (error) {
         const problem = failUnavailable(error);
-        publish(stored, { ...cloud, state: "unknown", issue: problem.message });
+        publish(stored, {
+          ...cloud,
+          ...(problem.uncertain && { state: "unknown", stopRequestedAt }),
+          issue: problem.message,
+        });
         throw problem;
       } finally {
         busy.delete(id);

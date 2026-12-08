@@ -1,4 +1,9 @@
-import type { EventEnvelope, SessionSummary } from "@remote-agent-console/contracts";
+import type {
+  ArtifactSummary,
+  AttachmentSummary,
+  EventEnvelope,
+  SessionSummary,
+} from "@remote-agent-console/contracts";
 import Database from "better-sqlite3";
 import type { AuthStore, DeviceRecord, PairingRecord } from "./auth/device-auth.js";
 import type { RuntimeSessionPort } from "./ports.js";
@@ -36,7 +41,21 @@ export interface IdempotencyResult {
   statusCode: number;
   body: unknown;
 }
-export type StoreReceipt = { key: string; result: IdempotencyResult };
+export interface PersistedAttachmentRecord {
+  summary: AttachmentSummary;
+  filePath: string;
+}
+
+export interface PersistedArtifactRecord {
+  summary: ArtifactSummary;
+  filePath: string;
+}
+
+export type StoreReceipt = {
+  key: string;
+  result: IdempotencyResult;
+  buildResult?: () => IdempotencyResult;
+};
 
 export interface HostStore {
   readonly projects: Map<string, HostProject>;
@@ -50,6 +69,12 @@ export interface HostStore {
   nextSequence(sessionId: string): number;
   oldestEventSequence(sessionId: string): number | null;
   appendEvent(sessionId: string, event: EventEnvelope, receipt?: StoreReceipt): void;
+  discardUnlaunchedSession(sessionId: string): void;
+  saveAttachmentRecord(record: PersistedAttachmentRecord): void;
+  deleteAttachmentRecord(id: string): void;
+  listAttachmentRecords(): PersistedAttachmentRecord[];
+  saveArtifactRecord(record: PersistedArtifactRecord): void;
+  listArtifactRecords(): PersistedArtifactRecord[];
   getIdempotency(key: string): IdempotencyResult | undefined;
   saveIdempotency(key: string, result: IdempotencyResult): void;
   deleteIdempotency(key: string): void;
@@ -68,6 +93,8 @@ abstract class BaseHostStore implements HostStore {
   readonly events = new Map<string, EventEnvelope[]>();
   readonly idempotency = new Map<string, IdempotencyResult>();
   readonly permissions = new Map<string, StoredPermission>();
+  protected readonly attachmentRecords = new Map<string, PersistedAttachmentRecord>();
+  protected readonly artifactRecords = new Map<string, PersistedArtifactRecord>();
 
   close(): void {}
 
@@ -91,7 +118,7 @@ abstract class BaseHostStore implements HostStore {
   }
 
   appendEvent(sessionId: string, event: EventEnvelope, receipt?: StoreReceipt): void {
-    if (receipt) this.saveIdempotency(receipt.key, receipt.result);
+    if (receipt) this.saveIdempotency(receipt.key, receipt.buildResult?.() ?? receipt.result);
     if (event.eventType === "cloud.updated" && event.payload.settledTurn) {
       const turn = this.turns.get(event.payload.settledTurn.id);
       if (turn && turn.sessionId === sessionId) turn.status = event.payload.settledTurn.status;
@@ -115,6 +142,37 @@ abstract class BaseHostStore implements HostStore {
     stream.push(event);
     this.events.set(sessionId, stream);
     for (const listener of this.listeners.get(sessionId) ?? []) listener(event);
+  }
+
+  discardUnlaunchedSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
+    this.events.delete(sessionId);
+    for (const [turnId, turn] of this.turns) {
+      if (turn.sessionId === sessionId) this.turns.delete(turnId);
+    }
+    for (const [permissionId, permission] of this.permissions) {
+      if (permission.sessionId === sessionId) this.permissions.delete(permissionId);
+    }
+  }
+
+  saveAttachmentRecord(record: PersistedAttachmentRecord): void {
+    this.attachmentRecords.set(record.summary.id, record);
+  }
+
+  deleteAttachmentRecord(id: string): void {
+    this.attachmentRecords.delete(id);
+  }
+
+  listAttachmentRecords(): PersistedAttachmentRecord[] {
+    return [...this.attachmentRecords.values()];
+  }
+
+  saveArtifactRecord(record: PersistedArtifactRecord): void {
+    this.artifactRecords.set(record.summary.id, record);
+  }
+
+  listArtifactRecords(): PersistedArtifactRecord[] {
+    return [...this.artifactRecords.values()];
   }
 
   saveIdempotency(key: string, result: IdempotencyResult): void {
@@ -238,6 +296,20 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         last_seen_at INTEGER,
         revoked_at INTEGER
       );
+      CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        file_path TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS attachments_session_idx ON attachments(session_id);
+      CREATE TABLE IF NOT EXISTS artifacts (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        file_path TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS artifacts_session_idx ON artifacts(session_id);
     `);
     this.ensureIdempotencyTimestampColumn();
     this.purgeExpiredIdempotency(Date.now());
@@ -335,6 +407,30 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         resolved: row.resolved !== 0,
       });
     }
+
+    const attachmentRows = this.database
+      .prepare("SELECT summary_json, file_path FROM attachments")
+      .all() as Array<{ summary_json: string; file_path: string }>;
+    for (const row of attachmentRows) {
+      try {
+        const summary = JSON.parse(row.summary_json) as AttachmentSummary;
+        this.attachmentRecords.set(summary.id, { summary, filePath: row.file_path });
+      } catch {
+        // Skip corrupt attachment metadata row cleanly.
+      }
+    }
+
+    const artifactRows = this.database
+      .prepare("SELECT summary_json, file_path FROM artifacts")
+      .all() as Array<{ summary_json: string; file_path: string }>;
+    for (const row of artifactRows) {
+      try {
+        const summary = JSON.parse(row.summary_json) as ArtifactSummary;
+        this.artifactRecords.set(summary.id, { summary, filePath: row.file_path });
+      } catch {
+        // Skip corrupt artifact metadata row cleanly.
+      }
+    }
   }
 
   override replaceProjects(projects: readonly HostProject[]): void {
@@ -427,12 +523,14 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         }
       }
       prunedThrough = this.pruneSessionEvents(sessionId, event);
-      if (receipt) this.writeIdempotency(receipt.key, receipt.result, now);
+      const resolvedReceipt = receipt ? (receipt.buildResult?.() ?? receipt.result) : undefined;
+      if (receipt && resolvedReceipt) this.writeIdempotency(receipt.key, resolvedReceipt, now);
     });
     transaction();
     if (receipt) {
+      const resolvedReceipt = receipt.buildResult?.() ?? receipt.result;
       this.idempotencyCreatedAt.set(receipt.key, now);
-      super.saveIdempotency(receipt.key, receipt.result);
+      super.saveIdempotency(receipt.key, resolvedReceipt);
     }
     super.appendEvent(sessionId, event);
     if (prunedThrough > 0) {
@@ -443,6 +541,50 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
         ),
       );
     }
+  }
+
+  override discardUnlaunchedSession(sessionId: string): void {
+    const clean = this.database.transaction(() => {
+      this.database.prepare("DELETE FROM permissions WHERE session_id = ?").run(sessionId);
+      this.database.prepare("DELETE FROM turns WHERE session_id = ?").run(sessionId);
+      this.database.prepare("DELETE FROM events WHERE session_id = ?").run(sessionId);
+      this.database.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+    });
+    clean();
+    super.discardUnlaunchedSession(sessionId);
+  }
+
+  override saveAttachmentRecord(record: PersistedAttachmentRecord): void {
+    this.database
+      .prepare(
+        "INSERT OR REPLACE INTO attachments(id, session_id, summary_json, file_path) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        record.summary.id,
+        record.summary.sessionId,
+        JSON.stringify(record.summary),
+        record.filePath,
+      );
+    super.saveAttachmentRecord(record);
+  }
+
+  override deleteAttachmentRecord(id: string): void {
+    this.database.prepare("DELETE FROM attachments WHERE id = ?").run(id);
+    super.deleteAttachmentRecord(id);
+  }
+
+  override saveArtifactRecord(record: PersistedArtifactRecord): void {
+    this.database
+      .prepare(
+        "INSERT OR REPLACE INTO artifacts(id, session_id, summary_json, file_path) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        record.summary.id,
+        record.summary.sessionId,
+        JSON.stringify(record.summary),
+        record.filePath,
+      );
+    super.saveArtifactRecord(record);
   }
 
   override saveIdempotency(key: string, result: IdempotencyResult): void {
@@ -462,12 +604,15 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
   }
 
   override getIdempotency(key: string): IdempotencyResult | undefined {
+    const receipt = super.getIdempotency(key);
+    // Paid launches remain bound to their session across restarts and ordinary receipt expiry.
+    if (key.startsWith("cloud-launch:") && receipt?.statusCode === 201) return receipt;
     const createdAt = this.idempotencyCreatedAt.get(key);
     if (createdAt !== undefined && createdAt <= Date.now() - this.idempotencyRetentionMs) {
       this.deleteIdempotency(key);
       return undefined;
     }
-    return super.getIdempotency(key);
+    return receipt;
   }
 
   override deleteIdempotency(key: string): void {
@@ -497,9 +642,15 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
 
   private purgeExpiredIdempotency(now: number): void {
     const cutoff = now - this.idempotencyRetentionMs;
-    this.database.prepare("DELETE FROM idempotency_keys WHERE created_at <= ?").run(cutoff);
+    this.database
+      .prepare(
+        "DELETE FROM idempotency_keys WHERE created_at <= ? AND NOT (request_key GLOB 'cloud-launch:*' AND status_code = 201)",
+      )
+      .run(cutoff);
     for (const [key, createdAt] of this.idempotencyCreatedAt) {
-      if (createdAt <= cutoff) {
+      const retained =
+        key.startsWith("cloud-launch:") && this.idempotency.get(key)?.statusCode === 201;
+      if (createdAt <= cutoff && !retained) {
         this.idempotencyCreatedAt.delete(key);
         this.idempotency.delete(key);
       }

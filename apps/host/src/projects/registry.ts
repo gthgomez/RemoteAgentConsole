@@ -138,9 +138,14 @@ export class ProjectRegistryService {
     return this.revision;
   }
 
-  activeHostProjects(): HostProject[] {
+  async activeHostProjects(): Promise<HostProject[]> {
+    const ready = new Set(
+      (await this.listSummaries())
+        .filter((item) => item.readiness === "ready")
+        .map((item) => item.id),
+    );
     return this.projects
-      .filter((p) => !p.archived)
+      .filter((p) => ready.has(p.id))
       .map(({ id, displayName, path, cloudRepository, cloudGranted }) => ({
         id,
         displayName,
@@ -369,11 +374,14 @@ export class ProjectRegistryService {
       await this.persistAtomic(next);
       this.projects = next;
       this.revision = computeRevision(next);
-      this.onProjectsChanged?.(this.activeHostProjects());
+      this.onProjectsChanged?.(await this.activeHostProjects());
       const [summary] = await this.listSummaries(true).then((list) =>
         list.filter((item) => item.id === id),
       );
-      return { revision: this.revision, project: summary! };
+      if (!summary) {
+        throw new ProjectRegistryError("project_not_found", "Project was not found", 404);
+      }
+      return { revision: this.revision, project: summary };
     });
   }
 
@@ -390,10 +398,10 @@ export class ProjectRegistryService {
         throw new ProjectRegistryError("revision_conflict", "Project registry changed", 409);
       }
       const index = this.projects.findIndex((p) => p.id === projectId);
-      if (index < 0) {
+      const current = index >= 0 ? this.projects[index] : undefined;
+      if (!current) {
         throw new ProjectRegistryError("project_not_found", "Project was not found", 404);
       }
-      const current = this.projects[index]!;
       const updated: RegisteredProject = {
         ...current,
         ...(input.displayName !== undefined ? { displayName: input.displayName.trim() } : {}),
@@ -404,11 +412,14 @@ export class ProjectRegistryService {
       await this.persistAtomic(next);
       this.projects = next;
       this.revision = computeRevision(next);
-      this.onProjectsChanged?.(this.activeHostProjects());
+      this.onProjectsChanged?.(await this.activeHostProjects());
       const [summary] = await this.listSummaries(true).then((list) =>
         list.filter((item) => item.id === projectId),
       );
-      return { revision: this.revision, project: summary! };
+      if (!summary) {
+        throw new ProjectRegistryError("project_not_found", "Project was not found", 404);
+      }
+      return { revision: this.revision, project: summary };
     });
   }
 
@@ -425,10 +436,10 @@ export class ProjectRegistryService {
         throw new ProjectRegistryError("revision_conflict", "Project registry changed", 409);
       }
       const index = this.projects.findIndex((p) => p.id === projectId);
-      if (index < 0) {
+      const current = index >= 0 ? this.projects[index] : undefined;
+      if (!current) {
         throw new ProjectRegistryError("project_not_found", "Project was not found", 404);
       }
-      const current = this.projects[index]!;
       const origin = readGitOriginSync(current.path);
       const repository = (input.repository ?? current.cloudRepository ?? origin)?.toLowerCase();
       if (input.enabled && !repository) {
@@ -455,11 +466,14 @@ export class ProjectRegistryService {
       await this.persistAtomic(next);
       this.projects = next;
       this.revision = computeRevision(next);
-      this.onProjectsChanged?.(this.activeHostProjects());
+      this.onProjectsChanged?.(await this.activeHostProjects());
       const [summary] = await this.listSummaries(true).then((list) =>
         list.filter((item) => item.id === projectId),
       );
-      return { revision: this.revision, project: summary! };
+      if (!summary) {
+        throw new ProjectRegistryError("project_not_found", "Project was not found", 404);
+      }
+      return { revision: this.revision, project: summary };
     });
   }
 }

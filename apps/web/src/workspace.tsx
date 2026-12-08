@@ -2,6 +2,7 @@ import type { ProjectSummary } from "@remote-agent-console/client-sdk";
 import { HostClient } from "@remote-agent-console/client-sdk";
 import { useEffect } from "react";
 import { runtimeMark } from "./appearance";
+import { LiquidCloud, NeuralAurora } from "./harness-mark";
 import { IndexedDbCredentialStore } from "./lib/credential-store";
 
 export const authenticationRequiredEvent = "rac-authentication-required";
@@ -76,7 +77,7 @@ export function errorMessage(reason: unknown, fallback: string) {
 export function RuntimeMark({ id }: { id: string }) {
   return (
     <span className="runtime-mark" aria-hidden="true">
-      {runtimeMark(id)}
+      {id === "codex" ? <LiquidCloud /> : id === "antigravity" ? <NeuralAurora /> : runtimeMark(id)}
     </span>
   );
 }

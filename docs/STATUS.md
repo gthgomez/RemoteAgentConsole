@@ -1,5 +1,25 @@
 # Status
 
+## Task-first Cloud launch
+
+The New session launcher accepts a task alongside its project and execution target. Command
+Code Cloud shows the approved GitHub repository and a remotely verified branch before
+submission. Saving a draft preserves the task without dispatching it. Settings includes
+Command Code Cloud diagnostics with separate controller, sign-in, GitHub access, plan, and
+capacity states. The controller can inspect local sign-in and Git refs. Provider entitlements
+and usage can remain unconfirmed until the provider reports them.
+
+Initial Cloud requests retain a durable session receipt. Retrying an ambiguous request checks
+that receipt. A recovered run can be linked to its unresolved Fieldwork session after the
+operator identifies it in the Cloud inventory. Fieldwork checks approval and the remote
+branch tip before submission. The tip is the host's last GitHub observation. Command Code
+controls which revision the run actually executes.
+
+Command Code, OpenCode, Codex, and Antigravity share Fieldwork's controls and status language.
+Each has an appearance and activity treatment. The existing reduced-motion setting and the
+browser motion preference control activity animation. An in-progress conversation can display
+retained content while the host reconnects.
+
 ## Codex resume ownership
 
 Resume session keeps conversations visible when Codex reports an active owner or the Windows

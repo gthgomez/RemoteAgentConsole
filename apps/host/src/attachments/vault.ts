@@ -1,21 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import {
-  copyFile,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { constants, realpathSync, statSync } from "node:fs";
+import { mkdir, open, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   type ArtifactSummary,
   type AttachmentDisposition,
   type AttachmentSummary,
   attachmentLimits,
 } from "@remote-agent-console/contracts";
+import type { HostStore } from "../store.js";
 
 export class AttachmentVaultError extends Error {
   constructor(
@@ -199,15 +192,53 @@ export interface StoredArtifactRecord {
   filePath: string;
 }
 
+function sameFilePath(a: string, b: string) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+const readFlags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+
+function storedFile(dir: string, record: StoredAttachmentRecord | StoredArtifactRecord) {
+  try {
+    const { id, sizeBytes } = record.summary;
+    if (!/^[a-f\d-]{36}$/i.test(id)) return undefined;
+    const directory = realpathSync(dir);
+    const expected = join(realpathSync(dirname(dir)), basename(dir));
+    const file = realpathSync(record.filePath);
+    if (!sameFilePath(directory, expected) || !sameFilePath(file, join(expected, `${id}.bin`)))
+      return undefined;
+    const info = statSync(file);
+    return info.isFile() && info.nlink === 1 && info.size === sizeBytes
+      ? { file, info }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export class AttachmentVault {
   private readonly attachments = new Map<string, StoredAttachmentRecord>();
   private readonly artifacts = new Map<string, StoredArtifactRecord>();
   private readonly attachmentsDir: string;
   private readonly artifactsDir: string;
+  private readonly store: HostStore | undefined;
 
-  constructor(rootDir: string) {
+  constructor(rootDir: string, store?: HostStore) {
     this.attachmentsDir = join(rootDir, "attachments");
     this.artifactsDir = join(rootDir, "artifacts");
+    this.store = store;
+    if (store) {
+      for (const record of store.listAttachmentRecords()) {
+        if (storedFile(this.attachmentsDir, record)) {
+          this.attachments.set(record.summary.id, { ...record });
+        }
+      }
+      for (const record of store.listArtifactRecords()) {
+        if (storedFile(this.artifactsDir, record)) {
+          this.artifacts.set(record.summary.id, { ...record });
+        }
+      }
+    }
   }
 
   async saveDraft(input: {
@@ -260,7 +291,9 @@ export class AttachmentVault {
       disposition,
       createdAt: new Date().toISOString(),
     };
-    this.attachments.set(id, { summary, filePath: finalPath });
+    const record = { summary, filePath: finalPath };
+    this.attachments.set(id, record);
+    this.store?.saveAttachmentRecord(record);
     return summary;
   }
 
@@ -285,7 +318,11 @@ export class AttachmentVault {
       }
       seen.add(id);
       const record = this.attachments.get(id);
-      if (!record || record.summary.sessionId !== sessionId) {
+      if (
+        !record ||
+        record.summary.sessionId !== sessionId ||
+        !storedFile(this.attachmentsDir, record)
+      ) {
         throw new AttachmentVaultError("attachment_not_found", "Attachment was not found", 404);
       }
       if (record.summary.state !== "draft") {
@@ -307,6 +344,7 @@ export class AttachmentVault {
     }
     for (const record of records) {
       record.summary = { ...record.summary, state: "accepted", turnId };
+      this.store?.saveAttachmentRecord(record);
     }
     return records;
   }
@@ -322,6 +360,7 @@ export class AttachmentVault {
       );
     }
     this.attachments.delete(attachmentId);
+    this.store?.deleteAttachmentRecord(attachmentId);
     await unlink(record.filePath).catch(() => {});
     return true;
   }
@@ -342,7 +381,14 @@ export class AttachmentVault {
     if (input.requestedPath.includes("\0")) {
       throw new AttachmentVaultError("invalid_path", "Invalid artifact path", 400);
     }
-    const canonicalRoot = await realpath(input.projectRoot);
+    const canonicalRoot = await realpath(input.projectRoot).catch(() => "");
+    if (!sameFilePath(canonicalRoot, resolve(input.projectRoot))) {
+      throw new AttachmentVaultError(
+        "project_changed",
+        "The approved project directory changed",
+        409,
+      );
+    }
     const candidate = isAbsolute(input.requestedPath)
       ? resolve(input.requestedPath)
       : resolve(canonicalRoot, input.requestedPath);
@@ -362,14 +408,48 @@ export class AttachmentVault {
         403,
       );
     }
-    const info = await stat(canonicalFile);
-    if (!info.isFile()) {
-      throw new AttachmentVaultError("invalid_artifact", "Artifact must be a regular file", 400);
+    const handle = await open(canonicalFile, readFlags).catch(() => undefined);
+    if (!handle)
+      throw new AttachmentVaultError("artifact_not_found", "Artifact file was not found", 404);
+    let buf: Buffer;
+    try {
+      const info = await handle.stat();
+      const currentPath = await realpath(candidate).catch(() => "");
+      const current = await stat(currentPath).catch(() => undefined);
+      const currentRoot = await realpath(input.projectRoot).catch(() => "");
+      if (
+        !sameFilePath(currentRoot, canonicalRoot) ||
+        !sameFilePath(currentPath, canonicalFile) ||
+        !current ||
+        current.dev !== info.dev ||
+        current.ino !== info.ino
+      ) {
+        throw new AttachmentVaultError(
+          "artifact_changed",
+          "Artifact location changed while opening",
+          409,
+        );
+      }
+      if (!info.isFile() || info.nlink !== 1)
+        throw new AttachmentVaultError(
+          "invalid_artifact",
+          "Artifact must be an ordinary file",
+          400,
+        );
+      if (info.size > attachmentLimits.maxDocumentBytes)
+        throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
+      const chunks: Buffer[] = [];
+      for await (const chunk of handle.createReadStream({
+        end: attachmentLimits.maxDocumentBytes,
+        autoClose: false,
+      }))
+        chunks.push(chunk);
+      buf = Buffer.concat(chunks);
+      if (buf.length > attachmentLimits.maxDocumentBytes)
+        throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
+    } finally {
+      await handle.close();
     }
-    if (info.size > attachmentLimits.maxDocumentBytes) {
-      throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
-    }
-    const buf = await readFile(canonicalFile);
     const displayName = sanitizeFilename(input.displayName ?? basename(canonicalFile));
     const ext = extname(displayName).toLowerCase();
     const mimeType =
@@ -398,7 +478,9 @@ export class AttachmentVault {
       sha256,
       createdAt: new Date().toISOString(),
     };
-    this.artifacts.set(id, { summary, filePath: finalPath });
+    const record = { summary, filePath: finalPath };
+    this.artifacts.set(id, record);
+    this.store?.saveArtifactRecord(record);
     return summary;
   }
 
@@ -412,5 +494,31 @@ export class AttachmentVault {
     const record = this.artifacts.get(artifactId);
     if (!record || record.summary.sessionId !== sessionId) return undefined;
     return record;
+  }
+
+  async openDownload(record: StoredAttachmentRecord | StoredArtifactRecord) {
+    const dir = "state" in record.summary ? this.attachmentsDir : this.artifactsDir;
+    const checked = storedFile(dir, record);
+    if (!checked) return undefined;
+    const handle = await open(checked.file, readFlags).catch(() => undefined);
+    if (!handle) return undefined;
+    try {
+      const info = await handle.stat();
+      const current = storedFile(dir, record);
+      if (
+        current &&
+        info.dev === current.info.dev &&
+        info.ino === current.info.ino &&
+        info.isFile() &&
+        info.nlink === 1 &&
+        info.size === record.summary.sizeBytes
+      ) {
+        return handle.createReadStream();
+      }
+    } catch {
+      // The file became unavailable between validation and open.
+    }
+    await handle.close().catch(() => {});
+    return undefined;
   }
 }

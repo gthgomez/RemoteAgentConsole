@@ -18,6 +18,7 @@ import {
   errorMessage,
   formatDate,
   RuntimeMark,
+  saveText,
   statusText,
   storageText,
 } from "./workspace";
@@ -27,12 +28,24 @@ export type LauncherIntent = "new" | "resume";
 export const preferredAgentKey = "rac-preferred-agent";
 export const preferredProjectKey = "rac-preferred-project";
 
+export function launchPreferenceKey(hostname: string, location: "local" | "cloud") {
+  return `rac-launch-preferences:${location}:${hostname}`;
+}
+
+export function launchExecutionKey(hostname: string) {
+  return `rac-launch-execution:${hostname}`;
+}
+
+export const launchTaskKey = "rac-new-session-task";
+
 export type LaunchRequest = {
   projectId: string;
   runtimeId: string;
   nativeSessionId?: string;
   resumeFieldworkId?: string;
   execution?: CloudCreate;
+  initialPrompt?: string;
+  draftPrompt?: string;
 };
 type LaunchSession = (input: LaunchRequest) => Promise<typeof nativeSessionBusyCode | undefined>;
 
@@ -84,7 +97,14 @@ export function SessionLauncher({
         runtime.id === "command-code" ||
         (resume && sessions.some((session) => session.runtimeId === runtime.id)),
     );
+  const cloudProjectId = draftText(launchPreferenceKey(hostname, "cloud"));
+  const rememberCloud =
+    !resume &&
+    draftText(launchExecutionKey(hostname)) === "cloud" &&
+    runtimes.some(({ id }) => id === "command-code") &&
+    projects.some((item) => item.id === cloudProjectId && item.cloudGranted && !item.archived);
   const [agent, setAgent] = useState(() => {
+    if (rememberCloud) return "command-code";
     const remembered = draftText(preferredAgentKey);
     return (
       runtimes.find((runtime) => runtime.id === remembered && canChoose(runtime))?.id ??
@@ -93,11 +113,17 @@ export function SessionLauncher({
       ""
     );
   });
-  const [projectId, setProjectId] = useState(
-    () => draftText(preferredProjectKey) || projects[0]?.id || "",
+  const [projectId, setProjectId] = useState(() => {
+    if (rememberCloud) return cloudProjectId;
+    const remembered =
+      draftText(launchPreferenceKey(hostname, "local")) || draftText(preferredProjectKey);
+    return remembered || projects[0]?.id || "";
+  });
+  const [location, setLocation] = useState<"local" | "cloud">(() =>
+    rememberCloud ? "cloud" : "local",
   );
-  const [location, setLocation] = useState<"local" | "cloud">("local");
-  const [configured, setConfigured] = useState(false);
+  const [task, setTask] = useState(() => (resume ? "" : storageText(launchTaskKey)));
+  const [explicitProject, setExplicitProject] = useState(false);
   const [pickProject, setPickProject] = useState(
     () => history.state?.fieldworkProjectPicker === true,
   );
@@ -115,11 +141,18 @@ export function SessionLauncher({
   const identityTheme = {
     ...settings,
     scheme: theme.scheme,
-    mode: settings.mode === "custom" ? "custom" : "unified",
+    mode: settings.mode,
   } as const;
   const agentAccent = presentation(identityTheme, theme.scheme, runtime, agent).style;
   const unavailableProject = projectId && !project;
   const enabled = Boolean(online && project && local);
+  const rememberedCloud = projects.find(
+    (item) => !item.archived && item.cloudGranted && item.id === cloudProjectId,
+  );
+  const suggestedProject =
+    cloud && !resume && !explicitProject && (!projectId || projectId === "workspace")
+      ? rememberedCloud
+      : undefined;
 
   useEffect(() => {
     if (pickProject) projectField.current?.focus();
@@ -135,7 +168,7 @@ export function SessionLauncher({
   // Layout depends on the selected row and can also change when labels wrap or an agent appears.
   useEffect(() => {
     const list = agentRows.current;
-    if (!list || pickProject) return;
+    if (!list || pickProject || !resume) return;
     const update = () => {
       const row = runtimes.some(({ id }) => id === agent)
         ? list.querySelector<HTMLElement>(`.qp-agent:has(input[value="${CSS.escape(agent)}"])`)
@@ -147,7 +180,7 @@ export function SessionLauncher({
     observer.observe(list);
     for (const row of list.querySelectorAll(".qp-agent")) observer.observe(row);
     return () => observer.disconnect();
-  }, [agent, pickProject, runtimes]);
+  }, [agent, pickProject, resume, runtimes]);
 
   function closeProject() {
     history.back();
@@ -155,20 +188,24 @@ export function SessionLauncher({
 
   function selectAgent(id: string) {
     setAgent(id);
-    setLocation("local");
-    setConfigured(false);
+    if (id !== "command-code") setLocation("local");
   }
 
   function selectProject(id: string) {
     setProjectId(id);
-    setConfigured(false);
+    setExplicitProject(true);
     closeProject();
+  }
+
+  function updateTask(text: string) {
+    setTask(text);
+    saveText(launchTaskKey, text);
   }
 
   return (
     <WorkspaceSheet
       title={title}
-      className="qp-sheet qp-launcher"
+      className={resume ? "qp-sheet qp-launcher" : "qp-sheet qp-launcher qp-task-launcher"}
       onClose={() => {
         if (pickProject) closeProject();
         else onClose();
@@ -176,8 +213,9 @@ export function SessionLauncher({
     >
       <div
         className="qp-sheet-frame"
-        style={theme.style}
+        style={resume ? theme.style : agentAccent}
         data-scheme={theme.scheme}
+        data-harness={settings.harnessAppearance && settings.mode !== "unified" ? agent : undefined}
         data-motion={settings.motion.mode === "reduced" ? "reduced" : undefined}
       >
         <header className="qp-sheet-header">
@@ -205,7 +243,9 @@ export function SessionLauncher({
             </label>
             <div className="qp-choice-list">
               {projects
-                .filter((item) => includes(projectSearch, item.displayName, item.id))
+                .filter((item) =>
+                  includes(projectSearch, item.displayName, item.id, item.cloudRepository ?? ""),
+                )
                 .map((item) => (
                   <button
                     type="button"
@@ -214,12 +254,17 @@ export function SessionLauncher({
                     onClick={() => selectProject(item.id)}
                     aria-pressed={projectId === item.id}
                   >
-                    <span>{item.displayName}</span>
+                    <span>
+                      {item.displayName}
+                      {cloud && item.cloudRepository && <small>{item.cloudRepository}</small>}
+                    </span>
                     <span aria-hidden="true">{projectId === item.id ? "✓" : "›"}</span>
                   </button>
                 ))}
             </div>
-            {!projects.some((item) => includes(projectSearch, item.displayName, item.id)) && (
+            {!projects.some((item) =>
+              includes(projectSearch, item.displayName, item.id, item.cloudRepository ?? ""),
+            ) && (
               <p className="field-help">
                 {projects.length
                   ? "No projects match your search."
@@ -271,19 +316,21 @@ export function SessionLauncher({
                     <RuntimeMark id={item.id} />
                     <span className="qp-agent-copy">
                       <strong>{item.displayName}</strong>
-                      <small>
-                        {supportsCloud
-                          ? available
-                            ? "Local or Cloud"
-                            : "Cloud · local unavailable"
-                          : available
-                            ? "Local"
-                            : resume && item.installed
-                              ? "Native discovery unavailable"
-                              : "Unavailable"}
-                      </small>
+                      {resume && (
+                        <small>
+                          {supportsCloud
+                            ? available
+                              ? "Local or Cloud"
+                              : "Cloud · local unavailable"
+                            : available
+                              ? "Local"
+                              : resume && item.installed
+                                ? "Native discovery unavailable"
+                                : "Unavailable"}
+                        </small>
+                      )}
                     </span>
-                    <span className="qp-agent-check" aria-hidden="true" />
+                    {resume && <span className="qp-agent-check" aria-hidden="true" />}
                   </label>
                 );
               })}
@@ -292,31 +339,63 @@ export function SessionLauncher({
               <p className="field-help">No agents were reported by the host.</p>
             )}
           </fieldset>
-          <button
-            ref={projectTrigger}
-            type="button"
-            className="qp-choice qp-project"
-            disabled={pending || projects.length === 0}
-            aria-expanded={pickProject}
-            onClick={() => {
-              setProjectSearch("");
-              history.pushState(
-                { ...history.state, fieldworkProjectPicker: true },
-                "",
-                window.location.href,
-              );
-              setPickProject(true);
-            }}
-          >
-            <span>
-              <small>Project</small>
-              <strong>
-                {project?.displayName ??
-                  (unavailableProject ? "Choose an available project" : "Choose project")}
-              </strong>
-            </span>
-            <span aria-hidden="true">›</span>
-          </button>
+          <div className="qp-launch-targets">
+            <button
+              ref={projectTrigger}
+              type="button"
+              className="qp-choice qp-project"
+              disabled={pending || projects.length === 0}
+              aria-expanded={pickProject}
+              onClick={() => {
+                setProjectSearch("");
+                history.pushState(
+                  { ...history.state, fieldworkProjectPicker: true },
+                  "",
+                  window.location.href,
+                );
+                setPickProject(true);
+              }}
+            >
+              <span>
+                <small>Project</small>
+                <strong>
+                  {project?.displayName ??
+                    (unavailableProject ? "Choose an available project" : "Choose project")}
+                </strong>
+              </span>
+              <span aria-hidden="true">›</span>
+            </button>
+            {command ? (
+              <fieldset className="qp-location" disabled={pending}>
+                <legend>Run on</legend>
+                <label>
+                  <input
+                    type="radio"
+                    name="launcher-location"
+                    checked={!cloud}
+                    onChange={() => setLocation("local")}
+                  />
+                  <span>Local · {hostname}</span>
+                </label>
+                <label>
+                  <input
+                    type="radio"
+                    name="launcher-location"
+                    checked={cloud}
+                    onChange={() => setLocation("cloud")}
+                  />
+                  <span>Cloud</span>
+                </label>
+              </fieldset>
+            ) : (
+              agent && (
+                <p className="qp-local">
+                  <span>Run on</span>
+                  <strong>{hostname} · Local</strong>
+                </p>
+              )
+            )}
+          </div>
           {unavailableProject && (
             <p role="status" className="field-help">
               Your previous project is no longer available. Choose a project to continue.
@@ -325,38 +404,21 @@ export function SessionLauncher({
           {projects.length === 0 && (
             <p className="field-help">Add an approved project on the host.</p>
           )}
-          {command ? (
-            <fieldset className="qp-location" disabled={pending}>
-              <legend>Run on</legend>
-              <label>
-                <input
-                  type="radio"
-                  name="launcher-location"
-                  checked={!cloud}
-                  onChange={() => setLocation("local")}
-                />
-                <span>Local · {hostname}</span>
-              </label>
-              <label>
-                <input
-                  type="radio"
-                  name="launcher-location"
-                  checked={cloud}
-                  onChange={() => setLocation("cloud")}
-                />
-                <span>Cloud</span>
-              </label>
-            </fieldset>
-          ) : (
-            agent && (
-              <p className="qp-local">
-                <span>Run on</span>
-                <strong>{hostname} · Local</strong>
-              </p>
-            )
-          )}
           {!cloud && command && !local && !resume && (
             <p className="field-help">The local Command Code agent is unavailable.</p>
+          )}
+          {suggestedProject && (
+            <button
+              type="button"
+              className="quiet-action"
+              disabled={pending}
+              onClick={() => {
+                setProjectId(suggestedProject.id);
+                setExplicitProject(true);
+              }}
+            >
+              Use last Cloud project · {suggestedProject.displayName}
+            </button>
           )}
           {!online && (
             <p className="notice" role="status">
@@ -391,32 +453,50 @@ export function SessionLauncher({
               }
             />
           )}
-          {project && command && !resume && configured && (
-            <div hidden={!cloud}>
-              <CloudCreation
-                key={project.id}
-                projectId={project.id}
-                online={online}
-                pending={pending || !online}
-                error={error}
-                onCreate={(execution) =>
-                  onLaunch({ projectId: project.id, runtimeId: agent, execution })
-                }
-              />
-            </div>
+          {!resume && cloud && project && (
+            <CloudCreation
+              key={project.id}
+              projectId={project.id}
+              hostname={hostname}
+              online={online}
+              pending={pending}
+              task={task}
+              onTask={updateTask}
+              error={error}
+              onCreate={(execution, start) =>
+                onLaunch({
+                  projectId: project.id,
+                  runtimeId: agent,
+                  execution,
+                  ...(start ? { initialPrompt: task } : { draftPrompt: task }),
+                })
+              }
+            />
           )}
-          {!resume && (!cloud || !configured) && error && (
+          {!resume && (!cloud || !project) && (
+            <label className="qp-task-composer">
+              <span>Task</span>
+              <textarea
+                rows={3}
+                placeholder="Describe what you want the agent to do"
+                value={task}
+                disabled={pending}
+                onChange={(event) => updateTask(event.currentTarget.value)}
+              />
+            </label>
+          )}
+          {!resume && (!cloud || !project) && error && (
             <p role="alert" className="error-banner">
               {error}
             </p>
           )}
         </div>
-        {!pickProject && !resume && (!cloud || !configured) && (
+        {!pickProject && !resume && !cloud && (
           <footer className="qp-sheet-actions">
             <button
               type="button"
               className="primary"
-              disabled={pending || (cloud ? !project || !online : !enabled)}
+              disabled={pending || !enabled}
               style={
                 {
                   "--accent": agentAccent["--accent"],
@@ -424,17 +504,15 @@ export function SessionLauncher({
                 } as React.CSSProperties
               }
               onClick={() => {
-                if (cloud) setConfigured(true);
-                else if (project && enabled) onLaunch({ projectId: project.id, runtimeId: agent });
+                if (project && enabled)
+                  void onLaunch({
+                    projectId: project.id,
+                    runtimeId: agent,
+                    ...(task.trim() && { initialPrompt: task }),
+                  });
               }}
             >
-              {pending
-                ? "Opening…"
-                : cloud
-                  ? "Configure cloud session"
-                  : agentName
-                    ? `Start ${agentName}`
-                    : "Start session"}
+              {pending ? "Opening…" : agentName ? `Start ${agentName}` : "Start session"}
             </button>
           </footer>
         )}

@@ -10,7 +10,7 @@ import { acquireHostDatabase, assertHostDatabaseFiles } from "./host-database-ow
 import { resolveHostLaunch } from "./host-launch-config.js";
 import type { HostAdmission, HostProject } from "./index.js";
 import { createHostApp } from "./index.js";
-import { canonicalizeConfiguredProjects } from "./projects/canonicalize.js";
+import { canonicalizeStartupProjects } from "./projects/canonicalize.js";
 import { readProjectsFile } from "./projects/registry.js";
 import { createRuntimeSupervisor } from "./runtime-supervisor.js";
 import { SQLiteHostStore } from "./store.js";
@@ -96,9 +96,9 @@ const persistedProjects = existsSync(projectsFilePath)
   : [];
 const configuredProjects =
   persistedProjects.length > 0 ? persistedProjects : readProjects(process.env.RAC_PROJECTS_JSON);
-const projects = await canonicalizeConfiguredProjects(
-  configuredProjects.filter((project) => !(project as { archived?: boolean }).archived),
-);
+const startupProjects = await canonicalizeStartupProjects(configuredProjects);
+for (const warning of startupProjects.warnings) console.warn(warning);
+const projects = startupProjects.active;
 function positiveIntegerSetting(name: string, fallback: number): number {
   const value = process.env[name];
   if (value === undefined) return fallback;
@@ -150,6 +150,7 @@ const app = createHostApp({
   ...(updateStatusPath && { updateStatus: () => readUpdateStatus(updateStatusPath) }),
   machineId: process.env.RAC_MACHINE_ID ?? hostname(),
   projects,
+  registeredProjects: startupProjects.registered,
   vaultDirectory: join(dirname(databasePath), "vault"),
   projectsFilePath: join(dirname(databasePath), "projects.json"),
   ...(process.env.RAC_OWNER_ROOTS

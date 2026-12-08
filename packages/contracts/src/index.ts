@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { attachmentLimits, attachmentSummarySchema } from "./attachments.js";
-import { cloudCreateSchema, cloudRepositorySchema, cloudSessionSchema } from "./cloud.js";
+import {
+  cloudCreateSchema,
+  cloudPromptLimit,
+  cloudRepositorySchema,
+  cloudSessionSchema,
+} from "./cloud.js";
 
 export * from "./attachments.js";
 export * from "./cloud.js";
@@ -96,6 +101,8 @@ export const createSessionRequestSchema = z
     resumeFieldworkId: nonEmpty.max(256).optional(),
     execution: cloudCreateSchema.optional(),
     codexExecution: codexExecutionSettingsSchema.optional(),
+    initialPrompt: exactNonEmpty.optional(),
+    reconcileOnly: z.literal(true).optional(),
   })
   .strict()
   .refine((input) => !input.codexExecution || (input.runtimeId === "codex" && !input.execution), {
@@ -105,7 +112,26 @@ export const createSessionRequestSchema = z
   .refine((input) => !input.resumeFieldworkId || (input.nativeSessionId && !input.execution), {
     message: "A retained Fieldwork session requires a local native conversation",
     path: ["resumeFieldworkId"],
-  });
+  })
+  .refine((input) => !input.reconcileOnly || (input.execution && input.initialPrompt), {
+    message: "Only an initial Cloud launch can be checked by request ID.",
+    path: ["reconcileOnly"],
+  })
+  .refine(
+    (input) => !input.initialPrompt || (!input.nativeSessionId && !input.execution?.sessionId),
+    {
+      message: "Initial prompts apply only to new sessions.",
+      path: ["initialPrompt"],
+    },
+  )
+  .refine(
+    (input) =>
+      !input.execution || !input.initialPrompt || input.initialPrompt.length <= cloudPromptLimit,
+    {
+      message: `Cloud prompts are limited to ${cloudPromptLimit} characters.`,
+      path: ["initialPrompt"],
+    },
+  );
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
 
 const controlValue = nonEmpty.max(256);
@@ -447,7 +473,7 @@ export const runtimeSummarySchema = z.discriminatedUnion("installed", [
 export type RuntimeSummary = z.infer<typeof runtimeSummarySchema>;
 
 export const projectsResponseSchema = z
-  .object({ projects: z.array(projectSummarySchema) })
+  .object({ projects: z.array(projectSummarySchema), launchWithPrompt: z.literal(true).optional() })
   .strict();
 export const runtimesResponseSchema = z
   .object({ runtimes: z.array(runtimeSummarySchema) })

@@ -7,14 +7,21 @@ import {
   artifactSummarySchema,
   attachmentSummarySchema,
   type ChangeSessionControl,
+  type CloudBranchEntry,
   type CloudDiscovery,
   type CloudGrantRequest,
   type CloudProject,
+  type CloudReadiness,
+  type CloudReconcile,
   type CloudSettings,
+  type CloudSyncState,
+  type CloudUnavailableCode,
   type CreateSessionRequest,
+  cloudDetailsHeader,
   cloudDiscoverySchema,
   cloudHeader,
   cloudProjectSchema,
+  cloudReadinessSchema,
   type DiscoverProjectsResponse,
   discoverProjectsResponseSchema,
   type EventEnvelope,
@@ -31,7 +38,7 @@ import {
   type ProjectSummary,
   type PromptRequest,
   projectRegistryResponseSchema,
-  projectSummarySchema,
+  projectsResponseSchema,
   type RegisterProjectRequest,
   type RuntimeSummary,
   runtimeSummarySchema,
@@ -51,6 +58,12 @@ export type {
   ArtifactSummary,
   AttachmentSummary,
   ChangeSessionControl,
+  CloudBranchEntry,
+  CloudProject,
+  CloudReadiness,
+  CloudReconcile,
+  CloudSyncState,
+  CloudUnavailableCode,
   DiscoverProjectsResponse,
   ProjectRegistryResponse,
   SessionControls,
@@ -72,6 +85,22 @@ export class HostApiError extends Error {
     super(message);
     this.name = "HostApiError";
   }
+}
+
+function parseContract<T>(
+  schema: { safeParse(input: unknown): { success: true; data: T } | { success: false } },
+  value: unknown,
+  label: string,
+): T {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw new HostApiError(
+      `The host returned an unexpected ${label}. Check that the host and client versions match.`,
+      502,
+      "invalid_response",
+    );
+  }
+  return parsed.data;
 }
 
 const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -112,20 +141,24 @@ export class HostClient {
   }
 
   async getProjects(): Promise<ProjectSummary[]> {
-    const value = await this.request<{ projects: unknown }>("/api/v1/projects");
-    return projectSummarySchema.array().parse(value.projects);
+    return (await this.getProjectDirectory()).projects;
+  }
+
+  async getProjectDirectory() {
+    const value = await this.request<unknown>("/api/v1/projects");
+    return parseContract(projectsResponseSchema, value, "project list");
   }
 
   async getProjectRegistry(includeArchived = false): Promise<ProjectRegistryResponse> {
     const query = includeArchived ? "?includeArchived=1" : "";
     const value = await this.request<unknown>(`/api/v1/projects/registry${query}`);
-    return projectRegistryResponseSchema.parse(value);
+    return parseContract(projectRegistryResponseSchema, value, "project registry");
   }
 
   async discoverProjects(root?: string): Promise<DiscoverProjectsResponse> {
     const query = root ? `?root=${encodeURIComponent(root)}` : "";
     const value = await this.request<unknown>(`/api/v1/projects/discover${query}`);
-    return discoverProjectsResponseSchema.parse(value);
+    return parseContract(discoverProjectsResponseSchema, value, "project discovery result");
   }
 
   async registerProject(
@@ -157,21 +190,44 @@ export class HostClient {
     });
   }
 
-  async getCloudProject(projectId: string, signal?: AbortSignal): Promise<CloudProject> {
-    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cloud`;
-    return cloudProjectSchema.parse(await this.request(path, signal ? { signal } : {}));
+  async getCloudProject(
+    projectId: string,
+    options?: AbortSignal | { branch?: string; signal?: AbortSignal },
+  ): Promise<CloudProject> {
+    const signal = options && "aborted" in options ? options : options?.signal;
+    const branch = options && !("aborted" in options) ? options.branch : undefined;
+    const query = branch ? `?branch=${encodeURIComponent(branch)}` : "";
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cloud${query}`;
+    return parseContract(
+      cloudProjectSchema,
+      await this.request(path, signal ? { signal } : {}),
+      "cloud project status",
+    );
+  }
+
+  async getCloudReadiness(refresh = false, signal?: AbortSignal): Promise<CloudReadiness> {
+    const query = refresh ? "?refresh=1" : "";
+    const value = await this.request<unknown>(
+      `/api/v1/cloud/readiness${query}`,
+      signal ? { signal } : {},
+    );
+    return parseContract(cloudReadinessSchema, value, "cloud readiness summary");
   }
 
   async getCloudSessions(projectId: string, signal?: AbortSignal): Promise<CloudDiscovery> {
     const path = `/api/v1/projects/${encodeURIComponent(projectId)}/cloud/sessions`;
-    return cloudDiscoverySchema.parse(await this.request(path, signal ? { signal } : {}));
+    return parseContract(
+      cloudDiscoverySchema,
+      await this.request(path, signal ? { signal } : {}),
+      "cloud sessions list",
+    );
   }
 
   async getRuntimes(): Promise<RuntimeSummary[]> {
-    const value = await this.request<{ runtimes: unknown }>("/api/v1/runtimes", {
+    const value = await this.request<{ runtimes?: unknown }>("/api/v1/runtimes", {
       headers: { [activityPresentationHeader]: "1" },
     });
-    return runtimeSummarySchema.array().parse(value.runtimes);
+    return parseContract(runtimeSummarySchema.array(), value?.runtimes, "runtime catalog");
   }
 
   async getNativeSessions(
@@ -179,57 +235,57 @@ export class HostClient {
     projectId: string,
     signal?: AbortSignal,
   ): Promise<NativeSessionSummary[]> {
-    const value = await this.request<{ sessions: unknown }>(
+    const value = await this.request<{ sessions?: unknown }>(
       "/api/v1/runtimes/" +
         encodeURIComponent(runtimeId) +
         "/native-sessions?projectId=" +
         encodeURIComponent(projectId),
       { headers: { [nativeResumeAvailabilityHeader]: "1" }, ...(signal && { signal }) },
     );
-    return nativeSessionSummarySchema.array().parse(value.sessions);
+    return parseContract(nativeSessionSummarySchema.array(), value?.sessions, "native sessions");
   }
 
   async getSessions(): Promise<SessionSummary[]> {
-    const value = await this.request<{ sessions: unknown }>("/api/v1/sessions");
-    if (!Array.isArray(value.sessions))
-      throw new TypeError("Host returned an invalid session list");
+    const value = await this.request<{ sessions?: unknown }>("/api/v1/sessions");
+    if (!Array.isArray(value?.sessions))
+      throw new HostApiError("Host returned an invalid session list.", 502, "invalid_response");
     return value.sessions.map((item: unknown) => {
       if (!item || typeof item !== "object")
-        throw new TypeError("Host returned an invalid session");
+        throw new HostApiError("Host returned an invalid session entry.", 502, "invalid_response");
       const { projectDisplayName, ...session } = item as Record<string, unknown>;
       return {
-        ...sessionSchema.parse(session),
+        ...parseContract(sessionSchema, session, "session entry"),
         ...(typeof projectDisplayName === "string" ? { projectDisplayName } : {}),
       };
     });
   }
 
   async createSession(input: CreateSessionRequest, signal?: AbortSignal): Promise<SessionCreated> {
-    const value = await this.request<{ session: unknown }>("/api/v1/sessions", {
+    const value = await this.request<{ session?: unknown }>("/api/v1/sessions", {
       method: "POST",
       body: JSON.stringify(input),
       headers: { [sessionConfigurationHeader]: "1" },
       ...(signal && { signal }),
     });
-    return sessionSchema.parse(value.session);
+    return parseContract(sessionSchema, value?.session, "created session");
   }
 
   async getSession(sessionId: string): Promise<Session> {
-    const value = await this.request<{ session: unknown }>(
+    const value = await this.request<{ session?: unknown }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
     );
-    return sessionSchema.parse(value.session);
+    return parseContract(sessionSchema, value?.session, "session details");
   }
 
   async getSessionSnapshot(sessionId: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     const value = await this.request<unknown>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/snapshot`,
       {
-        headers: { [activityPresentationHeader]: "1", [cloudHeader]: "1" },
+        headers: { [activityPresentationHeader]: "1" },
         ...(signal ? { signal } : {}),
       },
     );
-    return sessionSnapshotSchema.parse(value);
+    return parseContract(sessionSnapshotSchema, value, "session snapshot");
   }
 
   async setCloudSettings(sessionId: string, input: CloudSettings): Promise<Session> {
@@ -250,6 +306,13 @@ export class HostClient {
     });
   }
 
+  async reconcileCloudSession(sessionId: string, input: CloudReconcile): Promise<Session> {
+    return this.cloudSessionAction(sessionId, "reconcile", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
   async stopCloudSession(sessionId: string, requestId: string): Promise<Session> {
     return this.cloudSessionAction(sessionId, "stop", {
       method: "POST",
@@ -259,20 +322,20 @@ export class HostClient {
 
   private async cloudSessionAction(
     sessionId: string,
-    action: "settings" | "refresh" | "reviewed" | "stop",
+    action: "settings" | "refresh" | "reviewed" | "reconcile" | "stop",
     init: RequestInit,
   ): Promise<Session> {
     const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/cloud/${action}`;
-    const value = await this.request<{ session: unknown }>(path, init);
-    const session = sessionSchema.parse(value.session);
+    const value = await this.request<{ session?: unknown }>(path, init);
+    const session = parseContract(sessionSchema, value?.session, "cloud session");
     if (session.id !== sessionId || !session.cloud)
-      throw new TypeError("Host returned a different cloud session");
+      throw new HostApiError("Host returned a different cloud session.", 502, "invalid_response");
     return session;
   }
 
   async getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus | null> {
     const value = await this.request("/api/v1/updates", signal ? { signal } : {});
-    return updateStatusSchema.nullable().parse(value);
+    return parseContract(updateStatusSchema.nullable(), value, "update status");
   }
 
   async getSessionControls(sessionId: string, signal?: AbortSignal): Promise<SessionControls> {
@@ -280,7 +343,7 @@ export class HostClient {
       headers: { [executionControlsHeader]: "1", [sessionConfigurationHeader]: "1" },
       ...(signal ? { signal } : {}),
     });
-    return sessionControlsSchema.parse(value);
+    return parseContract(sessionControlsSchema, value, "session controls");
   }
 
   async setSessionControl(
@@ -299,7 +362,7 @@ export class HostClient {
       },
       body: JSON.stringify(input),
     });
-    return sessionControlsSchema.parse(value);
+    return parseContract(sessionControlsSchema, value, "updated session controls");
   }
 
   async disconnectSession(sessionId: string): Promise<void> {
@@ -354,8 +417,10 @@ export class HostClient {
         parsed.success ? parsed.data.error.code : "upload_failed",
       );
     }
-    const data = (await response.json()) as { attachment: unknown };
-    return attachmentSummarySchema.parse(data.attachment);
+    const data = (await response.json().catch(() => undefined)) as
+      | { attachment?: unknown }
+      | undefined;
+    return parseContract(attachmentSummarySchema, data?.attachment, "uploaded attachment");
   }
 
   async deleteDraftAttachment(sessionId: string, attachmentId: string): Promise<void> {
@@ -366,10 +431,10 @@ export class HostClient {
   }
 
   async getSessionArtifacts(sessionId: string): Promise<ArtifactSummary[]> {
-    const data = await this.request<{ artifacts: unknown }>(
+    const data = await this.request<{ artifacts?: unknown }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/artifacts`,
     );
-    return artifactSummarySchema.array().parse(data.artifacts);
+    return parseContract(artifactSummarySchema.array(), data?.artifacts, "session artifacts");
   }
 
   async downloadAuthenticatedFile(url: string): Promise<Blob> {
@@ -440,7 +505,7 @@ export class HostClient {
       onReplay?(): void;
       onHistoryGap?(
         kind: "retention" | "restored",
-      ): number | undefined | void | Promise<number | undefined>;
+      ): number | undefined | Promise<number | undefined>;
     },
   ): () => void {
     const controller = new AbortController();
@@ -472,6 +537,7 @@ export class HostClient {
           Accept: "text/event-stream",
           [activityPresentationHeader]: "1",
           [cloudHeader]: "1",
+          [cloudDetailsHeader]: "1",
         });
         if (lastEventId !== null) headers.set("Last-Event-ID", lastEventId);
         let retryDelayMs = reconnectDelayMs;
@@ -570,7 +636,10 @@ export class HostClient {
   private async request<T>(path: string, init: RequestInit = {}, authenticated = true): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
-    if (authenticated) headers.set(cloudHeader, "1");
+    if (authenticated) {
+      headers.set(cloudHeader, "1");
+      headers.set(cloudDetailsHeader, "1");
+    }
     if (init.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }

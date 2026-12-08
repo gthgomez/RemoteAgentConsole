@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { canonicalizeConfiguredProjects } from "../../src/projects/canonicalize.js";
+import {
+  canonicalizeConfiguredProjects,
+  canonicalizeStartupProjects,
+} from "../../src/projects/canonicalize.js";
 
 describe("canonicalizeConfiguredProjects", () => {
   let tempDirectory: string;
@@ -106,5 +109,63 @@ describe("canonicalizeConfiguredProjects", () => {
       displayName: "Demo project",
       path: await realpath(projectPath),
     });
+  });
+
+  it("preserves archived and missing projects without failing startup", async () => {
+    const existingPath = path.join(tempDirectory, "existing");
+    const archivedPath = path.join(tempDirectory, "archived");
+    const revokedPath = path.join(tempDirectory, "revoked");
+    await Promise.all([mkdir(existingPath), mkdir(archivedPath), mkdir(revokedPath)]);
+
+    const startup = await canonicalizeStartupProjects([
+      {
+        id: "active",
+        displayName: "Active",
+        path: existingPath,
+        cloudRepository: "example/active",
+        cloudGranted: true,
+      },
+      {
+        id: "archived",
+        displayName: "Archived",
+        path: archivedPath,
+        archived: true,
+        cloudRepository: "example/archived",
+      },
+      {
+        id: "revoked",
+        displayName: "Revoked Cloud",
+        path: revokedPath,
+        cloudRepository: "example/revoked",
+        cloudGranted: false,
+      },
+      {
+        id: "missing",
+        displayName: "Moved Folder",
+        path: path.join(tempDirectory, "moved-elsewhere"),
+      },
+    ]);
+
+    expect(startup.active).toEqual([
+      {
+        id: "active",
+        displayName: "Active",
+        path: await realpath(existingPath),
+        cloudRepository: "example/active",
+      },
+      {
+        id: "revoked",
+        displayName: "Revoked Cloud",
+        path: await realpath(revokedPath),
+      },
+    ]);
+    expect(startup.registered.map((item) => item.id)).toEqual([
+      "active",
+      "archived",
+      "revoked",
+      "missing",
+    ]);
+    expect(startup.registered.find((item) => item.id === "archived")?.archived).toBe(true);
+    expect(startup.warnings).toHaveLength(1);
   });
 });

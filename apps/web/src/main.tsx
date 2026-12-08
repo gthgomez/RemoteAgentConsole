@@ -4,6 +4,7 @@ import { App } from "./ui";
 import "./style.css";
 import "./adaptive-workspace.css";
 import "./liquid-workspace.css";
+import "./harness-identity.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Root element is missing");

@@ -302,4 +302,30 @@ describe("ACP runtime adapter", () => {
     expect(error.message).toBe("The runtime process failed.");
     expect(error.message).not.toContain(process.cwd());
   });
+
+  it("replaces raw JSON tool and permission titles with clean human-readable labels", async () => {
+    const connection = await adapter(
+      fileURLToPath(new URL("./protocol-error-agent.js", import.meta.url)),
+      ["raw-json-tool"],
+    ).connect({ projectId: "demo" });
+    const session = await connection.createSession();
+    sessions.push(session);
+    const events: RuntimeEvent[] = [];
+    session.subscribe((entry) => {
+      events.push(entry);
+    });
+    await session.prompt("check raw json");
+    await vi.waitFor(() => {
+      const tool = events.find((e) => e.type === "tool.updated");
+      const permission = events.find((e) => e.type === "permission.requested");
+      expect(tool).toBeDefined();
+      expect(permission).toBeDefined();
+    });
+    const tool = events.find((e) => e.type === "tool.updated");
+    const permission = events.find((e) => e.type === "permission.requested");
+    expect(tool).toMatchObject({ title: "Run command" });
+    expect(permission).toMatchObject({ title: "Run command" });
+    expect(JSON.stringify(events)).not.toContain("cat .env");
+    expect(JSON.stringify(events)).not.toContain("rm -rf");
+  });
 });

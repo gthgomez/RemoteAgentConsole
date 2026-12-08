@@ -3,6 +3,7 @@ import type {
   ProjectRegistryResponse,
   RuntimeSummary,
 } from "@remote-agent-console/client-sdk";
+import type { CloudReadiness } from "@remote-agent-console/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { WorkspaceSheet } from "./adaptive-navigation";
 import { AppearancePanel, type AppearanceSettings, type presentation } from "./appearance";
@@ -12,7 +13,133 @@ import {
   setPersistentCacheEnabled,
 } from "./session-store";
 import { UpdatesPanel } from "./updates-panel";
-import { client, errorMessage } from "./workspace";
+import { client, errorMessage, formatDate } from "./workspace";
+
+const readinessLabels: Record<string, string> = {
+  ready: "Ready",
+  setup_required: "Setup required",
+  confirmed: "Confirmed",
+  required: "Sign-in or setup required",
+  expired: "Expired",
+  unavailable: "Unavailable",
+  unconfirmed: "Unconfirmed",
+  unknown: "Unknown",
+  env_blocked: "Blocked by host configuration",
+  version_mismatch: "Controller version mismatch",
+  unknown_until_task: "Unconfirmed before submission",
+  unavailable_via_cli: "Provider usage unavailable through the CLI",
+  limit_reported: "Provider reported a limit",
+};
+
+function CloudAdministration() {
+  const [readiness, setReadiness] = useState<CloudReadiness>();
+  const [check, setCheck] = useState(0);
+  const [settledCheck, setSettledCheck] = useState(-1);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void client.getCloudReadiness(check > 0, controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        setReadiness(result);
+        setError("");
+        setSettledCheck(check);
+      },
+      (reason) => {
+        if (controller.signal.aborted) return;
+        setError(errorMessage(reason, "Could not check Command Code Cloud."));
+        setSettledCheck(check);
+      },
+    );
+    return () => controller.abort();
+  }, [check]);
+  const checking = check !== settledCheck;
+  const rows = readiness && [
+    ["Cloud availability", readiness.availability],
+    [
+      "Controller",
+      readiness.controller.status,
+      readiness.controller.version,
+      readiness.controller.message,
+    ],
+    [
+      "Command Code sign-in",
+      readiness.authentication.state,
+      readiness.authentication.user,
+      readiness.authentication.message,
+    ],
+    ["Linked GitHub account", readiness.githubAccount.state, readiness.githubAccount.detail],
+    ["Plan eligibility", readiness.eligibility.state, readiness.eligibility.detail],
+    [
+      "GitHub App access",
+      readiness.repositoryAccess.appAccessState,
+      readiness.repositoryAccess.detail,
+    ],
+    ["Provider capacity", readiness.capacity.providerUsageState, readiness.capacity.detail],
+  ];
+  return (
+    <div className="qp-settings-section">
+      <p role="status" className="field-help">
+        {checking
+          ? "Checking Command Code Cloud…"
+          : readiness && `Last completed check ${formatDate.format(new Date(readiness.checkedAt))}`}
+      </p>
+      {!checking && error && (
+        <p role="alert" className="error-banner">
+          {error}
+        </p>
+      )}
+      {readiness && rows && (
+        <>
+          <dl className="qp-cloud-readiness">
+            {rows.map(([label, state, ...details]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>
+                  {state && (readinessLabels[state] ?? state)}
+                  {details.filter(Boolean).map((detail) => (
+                    <small key={detail}>{detail}</small>
+                  ))}
+                </dd>
+              </div>
+            ))}
+            <div>
+              <dt>Host capacity</dt>
+              <dd>
+                {readiness.capacity.hostActiveProcesses} / {readiness.capacity.hostMaxProcesses}{" "}
+                controller processes
+              </dd>
+            </div>
+          </dl>
+          <ul className="qp-registry-list">
+            {readiness.recoveryActions.map((action) => (
+              <li key={action.id} className="qp-registry-item">
+                <div>
+                  {action.href?.startsWith("https://") ? (
+                    <a href={action.href} target="_blank" rel="noreferrer">
+                      {action.label}
+                    </a>
+                  ) : (
+                    <strong>{action.label}</strong>
+                  )}
+                  {action.detail && <p className="field-help">{action.detail}</p>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <button
+        type="button"
+        className="quiet-action"
+        disabled={checking}
+        onClick={() => setCheck(check + 1)}
+      >
+        Refresh Cloud readiness
+      </button>
+    </div>
+  );
+}
 
 function ProjectsSettingsPanel() {
   const [registry, setRegistry] = useState<ProjectRegistryResponse>();
@@ -340,6 +467,7 @@ export function WorkspaceSettings({
   onChange(value: AppearanceSettings): void;
   onClose(): void;
 }) {
+  const [cloudOpen, setCloudOpen] = useState(false);
   return (
     <WorkspaceSheet title="Settings" className="qp-sheet" onClose={onClose}>
       <div
@@ -359,6 +487,10 @@ export function WorkspaceSettings({
           <details>
             <summary>Projects</summary>
             <ProjectsSettingsPanel />
+          </details>
+          <details onToggle={(event) => setCloudOpen(event.currentTarget.open)}>
+            <summary>Command Code Cloud</summary>
+            {cloudOpen && <CloudAdministration />}
           </details>
           <details>
             <summary>Agents &amp; connections</summary>

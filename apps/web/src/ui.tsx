@@ -4,7 +4,11 @@ import type {
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
-import { nativeSessionBusyCode } from "@remote-agent-console/contracts";
+import {
+  type CloudCreate,
+  cloudCreateSchema,
+  nativeSessionBusyCode,
+} from "@remote-agent-console/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   readSessionPreferences,
@@ -15,10 +19,14 @@ import {
   WorkspaceNavigation,
 } from "./adaptive-navigation";
 import { presentation, useAppearance } from "./appearance";
+import { cloudPreferencesKey } from "./cloud-ui";
 import { Dashboard } from "./dashboard";
 import {
   type LauncherIntent,
   type LaunchRequest,
+  launchExecutionKey,
+  launchPreferenceKey,
+  launchTaskKey,
   preferredAgentKey,
   preferredProjectKey,
   SessionLauncher,
@@ -35,6 +43,31 @@ import {
 import { WorkspaceSettings } from "./workspace-settings";
 
 type Overlay = LauncherIntent | "settings";
+type LaunchAttempt = { requestId: string; execution?: CloudCreate };
+
+function readLaunchAttempt(key: string): LaunchAttempt | undefined {
+  if (!key) return;
+  const raw = storageText(key);
+  if (!raw) return;
+  try {
+    const stored: unknown = JSON.parse(raw);
+    if (
+      !stored ||
+      typeof stored !== "object" ||
+      !("requestId" in stored) ||
+      typeof stored.requestId !== "string" ||
+      !stored.requestId
+    )
+      return;
+    const execution = cloudCreateSchema.safeParse(
+      "execution" in stored ? stored.execution : undefined,
+    );
+    return { requestId: stored.requestId, ...(execution.success && { execution: execution.data }) };
+  } catch {
+    // Local launches from the previous app version stored only the request ID.
+    return { requestId: raw };
+  }
+}
 
 function overlayFromHistory(): Overlay | null {
   const value: unknown = history.state?.fieldworkOverlay;
@@ -71,6 +104,7 @@ export function App() {
   const [preferences, setPreferences] = useState(readSessionPreferences);
   const [loading, setLoading] = useState(true);
   const [hostOnline, setHostOnline] = useState(false);
+  const [launchWithPrompt, setLaunchWithPrompt] = useState(false);
   const [error, setError] = useState("");
   const [launchFeedback, setLaunchFeedback] = useState("");
   const dashboardBrowser = useSessionBrowserState();
@@ -79,7 +113,7 @@ export function App() {
   const [createPending, setCreatePending] = useState(false);
   const submitting = useRef(false);
   const launchOverlay = useRef<unknown>(null);
-  const launchReceipts = useRef(new Map<string, string>());
+  const launchReceipts = useRef(new Map<string, LaunchAttempt>());
   const [refresh, setRefresh] = useState(0);
   const { settings, setSettings, systemScheme } = useAppearance();
   const theme = presentation(settings, systemScheme);
@@ -114,12 +148,13 @@ export function App() {
       pending = true;
       try {
         const [p, r, s] = await Promise.all([
-          client.getProjects(),
+          client.getProjectDirectory(),
           client.getRuntimes(),
           client.getSessions(),
         ]);
         if (!alive) return;
-        setProjects(p);
+        setProjects(p.projects);
+        setLaunchWithPrompt(p.launchWithPrompt === true);
         setRuntimes(r);
         setSessions(s);
         setHostOnline(true);
@@ -191,27 +226,62 @@ export function App() {
       Boolean(dialogId) &&
       launchOverlay.current === dialogId &&
       history.state?.fieldworkOverlayId === dialogId;
-    const fingerprint = JSON.stringify(input);
+    const { draftPrompt: explicitDraft, ...selection } = input;
+    const legacyDraft = !input.execution && !launchWithPrompt ? input.initialPrompt : undefined;
+    const draftPrompt = explicitDraft ?? legacyDraft;
+    const request = { ...selection, ...(legacyDraft && { initialPrompt: undefined }) };
+    const directCloud = input.initialPrompt !== undefined && input.execution;
+    const fingerprint = JSON.stringify(
+      directCloud
+        ? { ...request, execution: { location: "cloud", baseBranch: directCloud.baseBranch } }
+        : request,
+    );
     let receiptKey = "";
+    let checkingCloudReceipt = false;
     try {
       if (globalThis.crypto?.subtle) {
         const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(fingerprint));
         receiptKey = `rac-launch:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
       }
-      const requestId =
-        launchReceipts.current.get(fingerprint) ?? (receiptKey && storageText(receiptKey)) ?? "";
-      const attemptId = requestId || makeRequestId();
-      launchReceipts.current.set(fingerprint, attemptId);
-      if (receiptKey) saveText(receiptKey, attemptId);
+      const previous = launchReceipts.current.get(fingerprint) ?? readLaunchAttempt(receiptKey);
+      const attempt = previous ?? {
+        requestId: makeRequestId(),
+        ...(input.execution && { execution: input.execution }),
+      };
+      launchReceipts.current.set(fingerprint, attempt);
+      if (receiptKey) saveText(receiptKey, JSON.stringify(attempt));
+      const execution = attempt.execution ?? input.execution;
+      checkingCloudReceipt = Boolean(directCloud && previous);
       const result = await client.createSession(
-        { requestId: attemptId, ...input },
+        {
+          requestId: attempt.requestId,
+          ...request,
+          ...(execution && { execution }),
+          ...(checkingCloudReceipt && { reconcileOnly: true }),
+        },
         AbortSignal.timeout(45_000),
       );
       launchReceipts.current.delete(fingerprint);
       if (receiptKey) saveText(receiptKey, "");
-      if (!input.execution && overlay === "new") {
-        saveDraft(preferredAgentKey, input.runtimeId);
-        saveDraft(preferredProjectKey, input.projectId);
+      if (overlay === "new") {
+        if (draftPrompt) saveDraft(`rac-draft:${result.id}`, draftPrompt);
+        if (input.execution) {
+          if (input.initialPrompt && result.nativeSessionId && !result.cloud?.deliveryUnconfirmed) {
+            saveDraft(launchPreferenceKey(result.machineId, "cloud"), input.projectId);
+            saveDraft(launchExecutionKey(result.machineId), "cloud");
+            saveDraft(
+              cloudPreferencesKey(result.machineId, input.projectId),
+              JSON.stringify(execution?.settings ?? {}),
+            );
+          }
+        } else {
+          saveDraft(preferredAgentKey, input.runtimeId);
+          saveDraft(preferredProjectKey, input.projectId);
+          saveDraft(launchPreferenceKey(result.machineId, "local"), input.projectId);
+          saveDraft(launchExecutionKey(result.machineId), "local");
+        }
+        if (storageText(launchTaskKey) === (draftPrompt ?? input.initialPrompt ?? ""))
+          saveText(launchTaskKey, "");
       }
       setSessions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
       if (stillOpen()) openSession(result.id);
@@ -219,11 +289,29 @@ export function App() {
     } catch (reason) {
       let message =
         "The host could not confirm the launch. Retry the same selection to check the original request.";
-      if (reason instanceof HostApiError && reason.code && reason.code !== "invalid_response") {
-        launchReceipts.current.delete(fingerprint);
-        if (receiptKey) saveText(receiptKey, "");
+      if (
+        reason instanceof HostApiError &&
+        reason.code &&
+        ![
+          "invalid_response",
+          "cloud_pending",
+          "cloud_outcome_unknown",
+          "cloud_request_in_progress",
+          "cloud_receipt_missing",
+        ].includes(reason.code)
+      ) {
+        if (
+          !directCloud ||
+          (reason.code === "cloud_rejected" && reason.status < 500) ||
+          (reason.code === "validation_error" && !checkingCloudReceipt)
+        ) {
+          launchReceipts.current.delete(fingerprint);
+          if (receiptKey) saveText(receiptKey, "");
+        }
         message = errorMessage(reason, "Could not open session");
       }
+      if (reason instanceof HostApiError && reason.code === "cloud_receipt_missing")
+        message = reason.message;
       if (stillOpen()) {
         if (
           input.nativeSessionId &&

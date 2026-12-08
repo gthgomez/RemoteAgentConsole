@@ -22,7 +22,8 @@ const toolLabels = {
   other: "Other",
 };
 const toolMarks: Record<MotionProfile["glyph"], string> = {
-  ring: "◦",
+  cloud: "◦",
+  sparkle: "✦",
   cursor: ">_",
   blocks: "▪",
   dot: "·",

@@ -269,6 +269,7 @@ test("opens directly to display preferences and preserves saved choices", async 
   const dialog = page.getByRole("dialog", { name: "Settings" });
   const scheme = dialog.getByLabel("Color scheme");
   const motion = dialog.getByRole("checkbox", { name: "Reduce motion" });
+  const identity = dialog.getByRole("checkbox", { name: "Harness appearance" });
   await trigger.focus();
   await page.keyboard.press("Enter");
   await expect(dialog).toBeVisible();
@@ -277,16 +278,18 @@ test("opens directly to display preferences and preserves saved choices", async 
   await expect(dialog.getByText("Updates", { exact: true })).toBeInViewport();
   await page.screenshot({ path: testInfo.outputPath("settings-320.png"), animations: "disabled" });
   await expect(dialog.getByRole("combobox")).toHaveCount(1);
-  await expect(dialog.getByRole("checkbox")).toHaveCount(1);
+  await expect(identity).toBeChecked();
   await expect(dialog.getByText("Session defaults", { exact: true })).toHaveCount(0);
   await expect(scheme).toHaveValue("system");
   await expect(motion).not.toBeChecked();
   await scheme.selectOption("dark");
   await motion.check();
+  await identity.uncheck();
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem("rac-appearance") ?? "{}")),
   ).toMatchObject({
     mode: "custom",
+    harnessAppearance: false,
     accents: { light: "#234567" },
     detail: "compact",
     timestamps: false,
@@ -300,9 +303,11 @@ test("opens directly to display preferences and preserves saved choices", async 
   await trigger.click();
   await expect(scheme).toHaveValue("dark");
   await expect(motion).toBeChecked();
+  await expect(identity).not.toBeChecked();
   await dialog.getByRole("button", { name: "Reset appearance" }).click();
   await expect(scheme).toHaveValue("system");
   await expect(motion).not.toBeChecked();
+  await expect(identity).toBeChecked();
   expect(
     await page.evaluate(() => JSON.parse(localStorage.getItem("rac-appearance") ?? "{}")),
   ).toMatchObject({
