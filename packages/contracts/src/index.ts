@@ -559,6 +559,7 @@ export const turnFailedPayloadSchema = z.object({ turnId: nonEmpty, message: non
 export const sessionErrorPayloadSchema = z.object({ message: nonEmpty }).strict();
 
 export const eventTypeSchema = z.enum([
+  "usage.updated",
   "session.created",
   "session.status_changed",
   "cloud.updated",

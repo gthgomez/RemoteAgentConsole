@@ -550,6 +550,9 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               if (ended) return false;
               if (config === before) {
                 config = result.configOptions;
+                if (selector(config, "model")?.current !== selector(before, "model")?.current) {
+                  emit({ type: "usage.updated", usage: { context: null } });
+                }
                 if (selector(config, "mode")?.current !== selector(before, "mode")?.current)
                   modeRevision += 1;
               }
@@ -602,8 +605,6 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 if (kind === "model" && previousModel === value) return controls();
                 effortNotice = undefined;
                 await applyConfigOption(kind, value);
-                if (selector(config, "model")?.current !== previousModel)
-                  emit({ type: "usage.updated", usage: { context: null } });
                 if (kind === "effort") {
                   const model = selector(config, "model")?.current;
                   if (model !== previousModel) {

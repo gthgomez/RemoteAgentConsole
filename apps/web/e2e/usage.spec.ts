@@ -21,6 +21,17 @@ test("usage inspection in an active conversation never posts a prompt", async ({
     activeTurnId: "active-turn",
   };
   let prompts = 0;
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) =>
+      typeof input === "string" && input.endsWith("/usage-session/events")
+        ? Promise.resolve(
+            new Response(new ReadableStream(), {
+              headers: { "content-type": "text/event-stream" },
+            }),
+          )
+        : original(input, init);
+  });
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/prompts")) {
