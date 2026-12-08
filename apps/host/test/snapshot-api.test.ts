@@ -13,7 +13,7 @@ describe("GET /api/v1/sessions/:sessionId/snapshot", () => {
   });
 
   it("returns a consistent materialized snapshot and high-water sequence", async () => {
-    const projects = [{ id: "proj-1", displayName: "Project 1", path: "D:\\Workspace" }];
+    const projects = [{ id: "proj-1", displayName: "Project 1", path: process.cwd() }];
     const store = new InMemoryHostStore();
     const app = await createHostApp({
       store,
