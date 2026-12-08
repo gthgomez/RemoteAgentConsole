@@ -62,6 +62,16 @@ describe("SQLiteHostStore", () => {
       await app.close();
     }
 
+    const oldReader = new Database(filename, { readonly: true });
+    try {
+      const row = oldReader.prepare("SELECT summary_json FROM sessions WHERE id = ?").get(id) as {
+        summary_json: string;
+      };
+      expect(JSON.parse(row.summary_json)).not.toHaveProperty("usage");
+    } finally {
+      oldReader.close();
+    }
+
     const reopened = createHostApp({
       store: new SQLiteHostStore({ filename, maxEventsPerSession: 2 }),
       projects,

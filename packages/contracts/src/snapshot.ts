@@ -461,7 +461,7 @@ export function reduceSessionSnapshot(
       ...(state.outcome && { outcome: state.outcome }),
       announcement: state.announcement,
       ...(state.lastEventAt && { lastEventAt: state.lastEventAt }),
-      usage: session.usage ?? state.usage,
+      ...(state.usage && { usage: state.usage }),
       cloudHistorySequence: state.cloudHistorySequence,
     },
   };
