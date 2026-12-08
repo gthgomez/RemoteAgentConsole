@@ -19,6 +19,7 @@ import {
   cancelTurnRequestSchema,
   changeSessionControlSchema,
   cloudBranchSchema,
+  cloudDetailsHeader,
   cloudDiscoverySchema,
   cloudGrantRequestSchema,
   cloudHeader,
@@ -534,9 +535,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   const summary = (stored: StoredSession): SessionSummary => sessionSchema.parse(stored.summary);
   const cloud = options.cloud;
   const cloudSessions = cloud && createCloudSessions(cloud, store, append);
-  const hasCloudDetails = (request: FastifyRequest) => request.headers[cloudHeader] === "2";
-  const optedIn = (request: FastifyRequest) =>
-    hasCloudDetails(request) || request.headers[cloudHeader] === "1";
+  const cloudVary = `${cloudHeader}, ${cloudDetailsHeader}`;
+  const optedIn = (request: FastifyRequest) => request.headers[cloudHeader] === "1";
+  const hasCloudDetails = (request: FastifyRequest) =>
+    optedIn(request) && request.headers[cloudDetailsHeader] === "1";
   function projectSession(request: FastifyRequest, session: SessionSummary) {
     if (!optedIn(request)) return legacySession(session);
     return !hasCloudDetails(request) && session.cloud
@@ -680,8 +682,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
 
   app.get("/api/v1/projects", async (request, reply) => {
     const enhanced = hasCloudDetails(request);
-    reply.header("vary", cloudHeader);
+    reply.header("vary", cloudVary);
     const result = projectsResponseSchema.parse({
+      ...(enhanced && { launchWithPrompt: true }),
       projects: [...projects.values()].map((project) =>
         enhanced
           ? {
@@ -914,7 +917,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             models: result.models,
           }
         : { available: false, reason: result.reason };
-      return reply.header("vary", cloudHeader).send(hasCloudDetails(request) ? result : legacy);
+      return reply.header("vary", cloudVary).send(hasCloudDetails(request) ? result : legacy);
     },
   );
 
@@ -997,7 +1000,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       availableSession(summary.id, optedIn(request)),
     );
     cloudSessions?.refreshDashboard(entries);
-    return reply.header("vary", cloudHeader).send(
+    return reply.header("vary", cloudVary).send(
       sessionsResponseSchema.parse({
         sessions: entries.map((stored) => projectSession(request, summary(stored))),
       }),
@@ -1006,7 +1009,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
 
   const createdPayload = async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
     if (reply.statusCode !== 201 && reply.statusCode !== 200) return payload;
-    reply.header("vary", cloudHeader);
+    reply.header("vary", cloudVary);
     return { session: projectSession(request, sessionResponseSchema.parse(payload).session) };
   };
   app.post("/api/v1/sessions", { preSerialization: createdPayload }, async (request, reply) => {
@@ -1030,16 +1033,6 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const stored = body.success ? availableSession(body.data.session.id, true) : undefined;
       return !!stored?.summary.cloud && stored.summary.projectId === requestedProjectId;
     }
-    const cached = store.getIdempotency(key);
-    if (cached?.fingerprint === fingerprint && !canReturnCloudSession(cached))
-      return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
-    if (directCloud && cached?.fingerprint === fingerprint && cached.statusCode === 201) {
-      const { session } = sessionResponseSchema.parse(cached.body);
-      const stored = availableSession(session.id, true);
-      if (stored)
-        return reply.code(201).send(sessionResponseSchema.parse({ session: summary(stored) }));
-    }
-    if (replayIdempotency(key, fingerprint, reply)) return;
     const pending = createInFlight.get(key);
     if (pending) {
       if (pending.fingerprint !== fingerprint)
@@ -1059,6 +1052,16 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
       return reply.code(result.statusCode).send(result.body);
     }
+    const cached = store.getIdempotency(key);
+    if (cached?.fingerprint === fingerprint && !canReturnCloudSession(cached))
+      return reply.code(404).send(emptyError("not_found", "Cloud session was not found"));
+    if (directCloud && cached?.fingerprint === fingerprint && cached.statusCode === 201) {
+      const { session } = sessionResponseSchema.parse(cached.body);
+      const stored = availableSession(session.id, true);
+      if (stored)
+        return reply.code(201).send(sessionResponseSchema.parse({ session: summary(stored) }));
+    }
+    if (replayIdempotency(key, fingerprint, reply)) return;
     if (reconcileOnly)
       return reply
         .code(409)
@@ -1523,7 +1526,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      return reply.header("vary", cloudHeader).send(
+      return reply.header("vary", cloudVary).send(
         sessionResponseSchema.parse({
           session: projectSession(request, summary(stored)),
         }),
@@ -1542,7 +1545,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const events = hasCloudDetails(request) ? retained : retained.map(withoutCloudEventDetails);
       const snapshot = reduceSessionSnapshot(sessionSummary, events, { includeActivityDetails });
       return reply
-        .header("vary", `${cloudHeader}, ${activityPresentationHeader}`)
+        .header("vary", `${cloudVary}, ${activityPresentationHeader}`)
         .send(sessionSnapshotSchema.parse(snapshot));
     },
   );

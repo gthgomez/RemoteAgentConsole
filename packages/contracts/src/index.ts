@@ -473,7 +473,7 @@ export const runtimeSummarySchema = z.discriminatedUnion("installed", [
 export type RuntimeSummary = z.infer<typeof runtimeSummarySchema>;
 
 export const projectsResponseSchema = z
-  .object({ projects: z.array(projectSummarySchema) })
+  .object({ projects: z.array(projectSummarySchema), launchWithPrompt: z.literal(true).optional() })
   .strict();
 export const runtimesResponseSchema = z
   .object({ runtimes: z.array(runtimeSummarySchema) })

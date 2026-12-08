@@ -56,7 +56,13 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   const hiddenCloud: CloudSession = { location: "cloud", repository, state: "draft", settings: {} };
   let cloud = { ...makeSession(cloudId, "approved"), cloud: hiddenCloud };
   const createRequests: CloudCreate[] = [];
-  const starts: { requestId: string; initialPrompt: string }[] = [];
+  const starts: {
+    requestId: string;
+    initialPrompt: string;
+    execution: CloudCreate;
+    reconcileOnly?: boolean;
+  }[] = [];
+  let branchTip = branchSha;
   const promptRequests: { requestId: string; text: string }[] = [];
   let stopRequests = 0;
   let sequence = 0;
@@ -121,7 +127,8 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
         },
       });
     }
-    expect(request.headers()["x-rac-execution"]).toBe("2");
+    expect(request.headers()["x-rac-execution"]).toBe("1");
+    expect(request.headers()["x-rac-cloud-details"]).toBe("1");
     if (path === "/api/v1/projects/workspace/cloud") {
       return route.fulfill({
         json: { available: false, reason: "This project has no approved cloud repository." },
@@ -137,7 +144,7 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
           defaultBranchSource: "remote",
           localBranch: "review",
           branches: [
-            { name: "review", sha: branchSha, isDefault: true, isLocalCurrent: true },
+            { name: "review", sha: branchTip, isDefault: true, isLocalCurrent: true },
             { name: "feature/another-task", sha: "b".repeat(40) },
           ],
           sync: {
@@ -149,7 +156,7 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
             localOnlyBranch: false,
             remoteBranchMissing: false,
             remoteVerified: true,
-            resolvedSha: branchSha,
+            resolvedSha: branchTip,
           },
           dirty: true,
           version: "1.94.0",
@@ -189,6 +196,22 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
           activeTurnId: "direct-turn",
           cloud: { ...cloud.cloud, state: "submitted" },
         };
+        if (starts.length === 1) {
+          branchTip = "c".repeat(40);
+          return route.abort("failed");
+        }
+        if (starts.length === 2)
+          return route.fulfill({
+            status: 404,
+            json: { error: { code: "project_not_found", message: "Project access changed." } },
+          });
+        if (starts.length === 3)
+          return route.fulfill({
+            status: 502,
+            json: {
+              error: { code: "cloud_rejected", message: "The host could not check the receipt." },
+            },
+          });
       }
       return route.fulfill({ status: 201, json: { session: cloud } });
     }
@@ -394,9 +417,27 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   await expect(dialog.getByRole("button", { name: /^Project/ })).toContainText("Approved repo");
   await dialog.getByRole("textbox", { name: "Task" }).fill("Start directly from the launcher.");
   await dialog.getByRole("button", { name: "Start cloud task", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("could not confirm the launch");
+  await page.reload();
+  await expect(dialog.getByRole("textbox", { name: "Task" })).toHaveValue(
+    "Start directly from the launcher.",
+  );
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await dialog.getByRole("button", { name: /Approved/ }).click();
+  await dialog.getByRole("radio", { name: "Cloud", exact: true }).check();
+  await expect(dialog.getByText("GitHub tip cccccccc")).toBeVisible();
+  await dialog.getByRole("button", { name: "Start cloud task", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Project access changed");
+  await dialog.getByRole("button", { name: "Start cloud task", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("could not check the receipt");
+  await dialog.getByRole("button", { name: "Start cloud task", exact: true }).click();
   await expect(page).toHaveURL(/\/sessions\/direct-cloud$/);
-  expect(starts).toHaveLength(1);
+  expect(starts).toHaveLength(4);
   expect(starts[0]?.initialPrompt).toBe("Start directly from the launcher.");
-  expect(createRequests).toHaveLength(2);
+  expect(starts[1]).toEqual({ ...starts[0], reconcileOnly: true });
+  expect(starts[2]).toEqual(starts[1]);
+  expect(starts[3]).toEqual(starts[1]);
+  expect(starts[1]?.execution.expectedSha).toBe(branchSha);
+  expect(createRequests).toHaveLength(5);
   expect(promptRequests).toHaveLength(6);
 });

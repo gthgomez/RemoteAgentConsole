@@ -11,6 +11,7 @@ import {
   type CloudSettings,
   cloudIsWorking,
   cloudPromptLimit,
+  cloudStopCanRetry,
 } from "@remote-agent-console/contracts";
 import {
   type ReactNode,
@@ -1087,7 +1088,13 @@ export function SessionWorkspace({
   }
 
   async function stopCloud() {
-    if (!cloudWorking || cloud.awaitingFollowUp || !canControlCloud || !session?.nativeSessionId)
+    if (
+      !cloudWorking ||
+      cloud.awaitingFollowUp ||
+      !canControlCloud ||
+      !session?.nativeSessionId ||
+      (cloud.state === "stopping" && !cloudStopCanRetry(cloud))
+    )
       return;
     setBusy(true);
     setError("");
@@ -1647,10 +1654,12 @@ export function SessionWorkspace({
                 <button
                   type="button"
                   className="secondary cloud-button"
-                  disabled={!canControlCloud || cloud.state === "stopping"}
+                  disabled={
+                    !canControlCloud || (cloud.state === "stopping" && !cloudStopCanRetry(cloud))
+                  }
                   onClick={() => void stopCloud()}
                 >
-                  Stop cloud run
+                  {cloudStopCanRetry(cloud) ? "Request stop again" : "Stop cloud run"}
                 </button>
               )}
               {session.nativeSessionId &&

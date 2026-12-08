@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const cloudHeader = "x-rac-execution";
+export const cloudDetailsHeader = "x-rac-cloud-details";
 export const cloudIdSchema = z.uuid();
 export const cloudRepositorySchema = z
   .string()
@@ -255,6 +256,15 @@ export const cloudReconcileSchema = z
   });
 export type CloudReconcile = z.infer<typeof cloudReconcileSchema>;
 export const cloudPromptLimit = 8_000;
+
+export function cloudStopCanRetry(cloud: CloudSession) {
+  return Boolean(
+    cloud.state === "stopping" &&
+      cloud.stopRequestedAt &&
+      cloud.lastSyncAt &&
+      Date.parse(cloud.lastSyncAt) > Date.parse(cloud.stopRequestedAt),
+  );
+}
 
 export function cloudIsWorking(state: CloudState) {
   return (

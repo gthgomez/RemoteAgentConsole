@@ -5,6 +5,7 @@ import {
   type CloudSettings,
   cloudIsWorking,
   cloudPromptLimit,
+  cloudStopCanRetry,
   type SessionStatus,
 } from "@remote-agent-console/contracts";
 import { CloudError, type CommandCloud } from "./command-cloud.js";
@@ -557,8 +558,7 @@ export function createCloudSessions(
         !nativeId ||
         cloud.awaitingFollowUp ||
         !cloudIsWorking(cloud.state) ||
-        cloud.stopRequestedAt ||
-        cloud.state === "stopping"
+        ((cloud.stopRequestedAt || cloud.state === "stopping") && !cloudStopCanRetry(cloud))
       )
         throw new CloudError("There is no confirmed running cloud session to stop.");
       busy.add(id);

@@ -17,6 +17,7 @@ import {
   type CloudSyncState,
   type CloudUnavailableCode,
   type CreateSessionRequest,
+  cloudDetailsHeader,
   cloudDiscoverySchema,
   cloudHeader,
   cloudProjectSchema,
@@ -37,7 +38,7 @@ import {
   type ProjectSummary,
   type PromptRequest,
   projectRegistryResponseSchema,
-  projectSummarySchema,
+  projectsResponseSchema,
   type RegisterProjectRequest,
   type RuntimeSummary,
   runtimeSummarySchema,
@@ -140,8 +141,12 @@ export class HostClient {
   }
 
   async getProjects(): Promise<ProjectSummary[]> {
-    const value = await this.request<{ projects?: unknown }>("/api/v1/projects");
-    return parseContract(projectSummarySchema.array(), value?.projects, "project list");
+    return (await this.getProjectDirectory()).projects;
+  }
+
+  async getProjectDirectory() {
+    const value = await this.request<unknown>("/api/v1/projects");
+    return parseContract(projectsResponseSchema, value, "project list");
   }
 
   async getProjectRegistry(includeArchived = false): Promise<ProjectRegistryResponse> {
@@ -276,7 +281,7 @@ export class HostClient {
     const value = await this.request<unknown>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/snapshot`,
       {
-        headers: { [activityPresentationHeader]: "1", [cloudHeader]: "2" },
+        headers: { [activityPresentationHeader]: "1" },
         ...(signal ? { signal } : {}),
       },
     );
@@ -531,7 +536,8 @@ export class HostClient {
         const headers = new Headers({
           Accept: "text/event-stream",
           [activityPresentationHeader]: "1",
-          [cloudHeader]: "2",
+          [cloudHeader]: "1",
+          [cloudDetailsHeader]: "1",
         });
         if (lastEventId !== null) headers.set("Last-Event-ID", lastEventId);
         let retryDelayMs = reconnectDelayMs;
@@ -630,7 +636,10 @@ export class HostClient {
   private async request<T>(path: string, init: RequestInit = {}, authenticated = true): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
-    if (authenticated) headers.set(cloudHeader, "2");
+    if (authenticated) {
+      headers.set(cloudHeader, "1");
+      headers.set(cloudDetailsHeader, "1");
+    }
     if (init.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }

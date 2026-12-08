@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
-import { mkdir, open, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { constants, realpathSync, statSync } from "node:fs";
+import { mkdir, open, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   type ArtifactSummary,
@@ -196,6 +196,8 @@ function sameFilePath(a: string, b: string) {
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+const readFlags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+
 function storedFile(dir: string, record: StoredAttachmentRecord | StoredArtifactRecord) {
   try {
     const { id, sizeBytes } = record.summary;
@@ -379,7 +381,14 @@ export class AttachmentVault {
     if (input.requestedPath.includes("\0")) {
       throw new AttachmentVaultError("invalid_path", "Invalid artifact path", 400);
     }
-    const canonicalRoot = await realpath(input.projectRoot);
+    const canonicalRoot = await realpath(input.projectRoot).catch(() => "");
+    if (!sameFilePath(canonicalRoot, resolve(input.projectRoot))) {
+      throw new AttachmentVaultError(
+        "project_changed",
+        "The approved project directory changed",
+        409,
+      );
+    }
     const candidate = isAbsolute(input.requestedPath)
       ? resolve(input.requestedPath)
       : resolve(canonicalRoot, input.requestedPath);
@@ -399,14 +408,48 @@ export class AttachmentVault {
         403,
       );
     }
-    const info = await stat(canonicalFile);
-    if (!info.isFile()) {
-      throw new AttachmentVaultError("invalid_artifact", "Artifact must be a regular file", 400);
+    const handle = await open(canonicalFile, readFlags).catch(() => undefined);
+    if (!handle)
+      throw new AttachmentVaultError("artifact_not_found", "Artifact file was not found", 404);
+    let buf: Buffer;
+    try {
+      const info = await handle.stat();
+      const currentPath = await realpath(candidate).catch(() => "");
+      const current = await stat(currentPath).catch(() => undefined);
+      const currentRoot = await realpath(input.projectRoot).catch(() => "");
+      if (
+        !sameFilePath(currentRoot, canonicalRoot) ||
+        !sameFilePath(currentPath, canonicalFile) ||
+        !current ||
+        current.dev !== info.dev ||
+        current.ino !== info.ino
+      ) {
+        throw new AttachmentVaultError(
+          "artifact_changed",
+          "Artifact location changed while opening",
+          409,
+        );
+      }
+      if (!info.isFile() || info.nlink !== 1)
+        throw new AttachmentVaultError(
+          "invalid_artifact",
+          "Artifact must be an ordinary file",
+          400,
+        );
+      if (info.size > attachmentLimits.maxDocumentBytes)
+        throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
+      const chunks: Buffer[] = [];
+      for await (const chunk of handle.createReadStream({
+        end: attachmentLimits.maxDocumentBytes,
+        autoClose: false,
+      }))
+        chunks.push(chunk);
+      buf = Buffer.concat(chunks);
+      if (buf.length > attachmentLimits.maxDocumentBytes)
+        throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
+    } finally {
+      await handle.close();
     }
-    if (info.size > attachmentLimits.maxDocumentBytes) {
-      throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
-    }
-    const buf = await readFile(canonicalFile);
     const displayName = sanitizeFilename(input.displayName ?? basename(canonicalFile));
     const ext = extname(displayName).toLowerCase();
     const mimeType =
@@ -457,7 +500,7 @@ export class AttachmentVault {
     const dir = "state" in record.summary ? this.attachmentsDir : this.artifactsDir;
     const checked = storedFile(dir, record);
     if (!checked) return undefined;
-    const handle = await open(checked.file, "r").catch(() => undefined);
+    const handle = await open(checked.file, readFlags).catch(() => undefined);
     if (!handle) return undefined;
     try {
       const info = await handle.stat();

@@ -28,7 +28,7 @@ const project = {
   cloudRepository: "example/repo",
 };
 const local = { id: "local", path: process.cwd(), displayName: "Local workspace" };
-const headers = { "x-rac-execution": "2" };
+const headers = { "x-rac-execution": "1", "x-rac-cloud-details": "1" };
 const roots: string[] = [];
 const closers: Array<() => Promise<void>> = [];
 
@@ -842,6 +842,7 @@ it("serves enriched projects with opt-in, cloud readiness, atomic initialPrompt 
   });
   const enrichedProjects = await app.inject({ url: "/api/v1/projects", headers });
   expect(enrichedProjects.json()).toEqual({
+    launchWithPrompt: true,
     projects: [
       {
         id: "approved",
@@ -1086,4 +1087,36 @@ it("blocks cached and moved branch tips at dispatch and retains an ambiguous lau
     headers: { "x-rac-execution": "1" },
   });
   expect(oldClient.json().session.cloud).not.toHaveProperty("targetSha");
+});
+
+it("waits for a live paid attempt before returning its recovery receipt", async () => {
+  const remote = provider();
+  const store = new InMemoryHostStore();
+  const app = host(remote.port, store);
+  let rejectSubmission: (error: CloudError) => void = () => {};
+  remote.submit.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectSubmission = reject;
+      }),
+  );
+  const payload = {
+    requestId: "pending-rejected",
+    projectId: project.id,
+    runtimeId: "command-code",
+    execution: { location: "cloud", baseBranch: "main" },
+    initialPrompt: "Retain the task if submission is rejected",
+  };
+  const request = { method: "POST", url: "/api/v1/sessions", headers, payload } as const;
+  const initial = Promise.resolve(app.inject(request));
+  await vi.waitFor(() => expect(remote.submit).toHaveBeenCalledTimes(1));
+  const retry = Promise.resolve(
+    app.inject({ ...request, payload: { ...payload, reconcileOnly: true } }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  rejectSubmission(new CloudError("Cloud declined the task", 409));
+  expect((await initial).statusCode).toBe(409);
+  expect((await retry).statusCode).toBe(409);
+  expect(store.sessions.size).toBe(0);
+  expect(remote.submit).toHaveBeenCalledTimes(1);
 });

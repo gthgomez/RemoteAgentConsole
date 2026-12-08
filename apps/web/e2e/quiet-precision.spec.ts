@@ -113,6 +113,9 @@ test("Codex launches with Auto and a lost response reuses the same request and s
   await expect(dialog.getByRole("region", { name: "Launch permissions" })).toHaveCount(0);
   await expect(start).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await dialog
+    .getByRole("textbox", { name: "Task" })
+    .fill("Preserve this task through host rollback.");
   await start.click();
   await expect(dialog.getByRole("alert")).toContainText("Retry the same selection");
   await expect(dialog.getByRole("button", { name: /Project Target project/ })).toBeVisible();
@@ -124,7 +127,11 @@ test("Codex launches with Auto and a lost response reuses the same request and s
     runtimeId: "codex",
   });
   expect(requests[0]).not.toHaveProperty("codexExecution");
+  expect(requests[0]).not.toHaveProperty("initialPrompt");
   expect(requests[1]).toEqual(requests[0]);
+  await expect(page.getByRole("textbox", { name: "Message the agent" })).toHaveValue(
+    "Preserve this task through host rollback.",
+  );
   await page.getByRole("button", { name: "Permissions: Auto", exact: true }).click();
   const permissions = page.getByRole("dialog", { name: "Permissions", exact: true });
   await expect(permissions.getByRole("button", { name: "Auto", exact: true })).toHaveAttribute(
