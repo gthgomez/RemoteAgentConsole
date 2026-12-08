@@ -11,7 +11,7 @@ Fieldwork's composer and dashboard share the usage monitor. The composer button 
 | /usage refresh | Usage panel with an immediate refresh request subject to host cache and backoff |
 | /usage session | Session context and recorded consumption |
 
-The composer handles the six exact commands locally. Older clients that send one to the prompt endpoint receive a usage-command response before Fieldwork reserves or opens a turn. Other slash commands still follow the existing runtime path. Runtime-native usage commands remain available in their native clients.
+The composer handles the six exact commands locally. Clients that submit one to the prompt or initial-prompt endpoint receive a usage-command response before Fieldwork reserves or opens a turn. Other slash commands still follow the existing runtime path. Runtime-native usage commands remain available in their native clients.
 
 ## Installed Windows compatibility
 
@@ -36,6 +36,6 @@ Official references are the [Codex app-server protocol](https://developers.opena
 
 ## Measurement and recovery
 
-Fieldwork stores a session usage snapshot in the same transaction as the replayable session event. It keeps the last 12 reported turn or model-call observations. The reported thread counters replace prior snapshots. Fieldwork separately totals ACP turn counters from turns it has actually seen. An absent breakdown stays absent. The host reads account snapshots once per Codex profile with in-flight coalescing, a refresh floor and exponential failure backoff. Quotas are shared across sessions rather than summed. The indicator suppresses unavailable, stale or disconnected percentages and the panel timestamps saved observations.
+Fieldwork stores a session usage snapshot in the same transaction as the replayable session event. It keeps the last 12 reported turn or model-call observations. The reported thread counters replace prior snapshots. Fieldwork separately totals ACP turn counters from turns it has actually seen. An absent breakdown stays absent. The host reads account snapshots for the host’s active Codex account with in-flight coalescing, a refresh floor and exponential failure backoff. Quotas are shared across sessions rather than summed. Simultaneous distinct Codex accounts on the same host are outside the shared cache scope. The indicator suppresses unavailable, stale or disconnected percentages and the panel timestamps saved observations.
 
 The probes above do not establish live turn accuracy. Deterministic tests exercise the command guard and normalized observations. Comparing live context, compaction, resumed histories and model changes against each native display requires an existing observed run or separately authorized live turns. Physical Galaxy qualification and production activation have separate acceptance paths.

@@ -42,3 +42,39 @@ it("shares one quota read across sessions and merges sparse account updates", as
   usage.invalidate();
   expect(await usage.read(second, false)).toMatchObject({ state: "unavailable", limits: [] });
 });
+
+it("keeps newer rolling limits while reading independent account activity", async () => {
+  let finishActivity: (value: unknown) => void = () => {};
+  let beginActivity: () => void = () => {};
+  const waiting = new Promise<void>((resolve) => {
+    beginActivity = resolve;
+  });
+  const activity = new Promise((resolve) => {
+    finishActivity = resolve;
+  });
+  const rpc = {
+    async request<T>(method: string): Promise<T> {
+      if (method === "account/usage/read") {
+        beginActivity();
+        return (await activity) as T;
+      }
+      return {
+        accountId: "fixture-account",
+        rateLimits: {
+          limitId: "codex",
+          primary: { usedPercent: 20, windowDurationMins: 300 },
+        },
+      } as T;
+    },
+  };
+  const usage = createCodexAccountUsage();
+  const refresh = usage.read(rpc, true);
+  await waiting;
+  usage.update(rpc, { rateLimits: { limitId: "codex", primary: { usedPercent: 60 } } });
+  finishActivity({ summary: { lifetimeTokens: 456 } });
+  expect(await refresh).toMatchObject({
+    state: "observed",
+    lifetimeTokens: 456,
+    limits: [{ remainingPercent: 40, windowMinutes: 300 }],
+  });
+});

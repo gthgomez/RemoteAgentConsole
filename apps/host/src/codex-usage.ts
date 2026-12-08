@@ -34,6 +34,7 @@ export function createCodexAccountUsage() {
   let nextRead = 0;
   let failures = 0;
   let generation = 0;
+  let notificationRevision = 0;
   let owner: UsageRpc | undefined;
   let accountId: string | undefined;
 
@@ -56,11 +57,6 @@ export function createCodexAccountUsage() {
       snapshot = { state: "unavailable", provider, limits: [] };
     },
     update(rpc: UsageRpc, input: unknown) {
-      if (snapshot.state !== "observed") return;
-      if (owner !== rpc) {
-        snapshot = { ...snapshot, state: "stale" };
-        return;
-      }
       const bucket = usageObject(usageObject(input).rateLimits);
       const name = bucket.limitId;
       if (typeof name !== "string") return;
@@ -69,6 +65,12 @@ export function createCodexAccountUsage() {
         windowUsage(bucket.secondary, `${name} · secondary`),
       ].filter((window) => window !== undefined);
       if (!patch.length) return;
+      notificationRevision++;
+      if (snapshot.state !== "observed") return;
+      if (owner !== rpc) {
+        snapshot = { ...snapshot, state: "stale" };
+        return;
+      }
       const limits = new Map(snapshot.limits.map((old) => [old.label, old]));
       for (const window of patch) {
         const old = limits.get(window.label);
@@ -93,6 +95,7 @@ export function createCodexAccountUsage() {
             temporary = await source();
             rpc = temporary;
           } else rpc = source;
+          const beforeRead = notificationRevision;
           const result = usageObject(
             await rpc.request("account/rateLimits/read", undefined, false),
           );
@@ -116,29 +119,47 @@ export function createCodexAccountUsage() {
             typeof balance === "string" && /^\d{1,20}(\.\d{1,8})?$/.test(balance)
               ? balance
               : undefined;
-          const activity = refresh
-            ? await rpc.request("account/usage/read", undefined, false).catch(() => undefined)
-            : undefined;
           if (revision !== generation) return current();
           const observedAccountId =
             typeof result.accountId === "string" ? result.accountId : undefined;
-          const lifetimeTokens =
-            usageObject(usageObject(activity).summary).lifetimeTokens ??
-            (observedAccountId !== undefined && accountId === observedAccountId
-              ? snapshot.lifetimeTokens
-              : undefined);
-          snapshot = accountUsageSchema.parse({
-            provider,
-            limits,
-            credits,
-            state: limits.length || credits !== undefined ? "observed" : "unavailable",
-            observedAt: new Date().toISOString(),
-            lifetimeTokens,
-          });
+          const sameAccount = observedAccountId !== undefined && accountId === observedAccountId;
+          const state = limits.length || credits !== undefined ? "observed" : "unavailable";
+          if (beforeRead === notificationRevision || observedAccountId !== accountId) {
+            snapshot = accountUsageSchema.parse({
+              provider,
+              limits,
+              credits,
+              state,
+              observedAt: new Date().toISOString(),
+              lifetimeTokens: sameAccount ? snapshot.lifetimeTokens : undefined,
+            });
+          } else if (snapshot.state === "unavailable") {
+            snapshot = {
+              provider,
+              limits,
+              credits,
+              state: "stale",
+              observedAt: new Date().toISOString(),
+            };
+          }
           accountId = observedAccountId;
           owner = temporary ? undefined : rpc;
           failures = 0;
           nextRead = Date.now() + refreshInterval;
+          if (refresh) {
+            const activity = await rpc
+              .request("account/usage/read", undefined, false)
+              .catch(() => undefined);
+            const lifetimeTokens = usageObject(usageObject(activity).summary).lifetimeTokens;
+            if (
+              revision === generation &&
+              lifetimeTokens !== null &&
+              lifetimeTokens !== undefined
+            ) {
+              const next = accountUsageSchema.safeParse({ ...snapshot, lifetimeTokens });
+              if (next.success) snapshot = next.data;
+            }
+          }
         } catch {
           if (revision === generation) {
             failures++;
