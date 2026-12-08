@@ -35,6 +35,7 @@ export function createCodexAccountUsage() {
   let failures = 0;
   let generation = 0;
   let owner: UsageRpc | undefined;
+  let accountId: string | undefined;
 
   function current(): AccountUsage {
     const observed = Date.parse(snapshot.observedAt ?? "");
@@ -50,11 +51,16 @@ export function createCodexAccountUsage() {
     invalidate() {
       generation++;
       owner = undefined;
+      accountId = undefined;
       nextRead = 0;
       snapshot = { state: "unavailable", provider, limits: [] };
     },
     update(rpc: UsageRpc, input: unknown) {
-      if (owner !== rpc || snapshot.state !== "observed") return;
+      if (snapshot.state !== "observed") return;
+      if (owner !== rpc) {
+        snapshot = { ...snapshot, state: "stale" };
+        return;
+      }
       const bucket = usageObject(usageObject(input).rateLimits);
       const name = bucket.limitId;
       if (typeof name !== "string") return;
@@ -63,10 +69,16 @@ export function createCodexAccountUsage() {
         windowUsage(bucket.secondary, `${name} · secondary`),
       ].filter((window) => window !== undefined);
       if (!patch.length) return;
-      const limits = snapshot.limits.map(
-        (old) => patch.find(({ label }) => label === old.label) ?? old,
-      );
-      snapshot = { ...snapshot, limits };
+      const limits = new Map(snapshot.limits.map((old) => [old.label, old]));
+      for (const window of patch) {
+        const old = limits.get(window.label);
+        limits.set(window.label, {
+          ...window,
+          windowMinutes: window.windowMinutes ?? old?.windowMinutes,
+          resetsAt: window.resetsAt ?? old?.resetsAt,
+        });
+      }
+      snapshot = { ...snapshot, limits: [...limits.values()].slice(0, 40) };
     },
     read(source: UsageRpc | OpenUsageRpc, refresh: boolean): Promise<AccountUsage> {
       if (pending) return pending;
@@ -108,14 +120,22 @@ export function createCodexAccountUsage() {
             ? await rpc.request("account/usage/read", undefined, false).catch(() => undefined)
             : undefined;
           if (revision !== generation) return current();
+          const observedAccountId =
+            typeof result.accountId === "string" ? result.accountId : undefined;
+          const lifetimeTokens =
+            usageObject(usageObject(activity).summary).lifetimeTokens ??
+            (observedAccountId !== undefined && accountId === observedAccountId
+              ? snapshot.lifetimeTokens
+              : undefined);
           snapshot = accountUsageSchema.parse({
             provider,
             limits,
             credits,
             state: limits.length || credits !== undefined ? "observed" : "unavailable",
             observedAt: new Date().toISOString(),
-            lifetimeTokens: usageObject(usageObject(activity).summary).lifetimeTokens ?? undefined,
+            lifetimeTokens,
           });
+          accountId = observedAccountId;
           owner = temporary ? undefined : rpc;
           failures = 0;
           nextRead = Date.now() + refreshInterval;

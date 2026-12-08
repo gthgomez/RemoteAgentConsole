@@ -256,7 +256,10 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       }
     },
     async close() {
-      await Promise.all([...sessions].map((session) => session.close()));
+      await Promise.all([
+        ...[...sessions].map((session) => session.close()),
+        ...[...adapters.values()].map((adapter) => adapter.close?.()),
+      ]);
       sessions.clear();
       activeNative.clear();
       await fakeSupervisor?.close?.();

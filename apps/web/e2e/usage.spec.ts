@@ -4,6 +4,7 @@ test("usage inspection in an active conversation never posts a prompt", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   const timestamp = "2026-12-08T12:00:00.000Z";
   const usage = {
+    provider: "openai",
     context: { used: 860, size: 1000, quality: "observed" },
     observedAt: timestamp,
     history: [],
@@ -69,12 +70,14 @@ test("usage inspection in an active conversation never posts a prompt", async ({
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("heading", { name: "Codex" })).toBeVisible();
   await expect(panel.getByText("Weekly · 12% remaining")).toBeVisible();
-  await page.keyboard.press("Escape");
+  await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
   const trigger = page.getByRole("button", { name: /context.*Usage|context.*allowance/ });
-  await trigger.focus();
+  await expect(trigger).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(panel.getByRole("heading", { name: "Context" })).toBeVisible();
   await expect(panel.getByText(/860.*1,000 tokens/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
   expect(prompts).toBe(0);
 });

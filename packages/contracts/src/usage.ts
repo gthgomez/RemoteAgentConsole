@@ -35,17 +35,19 @@ export function usageObject(input: unknown): Record<string, unknown> {
 
 export function nativeTokens(input: unknown) {
   const value = usageObject(input);
-  const parsed = usageTokensSchema.safeParse({
-    input: value.inputTokens,
-    output: value.outputTokens,
-    reasoning: value.reasoningOutputTokens ?? value.thoughtTokens,
-    cacheRead: value.cachedInputTokens ?? value.cachedReadTokens,
-    cacheWrite: value.cacheWriteInputTokens ?? value.cachedWriteTokens,
-    total: value.totalTokens,
-  });
-  return parsed.success && Object.values(parsed.data).some((count) => count !== undefined)
-    ? parsed.data
-    : undefined;
+  function counter(input: unknown) {
+    const result = count.safeParse(input);
+    return result.success ? result.data : undefined;
+  }
+  const tokens = {
+    input: counter(value.inputTokens),
+    output: counter(value.outputTokens),
+    reasoning: counter(value.reasoningOutputTokens ?? value.thoughtTokens),
+    cacheRead: counter(value.cachedInputTokens ?? value.cachedReadTokens),
+    cacheWrite: counter(value.cacheWriteInputTokens ?? value.cachedWriteTokens),
+    total: counter(value.totalTokens),
+  };
+  return Object.values(tokens).some((item) => item !== undefined) ? tokens : undefined;
 }
 
 export const usageUpdateSchema = z.object({

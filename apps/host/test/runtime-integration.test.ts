@@ -25,6 +25,25 @@ describe("host with the fake ACP runtime", () => {
     const supervisor = createFakeRuntimeSupervisor({ projects: [project] });
     const app = createHostApp({ machineId: "machine-test", projects: [project], supervisor });
     closeApp = () => app.close();
+    for (const runtimeId of ["fake", "command-code"]) {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        headers: { "x-rac-execution": "1" },
+        payload: {
+          requestId: `usage-initial-${runtimeId}`,
+          projectId: "demo",
+          runtimeId,
+          initialPrompt: "/usage",
+          ...(runtimeId === "command-code" && {
+            execution: { location: "cloud", baseBranch: "main" },
+          }),
+        },
+      });
+      expect(response.statusCode).toBe(422);
+      expect(response.json().error.code).toBe("fieldwork_usage_command");
+    }
+    expect((await app.inject("/api/v1/sessions")).json().sessions).toEqual([]);
     const created = await app.inject({
       method: "POST",
       url: "/api/v1/sessions",

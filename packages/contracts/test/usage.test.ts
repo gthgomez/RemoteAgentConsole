@@ -44,6 +44,14 @@ describe("usage observations", () => {
     });
     expect(nativeTokens({ totalTokens: -1 })).toBeUndefined();
     expect(
+      nativeTokens({
+        inputTokens: 8,
+        totalTokens: 10,
+        cachedWriteTokens: null,
+        thoughtTokens: null,
+      }),
+    ).toMatchObject({ input: 8, total: 10 });
+    expect(
       usageUpdateSchema.safeParse({ context: { used: 0, size: 0, quality: "observed" } }).success,
     ).toBe(false);
   });

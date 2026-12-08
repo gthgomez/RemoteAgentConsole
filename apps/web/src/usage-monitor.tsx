@@ -5,7 +5,7 @@ import type {
   UsageOverview,
   usageCommand,
 } from "@remote-agent-console/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { WorkspaceSheet } from "./adaptive-navigation";
 import "./usage-monitor.css";
 
@@ -88,6 +88,7 @@ export function UsageMonitor({
   connected: boolean;
   request?: { view: View } | undefined;
 }) {
+  const trigger = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState<{ view: View; refresh?: boolean }>();
   const [dismissed, setDismissed] = useState<typeof request>();
   const [overview, setOverview] = useState<UsageOverview>();
@@ -120,7 +121,16 @@ export function UsageMonitor({
     };
   }, [client, connected, enabled, refresh]);
 
-  const account = overview?.find((row) => row.id === runtimeId)?.account;
+  function accountForDisplay(account: AccountUsage) {
+    return (!connected || failure) && account.state === "observed"
+      ? { ...account, state: "stale" as const }
+      : account;
+  }
+  const matchingAccount =
+    runtimeId === "codex" && usage?.provider !== "openai"
+      ? undefined
+      : overview?.find((row) => row.id === runtimeId)?.account;
+  const account = matchingAccount && accountForDisplay(matchingAccount);
   const context = usage?.context;
   const percent = context?.size ? Math.round((context.used / context.size) * 100) : undefined;
   const allowances = (account?.limits ?? []).filter(
@@ -138,9 +148,15 @@ export function UsageMonitor({
     (connected && percent !== undefined && percent >= 85) ||
     (accountCurrent && limiting !== undefined && limiting <= 15);
   const total = usage?.total ?? usage?.recordedTotal;
+  function close(restoreFocus: boolean) {
+    setDismissed(request);
+    setOpened(undefined);
+    if (restoreFocus) requestAnimationFrame(() => trigger.current?.focus());
+  }
   return (
     <div className="usage-monitor">
       <button
+        ref={trigger}
         type="button"
         className="secondary usage-trigger"
         data-caution={caution || undefined}
@@ -161,13 +177,14 @@ export function UsageMonitor({
         <WorkspaceSheet
           title="Usage"
           className="adaptive-inspector-sheet usage-sheet"
-          onClose={() => {
-            setDismissed(request);
-            setOpened(undefined);
-          }}
+          onClose={() => close(true)}
+          onNativeClose={() => close(false)}
         >
           <div className="usage-details">
             <div className="usage-actions">
+              <button type="button" className="secondary" onClick={() => close(true)}>
+                Close
+              </button>
               {runtimeId && (
                 <button
                   type="button"
@@ -194,7 +211,7 @@ export function UsageMonitor({
                 overview.map(({ id, name, account }) => (
                   <section key={id}>
                     <h3>{name}</h3>
-                    <AccountDetails account={account} />
+                    <AccountDetails account={accountForDisplay(account)} />
                   </section>
                 ))
               ) : (
@@ -278,13 +295,7 @@ export function UsageMonitor({
                 {view !== "context" && view !== "session" && (
                   <section>
                     <h3>Account allowance</h3>
-                    <AccountDetails
-                      account={
-                        account && (!connected || failure) && account.state === "observed"
-                          ? { ...account, state: "stale" }
-                          : account
-                      }
-                    />
+                    <AccountDetails account={account} />
                     {accountCurrent && limiting !== undefined && limiting <= 15 && (
                       <p>Account allowance is low.</p>
                     )}

@@ -575,6 +575,7 @@ export const eventTypeSchema = z.enum([
 ]);
 export type EventType = z.infer<typeof eventTypeSchema>;
 const eventPayloadSchemas = {
+  "usage.updated": usageUpdateSchema,
   "session.created": sessionCreatedPayloadSchema,
   "session.status_changed": sessionStatusPayloadSchema,
   "cloud.updated": cloudUpdatedPayloadSchema,

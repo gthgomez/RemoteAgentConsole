@@ -539,6 +539,16 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     return event;
   };
 
+  const usageCommandResponse = (reply: FastifyReply) =>
+    reply
+      .code(422)
+      .send(
+        emptyError(
+          "fieldwork_usage_command",
+          "Open Usage in the composer or dashboard to inspect telemetry without sending a prompt.",
+        ),
+      );
+
   const summary = (stored: StoredSession): SessionSummary => {
     const { usage: _usage, ...publicSummary } = stored.summary;
     return sessionSchema.parse(publicSummary);
@@ -826,6 +836,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   );
 
   app.get<{ Querystring: { refresh?: string } }>("/api/v1/usage", async (request, reply) => {
+    if (options.admission?.draining) return drainResponse(reply);
     const runtimes = await options.supervisor.runtimes();
     const refresh = request.query.refresh === "1";
     const read = async (id: string): Promise<AccountUsage> => {
@@ -1117,6 +1128,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             "No launch receipt was found. Check Command Code Cloud for an existing run before starting another task.",
           ),
         );
+    if (parsed.data.initialPrompt !== undefined && usageCommand(parsed.data.initialPrompt))
+      return usageCommandResponse(reply);
     if (options.admission?.draining) return drainResponse(reply);
     const localNativeId = requestedExecution ? undefined : parsed.data.nativeSessionId;
     const resumeKey = localNativeId
@@ -2038,20 +2051,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply.code(400).send(emptyError("validation_error", "Invalid prompt request"));
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      if (!parsed.data.reconcileOnly && usageCommand(parsed.data.text)) {
-        return reply
-          .code(422)
-          .send(
-            emptyError(
-              "fieldwork_usage_command",
-              "Open Usage in the composer to inspect telemetry without sending a prompt.",
-            ),
-          );
-      }
       const key = idemKey(`prompt:${request.params.sessionId}`, parsed.data.requestId);
       const { reconcileOnly, ...submission } = parsed.data;
       const fingerprint = JSON.stringify(submission);
       if (replayIdempotency(key, fingerprint, reply)) return;
+      if (!reconcileOnly && usageCommand(parsed.data.text)) return usageCommandResponse(reply);
       if (changingControls.has(request.params.sessionId)) {
         return reply
           .code(409)

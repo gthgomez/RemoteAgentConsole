@@ -74,6 +74,7 @@ export interface RuntimeConnection {
 export interface RuntimeAdapter {
   readonly id: string;
   readonly displayName: string;
+  close?(): Promise<void>;
   readAccountUsage?(projectId: string, refresh: boolean): Promise<AccountUsage>;
   listSessions?(input: { projectId: string }): Promise<NativeSessionSummary[]>;
   connect(input: { projectId: string }): Promise<RuntimeConnection>;

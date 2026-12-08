@@ -157,14 +157,19 @@ export function createCodexAdapter(
   projects: Readonly<Record<string, string>>,
 ): RuntimeAdapter {
   const accountUsage = createCodexAccountUsage();
-  async function connect(projectId: string) {
+  const usageProcesses = new Set<CodexRpc>();
+  let closed = false;
+  async function connect(projectId: string, usageOnly = false) {
+    if (closed) throw new Error("Codex adapter is closed");
     const cwd = Object.hasOwn(projects, projectId) ? projects[projectId] : undefined;
     if (!cwd || !isAbsolute(cwd)) throw new Error("Project is not allowlisted");
     const rpc = new CodexRpc(launch, cwd, env);
+    if (usageOnly) usageProcesses.add(rpc);
     try {
       const initialized = await rpc.initialize();
       return { rpc, cwd, codexHome: initialized?.codexHome };
     } catch (error) {
+      usageProcesses.delete(rpc);
       await rpc.close();
       throw error;
     }
@@ -174,7 +179,23 @@ export function createCodexAdapter(
     id: "codex",
     displayName: "Codex",
     readAccountUsage(projectId, refresh) {
-      return accountUsage.read(async () => (await connect(projectId)).rpc, refresh);
+      return accountUsage.read(async () => {
+        const { rpc } = await connect(projectId, true);
+        return {
+          request: rpc.request.bind(rpc),
+          async close() {
+            try {
+              await rpc.close();
+            } finally {
+              usageProcesses.delete(rpc);
+            }
+          },
+        };
+      }, refresh);
+    },
+    async close() {
+      closed = true;
+      await Promise.all([...usageProcesses].map((rpc) => rpc.close()));
     },
     async listSessions({ projectId }): Promise<NativeSessionSummary[]> {
       const { rpc, cwd, codexHome } = await connect(projectId);
@@ -771,10 +792,13 @@ function codexSession(
     }
   };
 
+  const openingHistory = history(thread);
+  const identity = usageUpdateSchema.safeParse({ provider: thread.modelProvider, context: null });
+  if (identity.success) openingHistory.push({ type: "usage.updated", usage: identity.data });
   return {
     id: thread.id,
     capabilities: codexCapabilities,
-    history: history(thread),
+    history: openingHistory,
     ...(thread.modelProvider === "openai" && {
       readAccountUsage: (refresh: boolean) => accountUsage.read(rpc, refresh),
     }),
