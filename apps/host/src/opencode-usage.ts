@@ -70,8 +70,9 @@ export function createOpenCodeActivityReader(launch: Launch, env: NodeJS.Process
       if (pending) return pending;
       if (controller.signal.aborted || Date.now() < nextRead) return Promise.resolve(snapshot);
       pending = (async () => {
+        let exited: Promise<void> | undefined;
         try {
-          const { stdout } = await exec(
+          const job = exec(
             launch.command,
             [...launch.args, "stats", "--standalone", "--days", "7", "--cost", "--json"],
             {
@@ -81,14 +82,18 @@ export function createOpenCodeActivityReader(launch: Launch, env: NodeJS.Process
               timeout: 8000,
               maxBuffer: 512 * 1024,
               signal: controller.signal,
+              killSignal: "SIGKILL",
             },
           );
+          exited = new Promise<void>((resolve) => job.child.once("close", () => resolve()));
+          const { stdout } = await job;
           snapshot = normalizeOpenCodeActivity(JSON.parse(stdout), new Date().toISOString());
           failures = 0;
         } catch {
           failures += 1;
           snapshot = { ...snapshot, state: snapshot.observedAt ? "stale" : "unavailable" };
         } finally {
+          await exited;
           nextRead = Date.now() + refreshInterval * 2 ** Math.min(failures, 3);
           pending = undefined;
         }

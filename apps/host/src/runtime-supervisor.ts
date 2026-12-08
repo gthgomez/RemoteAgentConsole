@@ -163,7 +163,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       }
     },
     async readUsageActivity(runtimeId) {
-      if (runtimeId === "opencode") return openCodeActivity?.read();
+      return runtimeId === "opencode" ? openCodeActivity?.read() : undefined;
     },
     async runtimes(): Promise<readonly RuntimeSummary[]> {
       const resolved = await Promise.all(
