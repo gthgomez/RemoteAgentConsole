@@ -73,6 +73,7 @@ function LocalActivityDetails({
           </>
         )}
       </p>
+      {activity.observedAt && <p>Checked {stamp(activity.observedAt)}</p>}
       {activity.sessions !== undefined && <p>{activity.sessions.toLocaleString()} sessions</p>}
       {activity.tokens && <TokenDetails tokens={activity.tokens} />}
       {activity.cost && (

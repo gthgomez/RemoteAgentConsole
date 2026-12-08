@@ -263,8 +263,8 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       }
     },
     async close() {
-      openCodeActivity?.close();
       await Promise.all([
+        openCodeActivity?.close(),
         ...[...sessions].map((session) => session.close()),
         ...[...adapters.values()].map((adapter) => adapter.close?.()),
       ]);

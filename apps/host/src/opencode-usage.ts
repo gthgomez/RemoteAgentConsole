@@ -62,8 +62,9 @@ export function createOpenCodeActivityReader(launch: Launch, env: NodeJS.Process
   let snapshot: LocalUsageActivity = { state: "unavailable" };
   const controller = new AbortController();
   return {
-    close() {
+    async close() {
       controller.abort();
+      await pending;
     },
     read(): Promise<LocalUsageActivity> {
       if (pending) return pending;
