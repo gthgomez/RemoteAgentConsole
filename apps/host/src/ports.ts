@@ -14,6 +14,8 @@ export type RuntimeEvent = EventEnvelope extends infer E
     : never
   : never;
 
+export class NativeSessionBusyError extends Error {}
+
 export interface RuntimeSessionPort {
   readonly nativeSessionId?: string;
   close?(): Promise<void>;

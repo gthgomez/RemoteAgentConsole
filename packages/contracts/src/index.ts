@@ -174,6 +174,8 @@ export const changeSessionControlSchema = z.discriminatedUnion("kind", [
 export const executionControlsHeader = "x-rac-execution-controls";
 export const expectedModeRevisionHeader = "x-rac-mode-revision";
 export const sessionConfigurationHeader = "x-rac-session-configuration";
+export const nativeResumeAvailabilityHeader = "x-rac-native-resume-availability";
+export const nativeSessionBusyCode = "native_session_busy";
 export const expectedConfigurationRevisionHeader = "x-rac-configuration-revision";
 export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
 
@@ -336,6 +338,7 @@ export const nativeSessionSummarySchema = z
     id: nonEmpty,
     title: nonEmpty,
     updatedAt: z.iso.datetime(),
+    unavailableReason: z.literal("active_writer").optional(),
   })
   .strict();
 export type NativeSessionSummary = z.infer<typeof nativeSessionSummarySchema>;

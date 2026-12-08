@@ -260,3 +260,92 @@ test("groups attention once and resumes a specific native conversation without c
     resumeFieldworkId: "known",
   });
 });
+
+test("keeps busy Codex chats visible and handles ownership changes during resume", async ({
+  page,
+}) => {
+  let busy = true;
+  const requestIds: string[] = [];
+  const resumed = session("reopened", "idle", "Recently opened chat");
+  const retained = {
+    ...session("retained-busy", "disconnected", "Already open chat"),
+    nativeSessionId: "busy",
+  };
+  let releaseRefresh = () => {};
+  const delayedRefresh = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  await page.addInitScript(() => localStorage.setItem("rac-preferred-project", "target"));
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/native-sessions")) {
+      expect(request.headers()["x-rac-native-resume-availability"]).toBe("1");
+      if (!busy) await delayedRefresh;
+      return route.fulfill({
+        json: {
+          sessions: [
+            {
+              id: "busy",
+              title: "Already open chat",
+              updatedAt: date,
+              ...(busy && { unavailableReason: "active_writer" }),
+            },
+            { id: "race", title: "Recently opened chat", updatedAt: date },
+          ],
+        },
+      });
+    }
+    if (path.endsWith("/sessions") && request.method() === "POST") {
+      requestIds.push(request.postDataJSON().requestId);
+      return busy
+        ? route.fulfill({
+            status: 409,
+            json: { error: { code: "native_session_busy", message: "Open in another Codex app." } },
+          })
+        : route.fulfill({ status: 201, json: { session: resumed } });
+    }
+    if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions: [retained] } });
+    if (path.endsWith("/events"))
+      return route.fulfill({ contentType: "text/event-stream", body: "" });
+    return route.fulfill({ json: { session: resumed } });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Resume session" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resume session" });
+  const alreadyOpen = dialog.getByRole("radio", { name: /Already open chat/ });
+  const openedAfterListing = dialog.getByRole("radio", { name: /Recently opened chat/ });
+  const resume = dialog.getByRole("button", { name: "Resume session", exact: true });
+  const reason = dialog
+    .getByRole("group", { name: "Conversations" })
+    .getByText("Open in another Codex app.", { exact: false });
+  await expect(alreadyOpen).toBeDisabled();
+  await expect(reason).toHaveCount(1);
+  await expect(resume).toBeDisabled();
+  expect(requestIds).toHaveLength(0);
+  await openedAfterListing.check();
+  await resume.click();
+  await expect(openedAfterListing).toBeDisabled();
+  await expect(reason).toHaveCount(2);
+  await expect(dialog.getByRole("status")).toHaveText("Open in another Codex app.");
+  await expect(resume).toBeDisabled();
+  expect(requestIds).toHaveLength(1);
+
+  busy = false;
+  await dialog.getByRole("button", { name: "Refresh list" }).click();
+  try {
+    await expect(alreadyOpen).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Refresh list" })).toBeDisabled();
+  } finally {
+    releaseRefresh();
+  }
+  await expect(alreadyOpen).toBeEnabled();
+  await openedAfterListing.check();
+  await resume.click();
+  await expect(page).toHaveURL(/\/sessions\/reopened$/);
+  expect(requestIds).toHaveLength(2);
+  expect(requestIds[1]).not.toBe(requestIds[0]);
+});

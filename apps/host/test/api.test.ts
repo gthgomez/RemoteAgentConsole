@@ -4,6 +4,7 @@ import {
   executionControlsHeader,
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
+  nativeResumeAvailabilityHeader,
   type SessionControls,
   sessionConfigurationHeader,
 } from "@remote-agent-console/contracts";
@@ -15,6 +16,7 @@ import {
   type RuntimeSessionPort,
   type RuntimeSupervisorPort,
 } from "../src/index.js";
+import { NativeSessionBusyError } from "../src/ports.js";
 
 const project = { id: "project-1", displayName: "Demo project", path: "/private/demo" };
 
@@ -94,6 +96,79 @@ function harness(
 }
 
 describe("host API", () => {
+  it("negotiates busy native rows and leaves the dashboard clean after a writer conflict", async () => {
+    const { app, supervisor, store } = harness();
+    const available = {
+      id: "ready",
+      title: "Available conversation",
+      updatedAt: new Date().toISOString(),
+    };
+    const locked = { ...available, id: "busy", unavailableReason: "active_writer" as const };
+    supervisor.listNativeSessions = async () => [available, locked];
+    vi.mocked(supervisor.createSession).mockRejectedValueOnce(new NativeSessionBusyError());
+    try {
+      const url = "/api/v1/runtimes/fake/native-sessions?projectId=project-1";
+      const legacy = await app.inject({ method: "GET", url });
+      expect(legacy.json()).toEqual({ sessions: [available] });
+      const optedIn = await app.inject({
+        method: "GET",
+        url,
+        headers: { [nativeResumeAvailabilityHeader]: "1" },
+      });
+      expect(optedIn.headers.vary).toContain(nativeResumeAvailabilityHeader);
+      expect(optedIn.json()).toEqual({ sessions: [available, locked] });
+
+      const payload = {
+        projectId: project.id,
+        runtimeId: "fake",
+        nativeSessionId: locked.id,
+        requestId: "busy-resume",
+      };
+      const attempt = await app.inject({ method: "POST", url: "/api/v1/sessions", payload });
+      expect(attempt.statusCode).toBe(409);
+      expect(attempt.json().error.code).toBe("native_session_busy");
+      expect(store.sessions.size).toBe(0);
+      const retry = await app.inject({ method: "POST", url: "/api/v1/sessions", payload });
+      expect(retry.statusCode).toBe(409);
+      expect(supervisor.createSession).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("releases a native attachment if its first durable event fails", async () => {
+    const { app, supervisor, store } = harness();
+    const attach = supervisor.createSession;
+    const close = vi.fn(async () => {});
+    supervisor.createSession = async (input) => ({
+      ...(await attach(input)),
+      nativeSessionId: "native-thread",
+      close,
+    });
+    vi.spyOn(store, "appendEvent").mockImplementationOnce(() => {
+      throw new Error("Fixture could not write session.created");
+    });
+    try {
+      const attempt = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: {
+          projectId: project.id,
+          runtimeId: "fake",
+          nativeSessionId: "native-thread",
+          requestId: "native-write-failure",
+        },
+      });
+      expect(attempt.statusCode).toBe(502);
+      expect(close).toHaveBeenCalledOnce();
+      expect([...store.sessions.values()]).toMatchObject([
+        { summary: { status: "failed" }, runtimeSession: null },
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("blocks new work during a planned drain and permits an accepted turn to finish", async () => {
     const admission = { draining: false, activationHold: false, isQuiescent: () => false };
     const { app, calls, emitRuntimeEvent } = harness(undefined, admission);

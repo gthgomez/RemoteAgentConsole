@@ -1,5 +1,6 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
+import { NativeSessionBusyError } from "./ports.js";
 import type { Launch } from "./runtime-launch.js";
 
 export type RpcFrame = {
@@ -86,6 +87,20 @@ export class CodexRpc {
       const settle = (response?: RpcFrame) => {
         clearTimeout(timer);
         this.pending.delete(id);
+        const error = response?.error;
+        if (
+          method === "thread/resume" &&
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === -32600 &&
+          "message" in error &&
+          typeof error.message === "string" &&
+          /\balready has an active writer\.?$/i.test(error.message)
+        ) {
+          reject(new NativeSessionBusyError());
+          return;
+        }
         if (!response || response.error || !("result" in response)) {
           reject(new Error(`Codex did not complete ${method}`));
         } else resolve(response.result as T);
@@ -100,11 +115,12 @@ export class CodexRpc {
   }
 
   async initialize() {
-    await this.request("initialize", {
+    const initialized = await this.request<{ codexHome?: string }>("initialize", {
       clientInfo: { name: "remote_agent_console", version: "0.1.0" },
       capabilities: { experimentalApi: true },
     });
     await this.write({ method: "initialized" });
+    return initialized;
   }
 
   reply(id: string | number, result: unknown) {

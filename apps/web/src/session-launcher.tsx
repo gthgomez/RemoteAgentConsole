@@ -3,7 +3,11 @@ import type {
   RuntimeSummary,
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
-import type { CloudCreate, NativeSessionSummary } from "@remote-agent-console/contracts";
+import {
+  type CloudCreate,
+  type NativeSessionSummary,
+  nativeSessionBusyCode,
+} from "@remote-agent-console/contracts";
 import { useEffect, useRef, useState } from "react";
 import { WorkspaceSheet } from "./adaptive-navigation";
 import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
@@ -30,6 +34,7 @@ export type LaunchRequest = {
   resumeFieldworkId?: string;
   execution?: CloudCreate;
 };
+type LaunchSession = (input: LaunchRequest) => Promise<typeof nativeSessionBusyCode | undefined>;
 
 type LauncherProps = {
   intent: LauncherIntent;
@@ -44,7 +49,7 @@ type LauncherProps = {
   pending: boolean;
   onClose(): void;
   onOpen(id: string): void;
-  onLaunch(input: LaunchRequest): void;
+  onLaunch: LaunchSession;
 };
 
 function localSupport(runtime: RuntimeSummary | undefined, intent: LauncherIntent) {
@@ -450,6 +455,7 @@ type ResumeChoice = {
   source: string;
   managed: boolean;
   reattach?: string;
+  unavailable: boolean;
 };
 
 function LocalResume({
@@ -471,12 +477,13 @@ function LocalResume({
   pending: boolean;
   error: string;
   onOpen(id: string): void;
-  onLaunch(input: LaunchRequest): void;
+  onLaunch: LaunchSession;
 }) {
   const [result, setResult] = useState<{ items: NativeSessionSummary[] } | { error: string }>();
   const [query, setQuery] = useState("");
   const [selection, setSelection] = useState("");
   const [retry, setRetry] = useState(0);
+  const [resumeConflicts, setResumeConflicts] = useState<string[]>([]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry requests another native inventory.
   useEffect(() => {
     setResult(undefined);
@@ -484,7 +491,10 @@ function LocalResume({
     const abort = new AbortController();
     void client.getNativeSessions(agent, projectId, abort.signal).then(
       (items) => {
-        if (!abort.signal.aborted) setResult({ items });
+        if (!abort.signal.aborted) {
+          setResult({ items });
+          setResumeConflicts([]);
+        }
       },
       (reason) => {
         if (!abort.signal.aborted)
@@ -499,17 +509,26 @@ function LocalResume({
   );
   const managedNativeIds = new Set(managed.map((item) => item.nativeSessionId));
   const native = discover && result && "items" in result ? result.items : [];
+  const busy = new Set([
+    ...resumeConflicts,
+    ...native.filter((item) => item.unavailableReason === "active_writer").map(({ id }) => id),
+  ]);
   const choices: ResumeChoice[] = [
-    ...managed.map((item) => ({
-      id: item.id,
-      title: item.title || storageText(`rac-last-prompt:${item.id}`) || "Untitled session",
-      updatedAt: item.updatedAt,
-      source: `Fieldwork · Local · ${online ? statusText(item.status) : "Status unknown"}`,
-      managed: true,
-      ...(["disconnected", "failed", "closed"].includes(item.status) &&
-        discover &&
-        item.nativeSessionId && { reattach: item.nativeSessionId }),
-    })),
+    ...managed.map((item) => {
+      const reattach =
+        discover && ["disconnected", "failed", "closed"].includes(item.status)
+          ? item.nativeSessionId
+          : undefined;
+      return {
+        id: item.id,
+        title: item.title || storageText(`rac-last-prompt:${item.id}`) || "Untitled session",
+        updatedAt: item.updatedAt,
+        source: `Fieldwork · Local · ${online ? statusText(item.status) : "Status unknown"}`,
+        managed: true,
+        ...(reattach && { reattach }),
+        unavailable: !!reattach && busy.has(reattach),
+      };
+    }),
     ...native
       .filter((item) => !managedNativeIds.has(item.id))
       .map((item) => ({
@@ -518,6 +537,7 @@ function LocalResume({
         updatedAt: item.updatedAt,
         source: "Native CLI · Local",
         managed: false,
+        unavailable: busy.has(item.id),
       })),
   ];
   const visible = choices
@@ -525,21 +545,29 @@ function LocalResume({
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const key = (item: ResumeChoice) => `${item.managed ? "fieldwork" : "native"}:${item.id}`;
   const selected = visible.find((item) => key(item) === selection);
+  const checkingNative =
+    discover && !result && !!selected && (!selected.managed || !!selected.reattach);
+  const canSubmit = !!selected && !selected.unavailable && !pending && !checkingNative;
 
   return (
     <form
       className="qp-resume"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!selected || pending) return;
+        if (!selected || !canSubmit) return;
         if (selected.managed && !selected.reattach) onOpen(selected.id);
-        else if (discover)
-          onLaunch({
+        else if (discover) {
+          const nativeSessionId = selected.reattach ?? selected.id;
+          void onLaunch({
             projectId,
             runtimeId: agent,
-            nativeSessionId: selected.reattach ?? selected.id,
+            nativeSessionId,
             ...(selected.reattach && { resumeFieldworkId: selected.id }),
+          }).then((outcome) => {
+            if (outcome === nativeSessionBusyCode)
+              setResumeConflicts((previous) => [...previous, nativeSessionId]);
           });
+        }
       }}
     >
       <label className="qp-search-label">
@@ -557,28 +585,38 @@ function LocalResume({
         </p>
       )}
       {discover && result && "error" in result && (
-        <div>
-          <p role="alert" className="error-banner">
-            {result.error}
-          </p>
-          <button
-            type="button"
-            className="quiet-action"
-            onClick={() => setRetry((value) => value + 1)}
-          >
-            Retry discovery
-          </button>
-        </div>
+        <p role="alert" className="error-banner">
+          {result.error}
+        </p>
+      )}
+      {discover && (
+        <button
+          type="button"
+          className="quiet-action"
+          disabled={!result || pending}
+          onClick={() => {
+            setResumeConflicts([...busy]);
+            setResult(undefined);
+            setRetry((value) => value + 1);
+          }}
+        >
+          Refresh list
+        </button>
       )}
       {!discover && <p className="field-help">Native discovery is unavailable for this agent.</p>}
       <fieldset className="qp-choice-list" disabled={pending}>
         <legend className="sr-only">Conversations</legend>
         {visible.map((item) => (
-          <label key={key(item)} className="qp-choice qp-conversation">
+          <label
+            key={key(item)}
+            className="qp-choice qp-conversation"
+            data-unavailable={item.unavailable || undefined}
+          >
             <input
               type="radio"
               name="resume-conversation"
               checked={selection === key(item)}
+              disabled={item.unavailable}
               onChange={() => setSelection(key(item))}
             />
             <span>
@@ -587,6 +625,11 @@ function LocalResume({
                 {item.source} ·{" "}
                 <time dateTime={item.updatedAt}>{formatDate.format(new Date(item.updatedAt))}</time>
               </small>
+              {item.unavailable && (
+                <small>
+                  Open in another Codex app. Refresh the list once that app releases the chat.
+                </small>
+              )}
             </span>
           </label>
         ))}
@@ -598,14 +641,14 @@ function LocalResume({
             : "No conversations found for this agent and project."}
         </p>
       )}
-      {selected?.reattach && (
+      {selected?.reattach && !selected.unavailable && (
         <p className="field-help">
           {agent === "codex" && "Codex reconnects with read-only permissions. "}
           Fieldwork keeps this transcript. Turns added directly in the CLI while disconnected stay
           in the native history.
         </p>
       )}
-      {agent === "codex" && selected && !selected.managed && (
+      {agent === "codex" && selected && !selected.managed && !selected.unavailable && (
         <p className="field-help">
           Fieldwork requests workspace write with on-request approvals when attaching a native Codex
           conversation.
@@ -616,8 +659,11 @@ function LocalResume({
           {error}
         </p>
       )}
+      <span className="sr-only" role="status">
+        {selected?.unavailable && "Open in another Codex app."}
+      </span>
       <div className="qp-inline-actions">
-        <button type="submit" className="primary" disabled={!selected || pending}>
+        <button type="submit" className="primary" disabled={!canSubmit}>
           {pending
             ? "Opening…"
             : selected?.managed && !selected.reattach

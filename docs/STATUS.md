@@ -1,5 +1,13 @@
 # Status
 
+## Codex resume ownership
+
+Resume session keeps conversations visible when Codex reports an active owner or the Windows
+writer-lock check confirms one. The picker explains why the chat is unavailable, and Refresh list
+rechecks it after release. A competing owner discovered during resume returns an ownership
+conflict and leaves the dashboard clear of failed placeholder records for that conflict. The
+native-session inventory sends the unavailable rows only to clients that request them.
+
 ## Simpler settings
 
 Settings opens with color scheme and reduced motion controls. Reset appearance restores the
