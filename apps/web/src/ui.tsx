@@ -4,6 +4,7 @@ import type {
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
+import { nativeSessionBusyCode } from "@remote-agent-console/contracts";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   readSessionPreferences,
@@ -179,7 +180,7 @@ export function App() {
   }
 
   async function launch(input: LaunchRequest) {
-    if (submitting.current || !hostOnline) return;
+    if (submitting.current || !hostOnline) return undefined;
     submitting.current = true;
     setCreatePending(true);
     setError("");
@@ -223,13 +224,21 @@ export function App() {
         if (receiptKey) saveText(receiptKey, "");
         message = errorMessage(reason, "Could not open session");
       }
-      if (stillOpen()) setError(message);
-      else setLaunchFeedback(message);
+      if (stillOpen()) {
+        if (
+          input.nativeSessionId &&
+          reason instanceof HostApiError &&
+          reason.code === nativeSessionBusyCode
+        )
+          return nativeSessionBusyCode;
+        setError(message);
+      } else setLaunchFeedback(message);
     } finally {
       submitting.current = false;
       launchOverlay.current = null;
       setCreatePending(false);
     }
+    return undefined;
   }
 
   if (pairingRequired) return <PairingPage theme={theme} />;
@@ -268,7 +277,7 @@ export function App() {
           pending={createPending}
           onClose={closeOverlay}
           onOpen={openSession}
-          onLaunch={(input) => void launch(input)}
+          onLaunch={launch}
         />
       )
     );

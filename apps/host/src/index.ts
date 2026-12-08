@@ -29,6 +29,8 @@ import {
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
   healthResponseSchema,
+  nativeResumeAvailabilityHeader,
+  nativeSessionBusyCode,
   nativeSessionSummarySchema,
   permissionAcceptedResponseSchema,
   permissionResponseRequestSchema,
@@ -51,7 +53,7 @@ import {
 } from "./auth/device-auth.js";
 import { canReadCloud, createCloudSessions } from "./cloud-sessions.js";
 import { CloudError, type CommandCloud } from "./command-cloud.js";
-import type { RuntimeEvent, RuntimeSupervisorPort } from "./ports.js";
+import { NativeSessionBusyError, type RuntimeEvent, type RuntimeSupervisorPort } from "./ports.js";
 import { RuntimeCapacityError } from "./runtime-supervisor.js";
 import {
   type HostProject,
@@ -641,7 +643,13 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         ) {
           return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
         }
-        return reply.send({ sessions: nativeSessionSummarySchema.array().parse(sessions) });
+        const visible =
+          request.headers[nativeResumeAvailabilityHeader] === "1"
+            ? sessions
+            : sessions.filter((session) => !session.unavailableReason);
+        return reply
+          .header("vary", nativeResumeAvailabilityHeader)
+          .send({ sessions: nativeSessionSummarySchema.array().parse(visible) });
       } catch {
         return reply
           .code(502)
@@ -942,14 +950,24 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         }),
         runtimeSession: null,
       };
-      if (retained) {
-        append(sessionId, { eventType: "session.status_changed", payload: { status: "creating" } });
-      } else {
+      const registerSession = () => {
         store.sessions.set(sessionId, stored);
         append(sessionId, {
           eventType: "session.created",
           payload: { projectId: project.id, runtimeId: runtime.id },
         });
+      };
+      const recordFailedAttachment = () => {
+        if (!store.sessions.has(sessionId)) registerSession();
+        append(sessionId, {
+          eventType: "session.status_changed",
+          payload: { status: retained ? "disconnected" : "failed" },
+        });
+      };
+      if (retained) {
+        append(sessionId, { eventType: "session.status_changed", payload: { status: "creating" } });
+      } else if (!localNativeId) {
+        registerSession();
       }
       let result: IdempotencyResult;
       const token = Symbol();
@@ -996,10 +1014,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           attachmentTokens.delete(stored);
           await attachment.close?.();
           if (!isAuthorized(request)) {
-            append(sessionId, {
-              eventType: "session.status_changed",
-              payload: { status: retained ? "disconnected" : "failed" },
-            });
+            recordFailedAttachment();
             return {
               fingerprint,
               statusCode: 401,
@@ -1009,6 +1024,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           throw new Error("Runtime did not confirm the selected native conversation");
         }
         stored.runtimeSession = attachment;
+        if (localNativeId && !retained) registerSession();
         configurationGenerations.delete(stored);
         delete stored.modeRevisionRequired;
         if (retained) reattachedSessions.add(stored);
@@ -1027,23 +1043,30 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         };
       } catch (error) {
         attachmentTokens.delete(stored);
-        const status = retained ? "disconnected" : "failed";
-        append(sessionId, { eventType: "session.status_changed", payload: { status } });
-        result =
-          error instanceof RuntimeCapacityError
-            ? {
-                fingerprint,
-                statusCode: 503,
-                body: emptyError(
-                  "runtime_capacity",
-                  "Disconnect an idle session before opening another",
-                ),
-              }
-            : {
-                fingerprint,
-                statusCode: 502,
-                body: emptyError("runtime_error", "Runtime could not create a session"),
-              };
+        const busy = localNativeId && error instanceof NativeSessionBusyError;
+        if (!busy || retained) recordFailedAttachment();
+        if (busy) {
+          result = {
+            fingerprint,
+            statusCode: 409,
+            body: emptyError(nativeSessionBusyCode, "Open in another Codex app."),
+          };
+        } else if (error instanceof RuntimeCapacityError) {
+          result = {
+            fingerprint,
+            statusCode: 503,
+            body: emptyError(
+              "runtime_capacity",
+              "Disconnect an idle session before opening another",
+            ),
+          };
+        } else {
+          result = {
+            fingerprint,
+            statusCode: 502,
+            body: emptyError("runtime_error", "Runtime could not create a session"),
+          };
+        }
       }
       store.saveIdempotency(key, result);
       return result;

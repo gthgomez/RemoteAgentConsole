@@ -19,6 +19,8 @@ import type {
   RuntimeSession,
 } from "@remote-agent-console/runtime-core";
 import { CodexRpc, type RpcFrame } from "./codex-rpc.js";
+import { lockedCodexThreads } from "./codex-thread-locks.js";
+import { NativeSessionBusyError } from "./ports.js";
 import type { Launch } from "./runtime-launch.js";
 
 export const codexCapabilities: RuntimeCapabilities = {
@@ -154,8 +156,8 @@ export function createCodexAdapter(
     if (!cwd || !isAbsolute(cwd)) throw new Error("Project is not allowlisted");
     const rpc = new CodexRpc(launch, cwd, env);
     try {
-      await rpc.initialize();
-      return { rpc, cwd };
+      const initialized = await rpc.initialize();
+      return { rpc, cwd, codexHome: initialized?.codexHome };
     } catch (error) {
       await rpc.close();
       throw error;
@@ -166,23 +168,33 @@ export function createCodexAdapter(
     id: "codex",
     displayName: "Codex",
     async listSessions({ projectId }): Promise<NativeSessionSummary[]> {
-      const { rpc, cwd } = await connect(projectId);
+      const { rpc, cwd, codexHome } = await connect(projectId);
       try {
         const { data } = await rpc.request<{ data: Thread[] }>("thread/list", { cwd, limit: 50 });
         const sessions = await Promise.all(
           data.map(async (thread) => {
-            if (thread.status?.type === "active" || !(await matchesProject(thread.cwd, cwd)))
-              return;
+            if (!(await matchesProject(thread.cwd, cwd))) return;
             const updated = new Date(thread.updatedAt * 1000);
             if (Number.isNaN(updated.valueOf())) return;
             return {
               id: thread.id,
               title: (thread.name || thread.preview || "Codex thread").slice(0, 200),
               updatedAt: updated.toISOString(),
+              ...(thread.status?.type === "active" && {
+                unavailableReason: "active_writer" as const,
+              }),
             };
           }),
         );
-        return sessions.filter((session) => session !== undefined);
+        const matching = sessions.filter((session) => session !== undefined);
+        const locked = await lockedCodexThreads(
+          codexHome,
+          matching.filter((session) => !session.unavailableReason).map(({ id }) => id),
+          env,
+        );
+        return matching.map((session) =>
+          locked.has(session.id) ? { ...session, unavailableReason: "active_writer" } : session,
+        );
       } finally {
         await rpc.close();
       }
@@ -209,9 +221,10 @@ export function createCodexAdapter(
             threadId: nativeSessionId,
             includeTurns: false,
           });
-          if (existing.status?.type === "active" || !(await matchesProject(existing.cwd, cwd))) {
+          if (!(await matchesProject(existing.cwd, cwd))) {
             throw new Error("Codex thread is not available for this project");
           }
+          if (existing.status?.type === "active") throw new NativeSessionBusyError();
           const resumed = await rpc.request<ThreadResult>("thread/resume", {
             ...security,
             threadId: nativeSessionId,

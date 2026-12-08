@@ -255,12 +255,18 @@
 }
 
 .qp-choice[aria-pressed="true"],
-.qp-conversation:has(input:checked) {
+.qp-conversation:has(input:checked:not(:disabled)) {
   background: color-mix(in srgb, var(--accent) 13%, transparent);
 }
 
 .qp-conversation {
   justify-content: flex-start;
+}
+
+.qp-conversation[data-unavailable] {
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
 }
 
 .qp-conversation input {

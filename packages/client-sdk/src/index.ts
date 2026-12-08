@@ -18,6 +18,7 @@ import {
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
   type NativeSessionSummary,
+  nativeResumeAvailabilityHeader,
   nativeSessionSummarySchema,
   type ProjectSummary,
   type PromptRequest,
@@ -121,7 +122,7 @@ export class HostClient {
         encodeURIComponent(runtimeId) +
         "/native-sessions?projectId=" +
         encodeURIComponent(projectId),
-      signal ? { signal } : {},
+      { headers: { [nativeResumeAvailabilityHeader]: "1" }, ...(signal && { signal }) },
     );
     return nativeSessionSummarySchema.array().parse(value.sessions);
   }
