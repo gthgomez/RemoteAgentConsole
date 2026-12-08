@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { createFakeRuntimeSupervisor } from "../src/fake-runtime.js";
 import { createHostApp } from "../src/index.js";
-import type { RuntimeSupervisorPort } from "../src/ports.js";
+import type { RuntimeEvent, RuntimeSupervisorPort } from "../src/ports.js";
 import { SQLiteHostStore } from "../src/store.js";
 
 const directories: string[] = [];
@@ -21,6 +22,74 @@ afterEach(() => {
 });
 
 describe("SQLiteHostStore", () => {
+  it("retains usage after its replay event is pruned and keeps old snapshots compatible", async () => {
+    const filename = databasePath();
+    const projects = [{ id: "demo", displayName: "Demo", path: process.cwd() }];
+    const fake = createFakeRuntimeSupervisor({ projects });
+    let observe: ((event: RuntimeEvent) => void) | undefined;
+    const supervisor: RuntimeSupervisorPort = {
+      ...fake,
+      async createSession(input) {
+        observe = input.onEvent;
+        return fake.createSession(input);
+      },
+    };
+    const store = new SQLiteHostStore({ filename, maxEventsPerSession: 2 });
+    const app = createHostApp({ store, projects, supervisor, machineId: "usage-host" });
+    let id: string;
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "usage-create", projectId: "demo", runtimeId: "fake" },
+      });
+      expect(created.statusCode).toBe(201);
+      id = created.json().session.id;
+      const context = { used: 80, size: 100, quality: "observed" as const };
+      observe?.({ eventType: "usage.updated", payload: { context } });
+      const path = `/api/v1/sessions/${id}/snapshot`;
+      expect(
+        (await app.inject({ url: path, headers: { "x-fieldwork-usage": "1" } })).json().snapshot
+          .usage,
+      ).toMatchObject({ context });
+      expect((await app.inject(path)).json().snapshot).not.toHaveProperty("usage");
+      observe?.({ eventType: "session.status_changed", payload: { status: "idle" } });
+      observe?.({ eventType: "session.status_changed", payload: { status: "idle" } });
+      expect(store.events.get(id)?.some((event) => event.eventType === "usage.updated")).toBe(
+        false,
+      );
+    } finally {
+      await app.close();
+    }
+
+    const oldReader = new Database(filename, { readonly: true });
+    try {
+      const row = oldReader.prepare("SELECT summary_json FROM sessions WHERE id = ?").get(id) as {
+        summary_json: string;
+      };
+      expect(JSON.parse(row.summary_json)).not.toHaveProperty("usage");
+    } finally {
+      oldReader.close();
+    }
+
+    const reopened = createHostApp({
+      store: new SQLiteHostStore({ filename, maxEventsPerSession: 2 }),
+      projects,
+      supervisor: createFakeRuntimeSupervisor({ projects }),
+      machineId: "usage-host",
+    });
+    try {
+      const response = await reopened.inject({
+        url: `/api/v1/sessions/${id}/snapshot`,
+        headers: { "x-fieldwork-usage": "1" },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().snapshot.usage.context.used).toBe(80);
+    } finally {
+      await reopened.close();
+    }
+  });
+
   it("retains only the configured replay window for completed sessions", () => {
     const store = new SQLiteHostStore({ filename: databasePath(), maxEventsPerSession: 2 });
     store.sessions.set("session-1", {

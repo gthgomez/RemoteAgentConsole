@@ -6,6 +6,7 @@ import {
   cloudRepositorySchema,
   cloudSessionSchema,
 } from "./cloud.js";
+import { usageUpdateSchema } from "./usage.js";
 
 export * from "./attachments.js";
 export * from "./cloud.js";
@@ -557,6 +558,7 @@ export const turnFailedPayloadSchema = z.object({ turnId: nonEmpty, message: non
 export const sessionErrorPayloadSchema = z.object({ message: nonEmpty }).strict();
 
 export const eventTypeSchema = z.enum([
+  "usage.updated",
   "session.created",
   "session.status_changed",
   "cloud.updated",
@@ -573,6 +575,7 @@ export const eventTypeSchema = z.enum([
 ]);
 export type EventType = z.infer<typeof eventTypeSchema>;
 const eventPayloadSchemas = {
+  "usage.updated": usageUpdateSchema,
   "session.created": sessionCreatedPayloadSchema,
   "session.status_changed": sessionStatusPayloadSchema,
   "cloud.updated": cloudUpdatedPayloadSchema,
@@ -594,7 +597,17 @@ const commonEventFields = {
   sessionId: nonEmpty,
   timestamp: z.iso.datetime(),
 };
+
+export * from "./usage.js";
+
 export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
+  z
+    .object({
+      ...commonEventFields,
+      eventType: z.literal("usage.updated"),
+      payload: usageUpdateSchema,
+    })
+    .strict(),
   z
     .object({
       ...commonEventFields,

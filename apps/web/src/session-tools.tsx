@@ -350,7 +350,14 @@ export function SessionTools({
     );
   }, [modelLabel, effortLabel, controls?.modelEffortState, onModel]);
 
-  const commands = controls?.commands ?? [];
+  const commands = [
+    { name: "usage", description: "Inspect Fieldwork usage" },
+    { name: "context", description: "Inspect current context" },
+    { name: "limits", description: "Inspect account limits" },
+    ...(controls?.commands ?? []).filter(
+      ({ name }) => !["usage", "context", "limits"].includes(name),
+    ),
+  ];
   const prefix = /^\/([^\s]*)$/.exec(draft)?.[1];
   const inline =
     prefix === undefined ? [] : commands.filter(({ name }) => name.startsWith(prefix)).slice(0, 5);

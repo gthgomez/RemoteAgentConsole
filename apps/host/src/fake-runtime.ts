@@ -72,6 +72,8 @@ export function createFakeRuntimeSupervisor(
       const runtimePermissionIds = new Map<string, string>();
       const toHostEvent = (event: AcpRuntimeEvent): RuntimeEvent => {
         switch (event.type) {
+          case "usage.updated":
+            return { eventType: "usage.updated", payload: event.usage };
           case "message.user":
           case "message.delta":
             return {

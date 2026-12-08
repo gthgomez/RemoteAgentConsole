@@ -12,7 +12,8 @@ import {
   WorkspaceIcon,
 } from "./adaptive-navigation";
 import { type AppearanceSettings, presentation } from "./appearance";
-import { formatDate, RuntimeMark } from "./workspace";
+import { UsageMonitor } from "./usage-monitor";
+import { client, formatDate, RuntimeMark } from "./workspace";
 import "./dashboard.css";
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
@@ -168,6 +169,7 @@ export function Dashboard({
           <h1>Fieldwork</h1>
         </div>
         <div className="quiet-dashboard-connection">
+          <UsageMonitor client={client} connected={hostOnline} />
           <span className="quiet-host" data-live={hostOnline} role="status">
             <strong>{hostname}</strong>
             <span>{hostOnline ? "Host online" : "Host unavailable"}</span>

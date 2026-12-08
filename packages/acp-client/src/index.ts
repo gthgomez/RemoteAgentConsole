@@ -6,10 +6,14 @@ import { pathToFileURL } from "node:url";
 import * as acp from "@agentclientprotocol/sdk";
 import {
   type NativeSessionSummary,
+  nativeTokens,
   type RuntimeCapabilities,
   type SessionControls,
   sessionControlsSchema,
   type ToolDetails,
+  type UsageUpdate,
+  usageObject,
+  usageUpdateSchema,
 } from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
@@ -205,6 +209,7 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
       let promptActive = false;
       let loadingHistory = false;
       const history: RuntimeEvent[] = [];
+      const initialUsage = new Map<string, UsageUpdate>();
       const historyLimit = 10_000;
       let historyCursor = 0;
       let historyTurn = "";
@@ -273,7 +278,33 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
             advertised.set(params.sessionId, commands);
           return;
         }
+        const usage = usageObject(update);
+        if (usage.sessionUpdate === "usage_update") {
+          const parsed = usageUpdateSchema.safeParse({
+            context: { used: usage.used, size: usage.size ?? undefined, quality: "observed" },
+            cost: usage.cost ?? undefined,
+          });
+          if (!parsed.success) return;
+          if (session && params.sessionId === sessionId) {
+            emit({ type: "usage.updated", usage: parsed.data });
+          } else if (
+            !session &&
+            (!sessionId || sessionId === params.sessionId) &&
+            (initialUsage.size < 8 || initialUsage.has(params.sessionId))
+          ) {
+            initialUsage.set(params.sessionId, parsed.data);
+          }
+          return;
+        }
         if (params.sessionId !== sessionId) return;
+        if (
+          !loadingHistory &&
+          !usageObject(usage._meta)["opencode/child-session"] &&
+          usage.sessionUpdate === "session_info_update" &&
+          usageObject(usageObject(usage._meta)["opencode/compaction"]).status === "completed"
+        ) {
+          emit({ type: "usage.updated", usage: { compacted: true } });
+        }
         if (update.sessionUpdate === "current_mode_update" && modes) {
           modes = { ...modes, currentModeId: update.currentModeId };
           modeRevision += 1;
@@ -285,6 +316,8 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
           const oldEffort = selector(config, "effort")?.current;
           config = update.configOptions;
           if (selector(config, "mode")?.current !== oldMode) modeRevision += 1;
+          if (selector(config, "model")?.current !== oldModel)
+            emit({ type: "usage.updated", usage: { context: null } });
           if (
             selector(config, "model")?.current !== oldModel ||
             selector(config, "effort")?.current !== oldEffort
@@ -517,6 +550,9 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               if (ended) return false;
               if (config === before) {
                 config = result.configOptions;
+                if (selector(config, "model")?.current !== selector(before, "model")?.current) {
+                  emit({ type: "usage.updated", usage: { context: null } });
+                }
                 if (selector(config, "mode")?.current !== selector(before, "mode")?.current)
                   modeRevision += 1;
               }
@@ -533,6 +569,9 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
             await waitForSetting(pending, accept);
           }
 
+          const initial = initialUsage.get(created.sessionId);
+          initialUsage.clear();
+          if (initial) keepHistory({ type: "usage.updated", usage: initial });
           const sessionCapabilities = { ...capabilities, modes: Boolean(controls().mode) };
           session = {
             id: created.sessionId,
@@ -683,6 +722,12 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
                 })
                 .then((result) => {
                   promptActive = false;
+                  const tokens = nativeTokens(usageObject(result).usage);
+                  if (tokens)
+                    emit({
+                      type: "usage.updated",
+                      usage: { latest: { id: currentTurnId, scope: "turn", tokens } },
+                    });
                   if (result.stopReason === "end_turn" || result.stopReason === "max_tokens") {
                     emit({ type: "turn.completed", turnId: currentTurnId });
                   } else if (result.stopReason === "cancelled") {

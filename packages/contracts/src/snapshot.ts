@@ -8,6 +8,7 @@ import {
   type sessionStatusSchema,
   toolDetailsSchema,
 } from "./index.js";
+import { applyUsage, type SessionUsage, sessionUsageSchema } from "./usage.js";
 
 const toolStatusSchema = z.enum(["pending", "running", "completed", "failed"]);
 
@@ -98,6 +99,7 @@ export const conversationSnapshotDataSchema = z
     outcome: z.enum(["complete", "error", "interrupted"]).optional(),
     announcement: z.string(),
     lastEventAt: z.string().optional(),
+    usage: sessionUsageSchema.optional(),
     cloudHistorySequence: z.number().int().nonnegative(),
   })
   .strict();
@@ -150,6 +152,7 @@ type MutableConversation = {
   outcome: "complete" | "error" | "interrupted" | undefined;
   announcement: string;
   lastEventAt?: string;
+  usage?: SessionUsage;
   cloudHistorySequence: number;
 };
 
@@ -193,6 +196,9 @@ function applyMutableEvent(state: MutableConversation, event: EventEnvelope): vo
   }
 
   switch (event.eventType) {
+    case "usage.updated":
+      state.usage = applyUsage(state.usage, event.payload, event.timestamp);
+      break;
     case "cloud.updated": {
       if (!state.session?.cloud) return;
       const { cloud, status, activeTurnId, nativeSessionId, settledTurn } = event.payload;
@@ -455,6 +461,7 @@ export function reduceSessionSnapshot(
       ...(state.outcome && { outcome: state.outcome }),
       announcement: state.announcement,
       ...(state.lastEventAt && { lastEventAt: state.lastEventAt }),
+      ...(state.usage && { usage: state.usage }),
       cloudHistorySequence: state.cloudHistorySequence,
     },
   };

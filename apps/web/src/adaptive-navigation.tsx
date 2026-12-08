@@ -67,11 +67,13 @@ export function WorkspaceSheet({
   title,
   className,
   onClose,
+  onNativeClose,
   children,
 }: {
   title: string;
   className: string;
   onClose(): void;
+  onNativeClose?(): void;
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -90,6 +92,9 @@ export function WorkspaceSheet({
       ref={dialog}
       aria-label={title}
       className={className}
+      onClose={(event) => {
+        if (!event.currentTarget.open) onNativeClose?.();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         onClose();

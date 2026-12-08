@@ -80,7 +80,7 @@ export class CodexRpc {
     });
   }
 
-  request<T>(method: string, params: unknown): Promise<T> {
+  request<T>(method: string, params: unknown, fatalTimeout = true): Promise<T> {
     if (this.pending.size >= requestLimit) return Promise.reject(new Error("Codex is busy"));
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
@@ -105,10 +105,13 @@ export class CodexRpc {
           reject(new Error(`Codex did not complete ${method}`));
         } else resolve(response.result as T);
       };
-      const timer = setTimeout(() => {
-        settle();
-        this.stop();
-      }, 30_000);
+      const timer = setTimeout(
+        () => {
+          settle();
+          if (fatalTimeout) this.stop();
+        },
+        fatalTimeout ? 30_000 : 8_000,
+      );
       this.pending.set(id, settle);
       void this.write({ id, method, params }).catch(() => this.stop());
     });
