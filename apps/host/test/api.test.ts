@@ -136,6 +136,39 @@ describe("host API", () => {
     }
   });
 
+  it("releases a native attachment if its first durable event fails", async () => {
+    const { app, supervisor, store } = harness();
+    const attach = supervisor.createSession;
+    const close = vi.fn(async () => {});
+    supervisor.createSession = async (input) => ({
+      ...(await attach(input)),
+      nativeSessionId: "native-thread",
+      close,
+    });
+    vi.spyOn(store, "appendEvent").mockImplementationOnce(() => {
+      throw new Error("Fixture could not write session.created");
+    });
+    try {
+      const attempt = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: {
+          projectId: project.id,
+          runtimeId: "fake",
+          nativeSessionId: "native-thread",
+          requestId: "native-write-failure",
+        },
+      });
+      expect(attempt.statusCode).toBe(502);
+      expect(close).toHaveBeenCalledOnce();
+      expect([...store.sessions.values()]).toMatchObject([
+        { summary: { status: "failed" }, runtimeSession: null },
+      ]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("blocks new work during a planned drain and permits an accepted turn to finish", async () => {
     const admission = { draining: false, activationHold: false, isQuiescent: () => false };
     const { app, calls, emitRuntimeEvent } = harness(undefined, admission);

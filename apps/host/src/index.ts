@@ -53,7 +53,12 @@ import {
 } from "./auth/device-auth.js";
 import { canReadCloud, createCloudSessions } from "./cloud-sessions.js";
 import { CloudError, type CommandCloud } from "./command-cloud.js";
-import { NativeSessionBusyError, type RuntimeEvent, type RuntimeSupervisorPort } from "./ports.js";
+import {
+  NativeSessionBusyError,
+  type RuntimeEvent,
+  type RuntimeSessionPort,
+  type RuntimeSupervisorPort,
+} from "./ports.js";
 import { RuntimeCapacityError } from "./runtime-supervisor.js";
 import {
   type HostProject,
@@ -952,10 +957,15 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       };
       const registerSession = () => {
         store.sessions.set(sessionId, stored);
-        append(sessionId, {
-          eventType: "session.created",
-          payload: { projectId: project.id, runtimeId: runtime.id },
-        });
+        try {
+          append(sessionId, {
+            eventType: "session.created",
+            payload: { projectId: project.id, runtimeId: runtime.id },
+          });
+        } catch (error) {
+          store.sessions.delete(sessionId);
+          throw error;
+        }
       };
       const recordFailedAttachment = () => {
         if (!store.sessions.has(sessionId)) registerSession();
@@ -970,6 +980,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         registerSession();
       }
       let result: IdempotencyResult;
+      let attachment: RuntimeSessionPort | undefined;
       const token = Symbol();
       attachmentTokens.set(stored, token);
       const openingEvents: RuntimeEvent[] = [];
@@ -980,7 +991,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           ? ({ ...defaultCodexExecution, sandbox: "read-only", approvalPolicy: "never" } as const)
           : undefined);
       try {
-        const attachment = await options.supervisor.createSession({
+        attachment = await options.supervisor.createSession({
           sessionId,
           projectId: project.id,
           projectPath: project.path,
@@ -1012,7 +1023,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           openingEvents.some(({ eventType }) => eventType === "session.error")
         ) {
           attachmentTokens.delete(stored);
-          await attachment.close?.();
+          const rejected = attachment;
+          attachment = undefined;
+          await rejected.close?.();
           if (!isAuthorized(request)) {
             recordFailedAttachment();
             return {
@@ -1023,8 +1036,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           }
           throw new Error("Runtime did not confirm the selected native conversation");
         }
-        stored.runtimeSession = attachment;
         if (localNativeId && !retained) registerSession();
+        stored.runtimeSession = attachment;
         configurationGenerations.delete(stored);
         delete stored.modeRevisionRequired;
         if (retained) reattachedSessions.add(stored);
@@ -1043,6 +1056,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         };
       } catch (error) {
         attachmentTokens.delete(stored);
+        stored.runtimeSession = null;
+        await attachment?.close?.().catch(() => {
+          app.log.warn("Could not close the failed session attachment");
+        });
         const busy = localNativeId && error instanceof NativeSessionBusyError;
         if (!busy || retained) recordFailedAttachment();
         if (busy) {
