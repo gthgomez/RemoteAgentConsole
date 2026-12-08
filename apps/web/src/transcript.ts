@@ -1,4 +1,8 @@
-import type { EventEnvelope, SessionSummary } from "@remote-agent-console/client-sdk";
+import type {
+  EventEnvelope,
+  SessionSnapshot,
+  SessionSummary,
+} from "@remote-agent-console/client-sdk";
 import type { ToolDetails } from "@remote-agent-console/contracts";
 
 type Permission = Extract<EventEnvelope, { eventType: "permission.requested" }>["payload"];
@@ -76,6 +80,42 @@ export function emptyConversation(session?: SessionSummary): Conversation {
   };
 }
 
+export function conversationFromSnapshot(snapshotData: SessionSnapshot): Conversation {
+  const snap = snapshotData.snapshot;
+  return {
+    session: snap.session ?? snapshotData.session,
+    activity: snap.activity as Activity[],
+    permissions: snap.permissions as ActivePermission[],
+    auditPermissions: snap.auditPermissions as AuditPermission[],
+    work: snap.work
+      ? {
+          turnId: snap.work.turnId,
+          ...(snap.work.startedAt && { startedAt: snap.work.startedAt }),
+          streaming: snap.work.streaming,
+          runningTools: new Set(snap.work.runningTools),
+        }
+      : undefined,
+    finishedTurns: new Set(snap.finishedTurns),
+    outcome: snap.outcome,
+    announcement: snap.announcement,
+    ...(snap.lastEventAt && { lastEventAt: snap.lastEventAt }),
+  };
+}
+
+export function applyEventsBatch(
+  previous: Conversation,
+  events: readonly EventEnvelope[],
+): Conversation {
+  if (events.length === 0) return previous;
+  const [first] = events;
+  if (events.length === 1 && first) return applyEvent(previous, first);
+  let current = previous;
+  for (const event of events) {
+    current = applyEvent(current, event);
+  }
+  return current;
+}
+
 function newWork(turnId: string, startedAt?: string): Work {
   return { turnId, ...(startedAt && { startedAt }), streaming: false, runningTools: new Set() };
 }
@@ -95,21 +135,25 @@ function addText(
   event: Extract<EventEnvelope, { eventType: "message.user" | "message.delta" }>,
 ): Conversation {
   const { turnId, text, messageId } = event.payload;
-  if (!text) return state;
+  const attachments = event.eventType === "message.user" ? event.payload.attachments : undefined;
+  if (!text && (!attachments || attachments.length === 0)) return state;
   const kind = event.eventType === "message.user" ? "prompt" : "message";
   const last = state.activity.at(-1);
   const item: Activity = {
     kind,
     id: event.eventId,
     turnId,
-    text,
+    text: text || attachments?.map((a) => a.displayName).join(", ") || "",
     timestamp: event.timestamp,
     ...(messageId && { messageId }),
   };
   // Only adjacent chunks of the same message can share a row. A tool starts
   // its own row, even when the assistant continues speaking in the same turn.
   const activity =
-    last?.kind === kind && last.turnId === turnId && last.messageId === messageId
+    !attachments?.length &&
+    last?.kind === kind &&
+    last.turnId === turnId &&
+    last.messageId === messageId
       ? [...state.activity.slice(0, -1), { ...last, text: last.text + text }]
       : [...state.activity, item];
   const work =

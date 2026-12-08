@@ -117,11 +117,11 @@ export async function createRuntimeSessionPort(
         return runtimeSession.setControl(input);
       },
     }),
-    async prompt(turnId, text) {
+    async prompt(turnId, text, attachments) {
       if (closed) throw new Error("Runtime session is closed");
       hostTurnId = turnId;
       try {
-        await runtimeSession.prompt(text);
+        await runtimeSession.prompt(text, attachments);
       } catch (error) {
         if (hostTurnId === turnId) hostTurnId = null;
         throw error;

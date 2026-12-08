@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { cloudCreateSchema, cloudSessionSchema } from "./cloud.js";
+import { attachmentLimits, attachmentSummarySchema } from "./attachments.js";
+import { cloudCreateSchema, cloudRepositorySchema, cloudSessionSchema } from "./cloud.js";
 
+export * from "./attachments.js";
 export * from "./cloud.js";
 
 const nonEmpty = z.string().trim().min(1);
@@ -182,10 +184,20 @@ export type ChangeSessionControl = z.infer<typeof changeSessionControlSchema>;
 export const promptRequestSchema = z
   .object({
     requestId: nonEmpty,
-    text: nonEmpty,
+    text: z.string(),
+    attachmentIds: z.array(z.uuid()).max(attachmentLimits.maxPerTurn).optional(),
     reconcileOnly: z.literal(true).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.text.trim().length === 0 && (!data.attachmentIds || data.attachmentIds.length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Prompt text or at least one attachment is required",
+        path: ["text"],
+      });
+    }
+  });
 export type PromptRequest = z.infer<typeof promptRequestSchema>;
 export const cancelTurnRequestSchema = z.object({ requestId: nonEmpty, turnId: nonEmpty }).strict();
 export type CancelTurnRequest = z.infer<typeof cancelTurnRequestSchema>;
@@ -260,8 +272,75 @@ export type UpdateStatus = z.infer<typeof updateStatusSchema>;
 
 export const healthResponseSchema = z.object({ status: z.literal("ok") }).strict();
 
-export const projectSummarySchema = z.object({ id: nonEmpty, displayName: nonEmpty }).strict();
+export const projectSummarySchema = z
+  .object({
+    id: nonEmpty,
+    displayName: nonEmpty,
+    archived: z.boolean().optional(),
+    cloudRepository: cloudRepositorySchema.optional(),
+    cloudGranted: z.boolean().optional(),
+    readiness: z.enum(["ready", "missing", "invalid"]).optional(),
+  })
+  .strict();
 export type ProjectSummary = z.infer<typeof projectSummarySchema>;
+
+export const discoveredProjectSchema = z
+  .object({
+    suggestedId: nonEmpty,
+    displayName: nonEmpty,
+    relativePath: z.string(),
+    path: nonEmpty,
+    gitOrigin: cloudRepositorySchema.optional(),
+    alreadyRegistered: z.boolean(),
+  })
+  .strict();
+export type DiscoveredProject = z.infer<typeof discoveredProjectSchema>;
+
+export const projectRegistryResponseSchema = z
+  .object({
+    revision: nonEmpty,
+    ownerRoots: z.array(nonEmpty),
+    projects: z.array(projectSummarySchema),
+  })
+  .strict();
+export type ProjectRegistryResponse = z.infer<typeof projectRegistryResponseSchema>;
+
+export const discoverProjectsResponseSchema = z
+  .object({
+    roots: z.array(nonEmpty),
+    candidates: z.array(discoveredProjectSchema),
+  })
+  .strict();
+export type DiscoverProjectsResponse = z.infer<typeof discoverProjectsResponseSchema>;
+
+export const registerProjectRequestSchema = z
+  .object({
+    id: nonEmpty.max(64).optional(),
+    displayName: nonEmpty.max(120),
+    path: nonEmpty,
+    cloudRepository: cloudRepositorySchema.optional(),
+    expectedRevision: nonEmpty.optional(),
+  })
+  .strict();
+export type RegisterProjectRequest = z.infer<typeof registerProjectRequestSchema>;
+
+export const updateProjectRequestSchema = z
+  .object({
+    displayName: nonEmpty.max(120).optional(),
+    archived: z.boolean().optional(),
+    expectedRevision: nonEmpty.optional(),
+  })
+  .strict();
+export type UpdateProjectRequest = z.infer<typeof updateProjectRequestSchema>;
+
+export const cloudGrantRequestSchema = z
+  .object({
+    enabled: z.boolean(),
+    repository: cloudRepositorySchema.optional(),
+    expectedRevision: nonEmpty.optional(),
+  })
+  .strict();
+export type CloudGrantRequest = z.infer<typeof cloudGrantRequestSchema>;
 
 export const runtimeCapabilitiesSchema = z
   .object({
@@ -397,6 +476,14 @@ export const turnStartedPayloadSchema = z.object({ turnId: nonEmpty }).strict();
 export const messageDeltaPayloadSchema = z
   .object({ turnId: nonEmpty, text: z.string(), messageId: nonEmpty.max(200).optional() })
   .strict();
+export const messageUserPayloadSchema = z
+  .object({
+    turnId: nonEmpty,
+    text: z.string(),
+    messageId: nonEmpty.max(200).optional(),
+    attachments: z.array(attachmentSummarySchema).optional(),
+  })
+  .strict();
 export const activityPresentationHeader = "x-rac-activity";
 export const eventReplayThroughHeader = "x-rac-replay-through";
 export const eventHeartbeatHeader = "x-rac-heartbeat-ms";
@@ -465,7 +552,7 @@ const eventPayloadSchemas = {
   "cloud.updated": cloudUpdatedPayloadSchema,
   "turn.started": turnStartedPayloadSchema,
   "message.delta": messageDeltaPayloadSchema,
-  "message.user": messageDeltaPayloadSchema,
+  "message.user": messageUserPayloadSchema,
   "tool.updated": toolUpdatedPayloadSchema,
   "permission.requested": permissionRequestedPayloadSchema,
   "permission.resolved": permissionResolvedPayloadSchema,
@@ -521,7 +608,7 @@ export const eventEnvelopeSchema = z.discriminatedUnion("eventType", [
     .object({
       ...commonEventFields,
       eventType: z.literal("message.user"),
-      payload: messageDeltaPayloadSchema,
+      payload: messageUserPayloadSchema,
     })
     .strict(),
   z
@@ -593,4 +680,5 @@ export const apiErrorSchema = z
   .strict();
 export type ApiError = z.infer<typeof apiErrorSchema>;
 
+export * from "./snapshot.js";
 export { eventPayloadSchemas };

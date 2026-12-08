@@ -27,6 +27,7 @@ const profiles: Record<string, MotionProfile> = {
   codex: { glyph: "ring", shimmer: true },
   "command-code": { glyph: "cursor", shimmer: true },
   opencode: { glyph: "blocks", shimmer: false, spinner: "block-soft-slide" },
+  antigravity: { glyph: "ring", shimmer: true },
 };
 
 export function activityMotion(

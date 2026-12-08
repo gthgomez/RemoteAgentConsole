@@ -6,6 +6,8 @@ import type {
   RuntimeSummary,
   SessionControls,
 } from "@remote-agent-console/contracts";
+import type { RuntimePromptAttachment } from "@remote-agent-console/runtime-core";
+import type { HostProject } from "./store.js";
 
 /** Runtime-neutral event input emitted by the injected session adapter. */
 export type RuntimeEvent = EventEnvelope extends infer E
@@ -21,7 +23,11 @@ export interface RuntimeSessionPort {
   close?(): Promise<void>;
   getControls?(): SessionControls | Promise<SessionControls>;
   setControl?(input: ChangeSessionControl): Promise<SessionControls>;
-  prompt(turnId: string, text: string): Promise<void>;
+  prompt(
+    turnId: string,
+    text: string,
+    attachments?: readonly RuntimePromptAttachment[],
+  ): Promise<void>;
   cancel(turnId: string): Promise<void>;
   /** A successful response is reported through the session's onEvent callback. */
   respondPermission(permissionId: string, optionId: string): Promise<void>;
@@ -30,6 +36,7 @@ export interface RuntimeSessionPort {
 /** Narrow seam for a runtime-core adapter; ACP details stay behind this port. */
 export interface RuntimeSupervisorPort {
   runtimes(): readonly RuntimeSummary[] | Promise<readonly RuntimeSummary[]>;
+  updateProjects?(projects: readonly HostProject[]): void;
   close?(): Promise<void>;
   listNativeSessions?(input: {
     projectId: string;

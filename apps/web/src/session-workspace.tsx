@@ -1,4 +1,7 @@
 import type {
+  ArtifactSummary,
+  AttachmentSummary,
+  EventEnvelope,
   ProjectSummary,
   RuntimeSummary,
   SessionSummary,
@@ -30,10 +33,19 @@ import { CloudExecutionStatus, CloudSessionDetails, CloudSettingsButton } from "
 import { ActivityItem } from "./conversation";
 import type { ReviewConfiguration } from "./conversation-data";
 import { ConversationExport, CopyText, ResponseActions } from "./conversation-export";
+import {
+  getCachedSession,
+  loadPersistedSession,
+  putCachedSession,
+  updateCachedDraft,
+  updateCachedScroll,
+} from "./session-store";
 import { type ObservedExecutionMode, type ObservedModel, SessionTools } from "./session-tools";
 import {
-  applyEvent,
+  applyEventsBatch,
+  type Conversation,
   changeStatus,
+  conversationFromSnapshot,
   emptyConversation,
   settlePermission,
   unavailableStates,
@@ -52,13 +64,24 @@ import {
   useModalFocus,
 } from "./workspace";
 
-type PendingPrompt = { requestId: string; text: string };
+type PendingPrompt = { requestId: string; text: string; attachmentIds?: string[] };
 
 function readPendingPrompt(key: string): PendingPrompt | null {
   try {
     const value = JSON.parse(storageText(key)) as Partial<PendingPrompt> | null;
-    if (typeof value?.requestId === "string" && typeof value.text === "string")
-      return { requestId: value.requestId, text: value.text };
+    if (typeof value?.requestId === "string" && typeof value.text === "string") {
+      return {
+        requestId: value.requestId,
+        text: value.text,
+        ...(Array.isArray(value.attachmentIds)
+          ? {
+              attachmentIds: value.attachmentIds.filter(
+                (id): id is string => typeof id === "string",
+              ),
+            }
+          : {}),
+      };
+    }
   } catch {}
   return null;
 }
@@ -92,8 +115,12 @@ export function SessionWorkspace({
 }) {
   const draftKey = `rac-draft:${id}`;
   const lastPromptKey = `rac-last-prompt:${id}`;
+  const cachedInitial = useMemo(
+    () => getCachedSession(id, undefined, initial?.machineId),
+    [id, initial?.machineId],
+  );
   const readingKey = `rac-reading:${id}`;
-  const savedReading = useRef(Number(storageText(readingKey)) || 0);
+  const savedReading = useRef(cachedInitial?.scrollTop || Number(storageText(readingKey)) || 0);
   const restoreReading = useRef(savedReading.current);
   const cloudRequestKey = `rac-cloud-request:${id}`;
   const localRequestKey = `rac-local-request:${id}`;
@@ -110,15 +137,23 @@ export function SessionWorkspace({
       finishedTurns,
     },
     setConversation,
-  ] = useState(() => emptyConversation(initial));
+  ] = useState<Conversation>(() => cachedInitial?.conversation ?? emptyConversation(initial));
   const [hiddenPermissionId, setHiddenPermissionId] = useState("");
-  const [prompt, setPrompt] = useState(() => draftText(draftKey));
+  const [prompt, setPrompt] = useState(() => cachedInitial?.draft || draftText(draftKey));
+  const [draftAttachments, setDraftAttachments] = useState<AttachmentSummary[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [sentPrompt, setSentPrompt] = useState(
     () => storageText(lastPromptKey) || legacyPrompt(id),
   );
   const [connected, setConnected] = useState(false);
-  const [replayReady, setReplayReady] = useState(false);
-  const [reachable, setReachable] = useState(Boolean(initial));
+  const [replayReady, setReplayReady] = useState(Boolean(cachedInitial));
+  const [reachable, setReachable] = useState(Boolean(initial || cachedInitial));
+  const [syncState, setSyncState] = useState<
+    "last-known" | "synchronizing" | "live" | "offline" | "gap" | "failed"
+  >(() => (typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "synchronizing"));
+  const [visibleRowCount, setVisibleRowCount] = useState(120);
   const [error, setError] = useState("");
   const [observedMode, setObservedMode] = useState<ObservedExecutionMode>();
   const modeLabel = observedMode?.label;
@@ -189,7 +224,10 @@ export function SessionWorkspace({
   const dialog = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const submittingPrompt = useRef(false);
-  const [cloudHistorySequence, setCloudHistorySequence] = useState(0);
+  const cloudHistoryRef = useRef(cachedInitial?.cloudHistorySequence ?? 0);
+  const [cloudHistorySequence, setCloudHistorySequence] = useState(
+    cachedInitial?.cloudHistorySequence ?? 0,
+  );
   const cloud = session?.cloud;
   const permission = permissions[0];
   const showApproval = Boolean(
@@ -219,48 +257,154 @@ export function SessionWorkspace({
     let active = true;
     let unsubscribe: (() => void) | undefined;
     let lastSequence = 0;
-    setCloudHistorySequence(0);
     let hasReplayBoundary = false;
-    setConnected(false);
-    setReplayReady(false);
-    setHiddenPermissionId("");
-    void client
-      .getSession(id)
-      .then((value) => {
-        if (!active) return;
-        setConversation(emptyConversation(value));
-        setReachable(true);
-        unsubscribe = client.subscribe(id, {
-          onEvent(event) {
-            if (!active || event.sequence <= lastSequence) return;
-            lastSequence = event.sequence;
-            if (event.eventType === "cloud.updated") setCloudHistorySequence(event.sequence);
-            setConversation((current) => applyEvent(current, event));
-          },
-          onOpen: (hasBoundary) => {
-            if (!active) return;
-            hasReplayBoundary = hasBoundary;
-            setConnected(true);
-            setReplayReady(true);
-          },
-          onReplay: () => {
-            hasReplayBoundary = true;
-            if (active) setReplayReady(false);
-          },
-          async onHistoryGap(kind) {
-            if (!active) return;
-            setConnected(false);
+    let flushFrame: number | undefined;
+    let pendingEvents: EventEnvelope[] = [];
+    const controller = new AbortController();
+
+    const flushPending = () => {
+      flushFrame = undefined;
+      if (!active || pendingEvents.length === 0) return;
+      const batch = pendingEvents;
+      pendingEvents = [];
+      const batchHighWater = batch.at(-1)?.sequence ?? lastSequence;
+      setConversation((current) => {
+        const next = applyEventsBatch(current, batch);
+        const machineId = next.session?.machineId ?? initial?.machineId ?? "";
+        putCachedSession({
+          sessionId: id,
+          machineId,
+          lastSequence: batchHighWater,
+          cloudHistorySequence: cloudHistoryRef.current,
+          conversation: next,
+          draft: draftText(draftKey),
+          scrollTop: savedReading.current,
+        });
+        return next;
+      });
+    };
+
+    const scheduleFlush = (immediate: boolean) => {
+      if (immediate) {
+        if (flushFrame !== undefined) {
+          cancelAnimationFrame(flushFrame);
+          flushFrame = undefined;
+        }
+        flushPending();
+        return;
+      }
+      if (flushFrame === undefined) {
+        flushFrame = requestAnimationFrame(flushPending);
+      }
+    };
+
+    const startSubscription = (afterSequence: number) => {
+      unsubscribe = client.subscribe(id, {
+        afterSequence,
+        onEvent(event) {
+          if (!active || event.sequence <= lastSequence) return;
+          lastSequence = event.sequence;
+          if (event.eventType === "cloud.updated") {
+            cloudHistoryRef.current = event.sequence;
+            setCloudHistorySequence(event.sequence);
+          }
+          pendingEvents.push(event);
+          const immediate =
+            event.eventType === "permission.requested" ||
+            event.eventType === "permission.resolved" ||
+            event.eventType === "permission.expired" ||
+            event.eventType === "turn.completed" ||
+            event.eventType === "turn.failed" ||
+            event.eventType === "session.error" ||
+            event.eventType === "cloud.updated" ||
+            event.eventType === "session.status_changed";
+          scheduleFlush(immediate);
+        },
+        onOpen: (hasBoundary) => {
+          if (!active) return;
+          flushPending();
+          hasReplayBoundary = hasBoundary;
+          setConnected(true);
+          setReplayReady(true);
+          setSyncState("live");
+        },
+        onReplay: () => {
+          hasReplayBoundary = true;
+          if (active) {
             setReplayReady(false);
+            setSyncState("synchronizing");
+          }
+        },
+        async onHistoryGap(kind) {
+          if (!active) return;
+          flushPending();
+          setConnected(false);
+          setReplayReady(false);
+          setSyncState("gap");
+          try {
+            const snap = await client.getSessionSnapshot(id, controller.signal);
+            if (!active) return;
+            lastSequence = snap.highWaterSequence;
+            cloudHistoryRef.current = snap.snapshot.cloudHistorySequence;
+            setCloudHistorySequence(snap.snapshot.cloudHistorySequence);
+            const hydrated = conversationFromSnapshot(snap);
+            if (kind === "restored") {
+              const nextConv: Conversation = {
+                ...hydrated,
+                announcement: "Session history was restored.",
+              };
+              setConversation(nextConv);
+              putCachedSession({
+                sessionId: id,
+                machineId: snap.session.machineId,
+                lastSequence,
+                cloudHistorySequence: cloudHistoryRef.current,
+                conversation: nextConv,
+                draft: draftText(draftKey),
+                scrollTop: savedReading.current,
+              });
+              return lastSequence;
+            }
+            const marker = {
+              id: `gap-${lastSequence}`,
+              kind: "notice" as const,
+              text: "Some activity expired while reconnecting.",
+            };
+            setConversation((previous) => {
+              const mergedActivity =
+                previous.activity.length > 0 && hydrated.activity.at(0)?.id !== marker.id
+                  ? [marker, ...hydrated.activity]
+                  : hydrated.activity;
+              const nextConv: Conversation = {
+                ...hydrated,
+                activity: mergedActivity,
+                announcement: "Part of the session history expired while reconnecting.",
+              };
+              putCachedSession({
+                sessionId: id,
+                machineId: snap.session.machineId,
+                lastSequence,
+                cloudHistorySequence: cloudHistoryRef.current,
+                conversation: nextConv,
+                draft: draftText(draftKey),
+                scrollTop: savedReading.current,
+              });
+              return nextConv;
+            });
+            return lastSequence;
+          } catch {
+            // If snapshot fails during gap recovery, fall back to session summary.
             const current = await client.getSession(id);
             if (!active) return;
             if (kind === "restored") {
               lastSequence = 0;
+              cloudHistoryRef.current = 0;
               setCloudHistorySequence(0);
               setConversation({
                 ...emptyConversation(current),
                 announcement: "Session history was restored. Replaying retained activity.",
               });
-              return;
+              return undefined;
             }
             const marker = {
               id: `gap-${lastSequence}`,
@@ -276,21 +420,107 @@ export function SessionWorkspace({
               finishedTurns: previous.finishedTurns,
               announcement: "Part of the session history expired while reconnecting.",
             }));
-          },
-          onReconnect: () => {
-            if (!active) return;
-            setConnected(false);
-            if (hasReplayBoundary) setReplayReady(false);
-          },
-        });
-      })
-      .catch((reason) => {
-        if (!active) return;
-        setReachable(false);
-        setError(errorMessage(reason, "Could not load session"));
+            return undefined;
+          }
+        },
+        onReconnect: () => {
+          if (!active) return;
+          flushPending();
+          setConnected(false);
+          setSyncState(
+            typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "synchronizing",
+          );
+          if (hasReplayBoundary) setReplayReady(false);
+        },
       });
+    };
+
+    const hydrateAndSubscribe = async () => {
+      setConnected(false);
+      setHiddenPermissionId("");
+      setSyncState(
+        typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "synchronizing",
+      );
+
+      let warm = getCachedSession(id, undefined, initial?.machineId);
+      if (!warm) {
+        warm = await loadPersistedSession(id, undefined, initial?.machineId);
+        if (!active) return;
+        if (warm) {
+          setConversation(warm.conversation);
+          cloudHistoryRef.current = warm.cloudHistorySequence;
+          setCloudHistorySequence(warm.cloudHistorySequence);
+          setReachable(true);
+          setReplayReady(true);
+        }
+      }
+
+      if (warm && warm.lastSequence > 0) {
+        lastSequence = warm.lastSequence;
+        cloudHistoryRef.current = warm.cloudHistorySequence;
+        setCloudHistorySequence(warm.cloudHistorySequence);
+        setReachable(true);
+        setReplayReady(true);
+        startSubscription(lastSequence);
+        return;
+      }
+
+      setReplayReady(false);
+      cloudHistoryRef.current = 0;
+      setCloudHistorySequence(0);
+
+      try {
+        const snap = await client.getSessionSnapshot(id, controller.signal);
+        if (!active) return;
+        lastSequence = snap.highWaterSequence;
+        cloudHistoryRef.current = snap.snapshot.cloudHistorySequence;
+        setCloudHistorySequence(snap.snapshot.cloudHistorySequence);
+        const hydrated = conversationFromSnapshot(snap);
+        setConversation(hydrated);
+        setReachable(true);
+        setReplayReady(true);
+        putCachedSession({
+          sessionId: id,
+          machineId: snap.session.machineId,
+          lastSequence,
+          cloudHistorySequence: cloudHistoryRef.current,
+          conversation: hydrated,
+          draft: draftText(draftKey),
+          scrollTop: savedReading.current,
+        });
+        startSubscription(lastSequence);
+      } catch {
+        // Fallback for older hosts without /snapshot endpoint.
+        const value = await client.getSession(id);
+        if (!active) return;
+        setConversation(emptyConversation(value));
+        setReachable(true);
+        startSubscription(0);
+      }
+    };
+
+    void hydrateAndSubscribe().catch((reason) => {
+      if (!active) return;
+      setReachable(false);
+      setSyncState(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "failed");
+      setError(errorMessage(reason, "Could not load session"));
+    });
+
+    const handleOnline = () => {
+      if (active && !connected) setSyncState("synchronizing");
+    };
+    const handleOffline = () => {
+      if (active) setSyncState("offline");
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
     return () => {
       active = false;
+      controller.abort();
+      if (flushFrame !== undefined) cancelAnimationFrame(flushFrame);
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
       unsubscribe?.();
     };
   }, [id, refresh]);
@@ -402,6 +632,19 @@ export function SessionWorkspace({
     );
 
   function goToActivity(activityId: string, focus = true) {
+    if (activityRows.length > visibleRowCount) {
+      setVisibleRowCount(activityRows.length);
+      requestAnimationFrame(() => {
+        const items = transcript.current?.querySelectorAll<HTMLElement>("[data-activity-id]");
+        const row = Array.from(items ?? []).find((item) => item.dataset.activityId === activityId);
+        if (!row) return;
+        if (row.parentElement instanceof HTMLDetailsElement) row.parentElement.open = true;
+        setFollowStream(false);
+        row.scrollIntoView({ block: "nearest" });
+        if (focus) row.focus({ preventScroll: true });
+      });
+      return;
+    }
     const items = transcript.current?.querySelectorAll<HTMLElement>("[data-activity-id]");
     const row = Array.from(items ?? []).find((item) => item.dataset.activityId === activityId);
     if (!row) return;
@@ -542,6 +785,45 @@ export function SessionWorkspace({
           )}
         </details>
       )}
+      <section className="inspector-section" aria-label="Artifacts">
+        <div className="qp-inline-actions">
+          <h3>Artifacts</h3>
+          <button
+            type="button"
+            className="quiet-action"
+            onClick={() =>
+              void client
+                .getSessionArtifacts(id)
+                .then(setArtifacts)
+                .catch(() => {})
+            }
+          >
+            Refresh
+          </button>
+        </div>
+        {artifacts.length === 0 ? (
+          <p className="field-help">No agent-generated artifacts registered for this session.</p>
+        ) : (
+          <ul className="qp-registry-list">
+            {artifacts.map((artifact) => (
+              <li key={artifact.id}>
+                <button
+                  type="button"
+                  className="quiet-action"
+                  onClick={() =>
+                    void downloadProtected(
+                      `/api/v1/sessions/${encodeURIComponent(id)}/artifacts/${encodeURIComponent(artifact.id)}/download`,
+                      artifact.displayName,
+                    )
+                  }
+                >
+                  {artifact.displayName} ({Math.max(1, Math.round(artifact.sizeBytes / 1024))} KB)
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       <section className="inspector-section" aria-label="Recorded outcomes">
         <h3>Recorded outcomes</h3>
         <p>
@@ -595,18 +877,68 @@ export function SessionWorkspace({
     );
   }
 
+  async function handleFilesSelected(files: FileList | File[] | null) {
+    if (!files || files.length === 0 || cloud || !session || stopped) return;
+    setUploadingAttachment(true);
+    setError("");
+    try {
+      for (const file of Array.from(files)) {
+        const uploaded = await client.uploadAttachment(id, file);
+        setDraftAttachments((prev) => [...prev, uploaded]);
+      }
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not upload attachment."));
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  async function removeDraftAttachment(attachmentId: string) {
+    setDraftAttachments((prev) => prev.filter((item) => item.id !== attachmentId));
+    try {
+      await client.deleteDraftAttachment(id, attachmentId);
+    } catch {
+      // Draft may already be expired or removed.
+    }
+  }
+
+  async function downloadProtected(url: string, filename: string) {
+    try {
+      const blob = await client.downloadAuthenticatedFile(url);
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not download file."));
+    }
+  }
+
   async function send() {
     const pending = pendingPrompt;
     const text = pending?.text ?? prompt.trim();
+    const attachmentIds = pending
+      ? (pending.attachmentIds ?? [])
+      : draftAttachments.map((item) => item.id);
     if (
-      !text ||
+      (!text && attachmentIds.length === 0) ||
       submittingPrompt.current ||
       busy ||
+      uploadingAttachment ||
       (pending ? !canCheckPrompt : !canSend || settingPending.current)
     )
       return;
     const requestId = pending?.requestId ?? makeRequestId();
-    if (!pending && !savePromptRequest({ requestId, text })) {
+    if (
+      !pending &&
+      !savePromptRequest({
+        requestId,
+        text,
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+      })
+    ) {
       setError("Fieldwork could not save this submission in the browser. Check browser storage.");
       return;
     }
@@ -619,6 +951,7 @@ export function SessionWorkspace({
         {
           requestId,
           text,
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
           ...(pending && { reconcileOnly: true as const }),
         },
         configuration.current.modeRevision,
@@ -627,7 +960,11 @@ export function SessionWorkspace({
       savePromptRequest(null, requestId);
       setSentPrompt(text);
       saveText(lastPromptKey, text);
-      if (draftText(draftKey).trim() === text) saveDraft(draftKey, "");
+      setDraftAttachments([]);
+      if (draftText(draftKey).trim() === text) {
+        saveDraft(draftKey, "");
+        updateCachedDraft(id, "");
+      }
       setPrompt((value) => (value.trim() === text ? "" : value));
     } catch (reason) {
       const missing =
@@ -842,9 +1179,21 @@ export function SessionWorkspace({
             <h1 title={visibleTitle}>{visibleTitle}</h1>
           </div>
           <div className="session-execution">
-            <span className="connection" data-live={connected}>
+            <span className="connection" data-live={connected} data-sync-state={syncState}>
               <i />
-              {connected ? (cloud ? "Host connected" : "Live") : "Reconnecting"}
+              {connected
+                ? cloud
+                  ? "Host connected"
+                  : "Live"
+                : syncState === "offline"
+                  ? "Offline"
+                  : syncState === "gap"
+                    ? "History gap"
+                    : syncState === "failed"
+                      ? "Failed"
+                      : syncState === "last-known"
+                        ? "Last known"
+                        : "Reconnecting"}
             </span>
             {cloud ? (
               <CloudExecutionStatus
@@ -1015,6 +1364,7 @@ export function SessionWorkspace({
               if (restoreReading.current) return;
               const follow = node.scrollHeight - node.scrollTop - node.clientHeight < 80;
               savedReading.current = follow ? 0 : Math.max(1, node.scrollTop);
+              updateCachedScroll(id, savedReading.current);
               setFollowStream(follow);
             }}
           >
@@ -1052,7 +1402,21 @@ export function SessionWorkspace({
                   )}
                 </div>
               )}
-              {activityRows.map(({ items, group }) => {
+              {activityRows.length > visibleRowCount && (
+                <div className="earlier-activity-bar">
+                  <button
+                    type="button"
+                    className="quiet-action"
+                    onClick={() => setVisibleRowCount((count) => count + 120)}
+                  >
+                    Show earlier activity ({activityRows.length - visibleRowCount} more)
+                  </button>
+                </div>
+              )}
+              {(activityRows.length > visibleRowCount
+                ? activityRows.slice(-visibleRowCount)
+                : activityRows
+              ).map(({ items, group }) => {
                 const render = (item: (typeof activity)[number]) => (
                   <div
                     key={item.id}
@@ -1310,15 +1674,68 @@ export function SessionWorkspace({
         <form
           className="composer"
           inert={showApproval}
+          onDragOver={(event) => {
+            if (!cloud && event.dataTransfer.types.includes("Files")) event.preventDefault();
+          }}
+          onDrop={(event) => {
+            if (cloud || !event.dataTransfer.files.length) return;
+            event.preventDefault();
+            void handleFilesSelected(event.dataTransfer.files);
+          }}
           onSubmit={(event) => {
             event.preventDefault();
             void send();
           }}
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            accept="image/*,application/pdf,.txt,.md,.csv,.json,.ts,.tsx,.js,.py,.log,.docx,.xlsx,.pptx,.zip,audio/*,video/*"
+            onChange={(event) => {
+              void handleFilesSelected(event.currentTarget.files);
+              event.currentTarget.value = "";
+            }}
+          />
+          {draftAttachments.length > 0 && (
+            <ul className="composer-attachments" aria-label="Pending attachments">
+              {draftAttachments.map((att) => (
+                <li key={att.id} className="attachment-chip">
+                  <span>
+                    {att.displayName} · {Math.max(1, Math.round(att.sizeBytes / 1024))} KB ·{" "}
+                    {att.disposition === "model-image"
+                      ? "Image"
+                      : att.disposition === "embedded-context"
+                        ? "Text"
+                        : "Staged"}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${att.displayName}`}
+                    onClick={() => void removeDraftAttachment(att.id)}
+                  >
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <label className="sr-only" htmlFor="prompt">
             {cloud ? "Cloud task" : "Message the agent"}
           </label>
           <div className="composer-input-row">
+            {!cloud && (
+              <button
+                type="button"
+                className="quiet-action icon-button attach-button"
+                aria-label="Attach files or media"
+                disabled={!session || stopped || uploadingAttachment}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                +
+              </button>
+            )}
             <textarea
               id="prompt"
               ref={composer}
@@ -1326,6 +1743,7 @@ export function SessionWorkspace({
               onChange={(event) => {
                 setPrompt(event.target.value);
                 saveDraft(draftKey, event.target.value);
+                updateCachedDraft(id, event.target.value);
               }}
               onKeyDown={(event) => {
                 if (event.key === "ArrowDown" && /^\/[^\s]*$/.test(event.currentTarget.value)) {
@@ -1396,7 +1814,14 @@ export function SessionWorkspace({
                   className="send-button"
                   type="submit"
                   aria-label={pendingPrompt ? "Check submission" : "Send prompt"}
-                  disabled={pendingPrompt ? !canCheckPrompt : !prompt.trim() || !canSend || busy}
+                  disabled={
+                    pendingPrompt
+                      ? !canCheckPrompt
+                      : (!prompt.trim() && draftAttachments.length === 0) ||
+                        !canSend ||
+                        busy ||
+                        uploadingAttachment
+                  }
                 >
                   ↑
                 </button>

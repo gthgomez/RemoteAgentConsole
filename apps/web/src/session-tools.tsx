@@ -194,6 +194,7 @@ export function SessionTools({
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState<ChangeSessionControl["kind"]>();
+  const [pendingEffort, setPendingEffort] = useState<string>();
   const [fullAccessReview, setFullAccessReview] = useState<{
     mode: number;
     configuration: string | undefined;
@@ -255,6 +256,7 @@ export function SessionTools({
     revision.current += 1;
     onPending(true);
     setSaving(input.kind);
+    if (input.kind === "effort") setPendingEffort(input.value);
     setError("");
     try {
       const result = await client.setSessionControl(
@@ -266,6 +268,10 @@ export function SessionTools({
       setLoadError("");
       if (input.kind === "mode" && result.mode?.current !== input.value) {
         setError("The runtime retained a different mode.");
+        return false;
+      }
+      if (input.kind === "effort" && result.effort?.current !== input.value) {
+        setError("The runtime retained a different reasoning effort.");
         return false;
       }
       if (input.kind === "model") {
@@ -296,6 +302,7 @@ export function SessionTools({
     } finally {
       changing.current = false;
       setSaving(undefined);
+      setPendingEffort(undefined);
       if (!uncertain.current) onPending(false);
     }
   }
@@ -527,18 +534,19 @@ export function SessionTools({
           onClose={() => setSurface(undefined)}
           onBack={panel === "catalog" ? () => navigate("effort") : undefined}
         >
-          {(error || loadError) && (
-            <p className="selector-error" role="alert">
-              {loadError || error}
-            </p>
-          )}
-          {saving && (
-            <p className="selector-note" role="status">
-              {saving === "mode"
-                ? "Waiting for the runtime to confirm."
-                : "Applying session setting…"}
-            </p>
-          )}
+          <div className="selector-status-slot" aria-live="polite">
+            {error || loadError ? (
+              <p className="selector-error" role="alert">
+                {loadError || error}
+              </p>
+            ) : saving ? (
+              <p className="selector-note" role="status">
+                {saving === "mode"
+                  ? "Waiting for the runtime to confirm."
+                  : "Applying session setting…"}
+              </p>
+            ) : null}
+          </div>
           {panel === "effort" && (
             <>
               {model && (
@@ -559,6 +567,7 @@ export function SessionTools({
                   key={model?.current}
                   choices={effort.choices}
                   current={effort.current}
+                  pendingValue={pendingEffort}
                   disabled={unavailable}
                   onSelect={(value) => void update({ kind: "effort", value })}
                 />

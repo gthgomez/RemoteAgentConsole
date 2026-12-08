@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, mkdtempSync } from "node:fs";
 import type { ServerResponse } from "node:http";
-import { extname } from "node:path";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
 import fastifyStatic from "@fastify/static";
 import type {
   EventEnvelope,
@@ -11,10 +13,12 @@ import type {
 import {
   activityPresentationHeader,
   apiErrorSchema,
+  attachmentLimits,
   cancelAcceptedResponseSchema,
   cancelTurnRequestSchema,
   changeSessionControlSchema,
   cloudDiscoverySchema,
+  cloudGrantRequestSchema,
   cloudHeader,
   cloudProjectSchema,
   cloudReviewSchema,
@@ -22,6 +26,7 @@ import {
   cloudStopSchema,
   createSessionRequestSchema,
   defaultCodexExecution,
+  discoverProjectsResponseSchema,
   eventEnvelopeSchema,
   eventHeartbeatHeader,
   eventReplayThroughHeader,
@@ -34,18 +39,29 @@ import {
   nativeSessionSummarySchema,
   permissionAcceptedResponseSchema,
   permissionResponseRequestSchema,
+  projectRegistryResponseSchema,
   projectsResponseSchema,
   promptAcceptedResponseSchema,
   promptRequestSchema,
+  reduceSessionSnapshot,
+  registerArtifactRequestSchema,
+  registerProjectRequestSchema,
   runtimeSummarySchema,
   runtimesResponseSchema,
   sessionConfigurationHeader,
   sessionControlsSchema,
   sessionResponseSchema,
   sessionSchema,
+  sessionSnapshotSchema,
   sessionsResponseSchema,
+  updateProjectRequestSchema,
 } from "@remote-agent-console/contracts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import {
+  AttachmentVault,
+  AttachmentVaultError,
+  type StoredAttachmentRecord,
+} from "./attachments/vault.js";
 import {
   InMemoryRateLimiter,
   type PairingAuthService,
@@ -59,6 +75,7 @@ import {
   type RuntimeSessionPort,
   type RuntimeSupervisorPort,
 } from "./ports.js";
+import { ProjectRegistryError, ProjectRegistryService } from "./projects/registry.js";
 import { RuntimeCapacityError } from "./runtime-supervisor.js";
 import {
   type HostProject,
@@ -100,6 +117,10 @@ export interface HostAppOptions {
   /** Override the response writer for transport tests; production uses ServerResponse.write. */
   sseWrite?: (response: ServerResponse, chunk: string) => boolean;
   webRoot?: string;
+  vaultDirectory?: string;
+  projectsFilePath?: string;
+  ownerRoots?: readonly string[];
+  isOwnerRequest?: (request: FastifyRequest) => boolean;
   makeId?: (kind: "session" | "turn" | "event") => string;
 }
 
@@ -109,7 +130,17 @@ const heartbeatIntervalMs = 15_000;
 const activeStatuses = new Set(["running", "waiting_permission", "waiting_input", "stopping"]);
 
 export function createHostApp(options: HostAppOptions): FastifyInstance {
-  const app = Fastify({ logger: false });
+  const app = Fastify({
+    logger: false,
+    bodyLimit: attachmentLimits.maxDocumentBytes + 1024 * 1024,
+  });
+  app.addContentTypeParser(
+    /^(?:application\/(?:octet-stream|pdf)|image\/|audio\/|video\/|text\/)/,
+    { parseAs: "buffer" },
+    (_request, body, done) => {
+      done(null, body);
+    },
+  );
   app.decorateRequest("authenticatedDeviceId", null);
   if (options.webRoot) {
     app.register(fastifyStatic, {
@@ -132,6 +163,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     });
   }
   const store = options.store ?? new InMemoryHostStore();
+  const vault = new AttachmentVault(
+    options.vaultDirectory ?? mkdtempSync(join(tmpdir(), "rac-vault-")),
+  );
   const sseLimits = options.sseConnectionLimits ?? { global: 64, perDevice: 4 };
   for (const [name, value] of Object.entries(sseLimits)) {
     if (!Number.isSafeInteger(value) || value <= 0) {
@@ -148,6 +182,30 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   store.replaceProjects(options.projects);
   const makeId = options.makeId ?? ((kind: string) => `${kind}-${randomUUID()}`);
   const projects = new Map(options.projects.map((project) => [project.id, project]));
+  const projectRegistry = new ProjectRegistryService({
+    initialProjects: options.projects,
+    ...(options.projectsFilePath && { projectsFilePath: options.projectsFilePath }),
+    ...(options.ownerRoots && { ownerRoots: options.ownerRoots }),
+    onProjectsChanged(activeProjects) {
+      projects.clear();
+      for (const project of activeProjects) projects.set(project.id, project);
+      store.replaceProjects(activeProjects);
+      options.supervisor.updateProjects?.(activeProjects);
+    },
+  });
+  const isOwnerRequest = (request: FastifyRequest) => {
+    if (options.isOwnerRequest) return options.isOwnerRequest(request);
+    if (!options.pairingAuth) return true;
+    const forwarded =
+      request.headers["x-forwarded-for"] ||
+      request.headers["x-real-ip"] ||
+      request.headers.forwarded ||
+      request.headers["x-forwarded-host"] ||
+      request.headers["x-forwarded-proto"];
+    if (forwarded) return false;
+    const ip = request.ip;
+    return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  };
   const cloudSubmissions = new Set<Promise<unknown>>();
   app.addHook("preClose", async () => {
     for (const disconnect of [...activeSseReleases.keys()]) disconnect();
@@ -599,6 +657,121 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     });
     return reply.send(result);
   });
+
+  app.get<{ Querystring: { includeArchived?: string } }>(
+    "/api/v1/projects/registry",
+    async (request, reply) => {
+      const includeArchived = request.query.includeArchived === "1";
+      const list = await projectRegistry.listSummaries(includeArchived);
+      const roots = isOwnerRequest(request) ? [...(await projectRegistry.ensureRoots())] : [];
+      return reply.send(
+        projectRegistryResponseSchema.parse({
+          revision: projectRegistry.getRevision(),
+          ownerRoots: roots,
+          projects: list,
+        }),
+      );
+    },
+  );
+
+  app.get<{ Querystring: { root?: string } }>(
+    "/api/v1/projects/discover",
+    async (request, reply) => {
+      if (!isOwnerRequest(request)) {
+        return reply
+          .code(403)
+          .send(
+            emptyError("owner_required", "Owner authorization is required to discover projects"),
+          );
+      }
+      try {
+        const result = await projectRegistry.discover(request.query.root);
+        return reply.send(discoverProjectsResponseSchema.parse(result));
+      } catch (error) {
+        if (error instanceof ProjectRegistryError) {
+          return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.post("/api/v1/projects", async (request, reply) => {
+    if (!isOwnerRequest(request)) {
+      return reply
+        .code(403)
+        .send(emptyError("owner_required", "Owner authorization is required to register projects"));
+    }
+    const parsed = registerProjectRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply
+        .code(400)
+        .send(emptyError("invalid_request", parsed.error.issues[0]?.message ?? "Invalid project"));
+    }
+    try {
+      const result = await projectRegistry.register(parsed.data);
+      return reply.code(201).send(result);
+    } catch (error) {
+      if (error instanceof ProjectRegistryError) {
+        return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+      }
+      throw error;
+    }
+  });
+
+  app.patch<{ Params: { projectId: string } }>(
+    "/api/v1/projects/:projectId",
+    async (request, reply) => {
+      if (!isOwnerRequest(request)) {
+        return reply
+          .code(403)
+          .send(emptyError("owner_required", "Owner authorization is required to update projects"));
+      }
+      const parsed = updateProjectRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send(emptyError("invalid_request", parsed.error.issues[0]?.message ?? "Invalid update"));
+      }
+      try {
+        const result = await projectRegistry.update(request.params.projectId, parsed.data);
+        return reply.send(result);
+      } catch (error) {
+        if (error instanceof ProjectRegistryError) {
+          return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.put<{ Params: { projectId: string } }>(
+    "/api/v1/projects/:projectId/cloud-grant",
+    async (request, reply) => {
+      if (!isOwnerRequest(request)) {
+        return reply
+          .code(403)
+          .send(
+            emptyError("owner_required", "Owner authorization is required to grant Cloud access"),
+          );
+      }
+      const parsed = cloudGrantRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply
+          .code(400)
+          .send(emptyError("invalid_request", parsed.error.issues[0]?.message ?? "Invalid grant"));
+      }
+      try {
+        const result = await projectRegistry.setCloudGrant(request.params.projectId, parsed.data);
+        return reply.send(result);
+      } catch (error) {
+        if (error instanceof ProjectRegistryError) {
+          return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+        }
+        throw error;
+      }
+    },
+  );
 
   app.get("/api/v1/runtimes", async (request, reply) => {
     const includeActivity = request.headers[activityPresentationHeader] === "1";
@@ -1119,6 +1292,186 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     },
   );
 
+  app.get<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/snapshot",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, optedIn(request));
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      const includeActivityDetails = request.headers[activityPresentationHeader] === "1";
+      const sessionSummary = optedIn(request) ? summary(stored) : legacySession(summary(stored));
+      const events = store.events.get(request.params.sessionId) ?? [];
+      const snapshot = reduceSessionSnapshot(sessionSummary, events, { includeActivityDetails });
+      return reply
+        .header("vary", `${cloudHeader}, ${activityPresentationHeader}`)
+        .send(sessionSnapshotSchema.parse(snapshot));
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/attachments",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, optedIn(request));
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      if (stored.summary.cloud) {
+        return reply
+          .code(400)
+          .send(
+            emptyError(
+              "attachments_unsupported_cloud",
+              "Command Code Cloud does not support binary attachments yet.",
+            ),
+          );
+      }
+      const rawFilename = String(request.headers["x-rac-filename"] ?? "attachment");
+      let filename = rawFilename;
+      try {
+        filename = decodeURIComponent(rawFilename);
+      } catch {
+        filename = rawFilename;
+      }
+      const headerDeclaredMime =
+        typeof request.headers["x-rac-declared-mime"] === "string"
+          ? request.headers["x-rac-declared-mime"].split(";", 1)[0]?.trim()
+          : undefined;
+      let declaredMime =
+        headerDeclaredMime ??
+        (typeof request.headers["content-type"] === "string"
+          ? request.headers["content-type"].split(";", 1)[0]?.trim()
+          : undefined);
+      let data: Buffer;
+      if (Buffer.isBuffer(request.body)) {
+        data = request.body;
+      } else if (request.body && typeof request.body === "object") {
+        const body = request.body as { filename?: unknown; mimeType?: unknown; base64?: unknown };
+        if (typeof body.filename === "string") filename = body.filename;
+        if (typeof body.mimeType === "string") declaredMime = body.mimeType;
+        if (typeof body.base64 !== "string") {
+          return reply
+            .code(400)
+            .send(emptyError("invalid_upload", "Expected binary body or base64 payload"));
+        }
+        data = Buffer.from(body.base64, "base64");
+      } else {
+        return reply.code(400).send(emptyError("invalid_upload", "Missing attachment body"));
+      }
+      try {
+        const attachment = await vault.saveDraft({
+          sessionId: stored.summary.id,
+          projectId: stored.summary.projectId,
+          filename,
+          ...(declaredMime ? { declaredMime } : {}),
+          data,
+        });
+        return reply.code(201).send({ attachment });
+      } catch (error) {
+        if (error instanceof AttachmentVaultError) {
+          return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.get<{ Params: { sessionId: string; attachmentId: string } }>(
+    "/api/v1/sessions/:sessionId/attachments/:attachmentId/download",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, optedIn(request));
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      const record = vault.getAttachment(stored.summary.id, request.params.attachmentId);
+      if (!record) return reply.code(404).send(emptyError("not_found", "Attachment was not found"));
+      const inlineImage =
+        record.summary.mimeType === "image/png" ||
+        record.summary.mimeType === "image/jpeg" ||
+        record.summary.mimeType === "image/gif" ||
+        record.summary.mimeType === "image/webp";
+      const safeName = record.summary.displayName.replace(/["\\\r\n]/g, "_");
+      return reply
+        .header("x-content-type-options", "nosniff")
+        .header("content-security-policy", "default-src 'none'; sandbox")
+        .header(
+          "content-disposition",
+          `${inlineImage && request.query === null ? "attachment" : "attachment"}; filename="${safeName}"`,
+        )
+        .type(record.summary.mimeType)
+        .send(createReadStream(record.filePath));
+    },
+  );
+
+  app.delete<{ Params: { sessionId: string; attachmentId: string } }>(
+    "/api/v1/sessions/:sessionId/attachments/:attachmentId",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, optedIn(request));
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      try {
+        const deleted = await vault.deleteDraft(stored.summary.id, request.params.attachmentId);
+        if (!deleted)
+          return reply.code(404).send(emptyError("not_found", "Attachment was not found"));
+        return reply.code(204).send();
+      } catch (error) {
+        if (error instanceof AttachmentVaultError) {
+          return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.get<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/artifacts",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, optedIn(request));
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      return reply.send({ artifacts: vault.listArtifacts(stored.summary.id) });
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/artifacts",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, optedIn(request));
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      const project = projects.get(stored.summary.projectId);
+      if (!project)
+        return reply.code(404).send(emptyError("project_not_found", "Project is not allowlisted"));
+      const parsed = registerArtifactRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send(emptyError("invalid_request", "Invalid artifact request"));
+      }
+      try {
+        const artifact = await vault.registerArtifact({
+          sessionId: stored.summary.id,
+          projectId: stored.summary.projectId,
+          projectRoot: project.path,
+          requestedPath: parsed.data.path,
+          displayName: parsed.data.displayName,
+        });
+        return reply.code(201).send({ artifact });
+      } catch (error) {
+        if (error instanceof AttachmentVaultError) {
+          return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.get<{ Params: { sessionId: string; artifactId: string } }>(
+    "/api/v1/sessions/:sessionId/artifacts/:artifactId/download",
+    async (request, reply) => {
+      const stored = availableSession(request.params.sessionId, optedIn(request));
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      const record = vault.getArtifact(stored.summary.id, request.params.artifactId);
+      if (!record) return reply.code(404).send(emptyError("not_found", "Artifact was not found"));
+      const safeName = record.summary.displayName.replace(/["\\\r\n]/g, "_");
+      return reply
+        .header("x-content-type-options", "nosniff")
+        .header("content-security-policy", "default-src 'none'; sandbox")
+        .header("content-disposition", `attachment; filename="${safeName}"`)
+        .type(record.summary.mimeType)
+        .send(createReadStream(record.filePath));
+    },
+  );
+
   app.put<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId/cloud/settings",
     async (request, reply) => {
@@ -1397,6 +1750,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply
           .code(409)
           .send(emptyError("session_unavailable", "Session runtime is unavailable"));
+      const attachmentIds = parsed.data.attachmentIds ?? [];
+      if (cloudPrompt && attachmentIds.length > 0) {
+        return reply
+          .code(400)
+          .send(
+            emptyError(
+              "attachments_unsupported_cloud",
+              "Command Code Cloud does not support binary attachments yet.",
+            ),
+          );
+      }
       const expectedModeRevision = request.headers[expectedModeRevisionHeader];
       const expectedConfigurationRevision = request.headers[expectedConfigurationRevisionHeader];
       if (
@@ -1484,7 +1848,22 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       }
 
       const turnId = makeId("turn");
-      stored.summary.title ??= parsed.data.text.replace(/\s+/g, " ").slice(0, 120);
+      let pinnedAttachments: StoredAttachmentRecord[] = [];
+      if (attachmentIds.length > 0) {
+        try {
+          pinnedAttachments = vault.pinToTurn(request.params.sessionId, attachmentIds, turnId);
+        } catch (error) {
+          if (error instanceof AttachmentVaultError) {
+            return reply.code(error.statusCode).send(emptyError(error.code, error.message));
+          }
+          throw error;
+        }
+      }
+      stored.summary.title ??= (
+        parsed.data.text.replace(/\s+/g, " ").trim() ||
+        pinnedAttachments[0]?.summary.displayName ||
+        "Attachment"
+      ).slice(0, 120);
       stored.summary.activeTurnId = turnId;
       stored.summary.status = "running";
       stored.summary.updatedAt = new Date().toISOString();
@@ -1498,7 +1877,13 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       append(request.params.sessionId, { eventType: "turn.started", payload: { turnId } });
       append(request.params.sessionId, {
         eventType: "message.user",
-        payload: { turnId, text: parsed.data.text },
+        payload: {
+          turnId,
+          text: parsed.data.text,
+          ...(pinnedAttachments.length > 0
+            ? { attachments: pinnedAttachments.map((item) => item.summary) }
+            : {}),
+        },
       });
       append(request.params.sessionId, {
         eventType: "session.status_changed",
@@ -1541,7 +1926,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       }
       saveIdempotency(key, fingerprint, 202, body);
       try {
-        await stored.runtimeSession?.prompt(turnId, parsed.data.text);
+        await stored.runtimeSession?.prompt(
+          turnId,
+          parsed.data.text,
+          pinnedAttachments.length > 0 ? pinnedAttachments : undefined,
+        );
       } catch {
         append(request.params.sessionId, {
           eventType: "turn.failed",
@@ -1829,6 +2218,13 @@ function withoutActivityDetails(event: EventEnvelope): EventEnvelope {
   }
   if (event.eventType === "message.delta" && event.payload.messageId) {
     const { messageId: _messageId, ...payload } = event.payload;
+    return { ...event, payload };
+  }
+  if (
+    event.eventType === "message.user" &&
+    (event.payload.attachments || event.payload.messageId)
+  ) {
+    const { attachments: _attachments, messageId: _messageId, ...payload } = event.payload;
     return { ...event, payload };
   }
   return event;
