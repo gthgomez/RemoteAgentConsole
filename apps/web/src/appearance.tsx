@@ -110,6 +110,26 @@ const runtimes: Record<
       syntaxKeyword: "#a8caff",
     },
   },
+  antigravity: {
+    name: "Antigravity",
+    mark: "✦",
+    light: {
+      background: "#f7f5fb",
+      surface: "#fdfcff",
+      border: "#dcd5eb",
+      accent: "#6d48c7",
+      codeBackground: "#efecf7",
+      syntaxKeyword: "#5b37b7",
+    },
+    dark: {
+      background: "#16141d",
+      surface: "#1f1c29",
+      border: "#3d3652",
+      accent: "#b59cf8",
+      codeBackground: "#1b1824",
+      syntaxKeyword: "#c9b6ff",
+    },
+  },
 };
 
 const keys: Record<keyof Palette, string> = {

@@ -23,6 +23,7 @@ export interface RuntimeSupervisorOptions {
   env?: NodeJS.ProcessEnv;
   commandCodeExecutable?: string;
   openCodeExecutable?: string;
+  antigravityExecutable?: string;
   adapterFactory?: HostAcpAdapterFactory;
   fakeSupervisor?: RuntimeSupervisorPort;
   includeFake?: boolean;
@@ -87,6 +88,11 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       executable: env.RAC_CODEX_EXECUTABLE,
       auth: ["login", "status"],
     },
+    {
+      id: "antigravity",
+      displayName: "Antigravity",
+      executable: options.antigravityExecutable ?? env.RAC_ANTIGRAVITY_EXECUTABLE,
+    },
   ] as const;
 
   const adapters = new Map<string, RuntimeAdapter>();
@@ -150,6 +156,16 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         }),
       );
       return [...((await fakeSupervisor?.runtimes()) ?? []), ...resolved];
+    },
+    updateProjects(nextProjects: readonly HostProject[]) {
+      projects.clear();
+      for (const key of Object.keys(projectPaths)) {
+        delete projectPaths[key];
+      }
+      for (const project of nextProjects) {
+        projects.set(project.id, project);
+        projectPaths[project.id] = project.path;
+      }
     },
     async listNativeSessions({ projectId, runtimeId }) {
       await projectFor(projectId);

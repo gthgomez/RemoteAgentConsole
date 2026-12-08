@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as acp from "@agentclientprotocol/sdk";
 import {
   type NativeSessionSummary,
@@ -595,18 +596,62 @@ export function createAcpRuntimeAdapter(options: AcpRuntimeOptions): RuntimeAdap
               }
               return controls();
             },
-            async prompt(text) {
+            async prompt(text, attachments) {
               if (ended) throw new Error("ACP process is not available");
               if (promptActive) throw new Error("ACP session is already working");
               if (configurationUnconfirmed)
                 throw new Error("Reconnect the ACP session to confirm settings");
+              const blocks: acp.ContentBlock[] = [];
+              const stagedNotes: string[] = [];
+              if (attachments && attachments.length > 0) {
+                for (const attachment of attachments) {
+                  const { summary, filePath } = attachment;
+                  if (
+                    summary.mimeType.startsWith("image/") &&
+                    initialized.agentCapabilities?.promptCapabilities?.image
+                  ) {
+                    const buf = await readFile(filePath);
+                    blocks.push({
+                      type: "image",
+                      mimeType: summary.mimeType,
+                      data: buf.toString("base64"),
+                    });
+                  } else if (
+                    (summary.mimeType.startsWith("text/") ||
+                      summary.mimeType === "application/json") &&
+                    summary.sizeBytes <= 512 * 1024 &&
+                    initialized.agentCapabilities?.promptCapabilities?.embeddedContext
+                  ) {
+                    const content = await readFile(filePath, "utf8");
+                    blocks.push({
+                      type: "resource",
+                      resource: {
+                        uri: pathToFileURL(filePath).href,
+                        mimeType: summary.mimeType,
+                        text: content,
+                      },
+                    });
+                  } else {
+                    stagedNotes.push(
+                      `[Attached file: ${summary.displayName} (${summary.mimeType}, ${summary.sizeBytes} bytes) staged at ${filePath}]`,
+                    );
+                  }
+                }
+              }
+              const combinedText = [text.trim(), ...stagedNotes].filter(Boolean).join("\n\n");
+              if (combinedText) {
+                blocks.unshift({ type: "text", text: combinedText });
+              }
+              if (blocks.length === 0) {
+                blocks.push({ type: "text", text: "See attached files." });
+              }
               promptActive = true;
               turnId = `turn-${randomUUID()}`;
               const currentTurnId = turnId;
               void connection.agent
                 .request(acp.methods.agent.session.prompt, {
                   sessionId: created.sessionId,
-                  prompt: [{ type: "text", text }],
+                  prompt: blocks,
                 })
                 .then((result) => {
                   promptActive = false;

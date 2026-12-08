@@ -30,8 +30,8 @@ export const codexCapabilities: RuntimeCapabilities = {
   modes: false,
   plans: false,
   commands: true,
-  images: false,
-  files: false,
+  images: true,
+  files: true,
 };
 
 type Item = {
@@ -819,7 +819,7 @@ function codexSession(
       }
       return getControls();
     },
-    async prompt(text) {
+    async prompt(text, attachments) {
       if (active || lost || updatingExecution || unconfirmedExecution)
         throw new Error("Codex is busy, disconnected, or awaiting confirmed permissions");
       active = true;
@@ -830,12 +830,41 @@ function codexSession(
         (text !== "/compact" && model && (overrides.model || overrides.effort)
           ? confirmedCollaboration
           : undefined);
+      const localImages: Array<{ type: "localImage"; path: string }> = [];
+      const stagedNotes: string[] = [];
+      if (attachments && attachments.length > 0 && text !== "/compact") {
+        for (const attachment of attachments) {
+          if (attachment.summary.mimeType.startsWith("image/")) {
+            localImages.push({ type: "localImage", path: attachment.filePath });
+          } else {
+            stagedNotes.push(
+              `[Attached file: ${attachment.summary.displayName} (${attachment.summary.mimeType}, ${attachment.summary.sizeBytes} bytes) staged at ${attachment.filePath}]`,
+            );
+          }
+        }
+      }
+      const effectiveText = [text.trim(), ...stagedNotes].filter(Boolean).join("\n\n");
+      const codexInput: Array<
+        | { type: "text"; text: string; text_elements: unknown[] }
+        | { type: "localImage"; path: string }
+      > = [
+        ...(effectiveText || localImages.length === 0
+          ? [
+              {
+                type: "text" as const,
+                text: effectiveText || "See attached image.",
+                text_elements: [],
+              },
+            ]
+          : []),
+        ...localImages,
+      ];
       const request =
         text === "/compact"
           ? rpc.request<{ turn?: Turn }>("thread/compact/start", { threadId: thread.id })
           : rpc.request<{ turn: Turn }>("turn/start", {
               threadId: thread.id,
-              input: [{ type: "text", text, text_elements: [] }],
+              input: codexInput,
               ...overrides,
               ...(collaboration && {
                 collaborationMode: {

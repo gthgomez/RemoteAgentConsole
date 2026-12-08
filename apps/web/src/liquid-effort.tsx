@@ -28,21 +28,29 @@ function orderedLevels(choices: readonly Level[]) {
 export function LiquidEffort({
   choices,
   current,
+  pendingValue,
   disabled,
   onSelect,
 }: {
   choices: readonly Level[];
   current: string;
+  pendingValue?: string | undefined;
   disabled: boolean;
   onSelect(value: string): void;
 }) {
-  const defaultOption = choices.find(({ value }) => value === "default");
+  const defaultOption = choices.find(({ value }) => value === "default" || value === "auto");
   const explicitChoices = defaultOption
     ? choices.filter((choice) => choice !== defaultOption)
     : choices;
   const levels = orderedLevels(explicitChoices);
-  const selected = choices.find(({ value }) => value === current);
-  const selectedIndex = levels?.findIndex(({ value }) => value === current) ?? -1;
+  const [localPending, setLocalPending] = useState<string>();
+  const activeTarget = pendingValue ?? localPending;
+  const effectiveCurrent = activeTarget ?? current;
+  const confirmed = choices.find(({ value }) => value === current);
+  const selected = choices.find(({ value }) => value === effectiveCurrent);
+  const selectedIndex = levels?.findIndex(({ value }) => value === effectiveCurrent) ?? -1;
+  const isNeutral = Boolean(defaultOption && effectiveCurrent === defaultOption.value);
+
   const [preview, setPreview] = useState<number>();
   const drag = useRef<{ id: number; left: number; width: number; current: string } | undefined>(
     undefined,
@@ -57,6 +65,16 @@ export function LiquidEffort({
       slider.current.releasePointerCapture(pointer.id);
     setPreview(undefined);
   }, []);
+
+  useEffect(() => {
+    if (current !== undefined) setLocalPending(undefined);
+  }, [current]);
+
+  useEffect(() => {
+    if (!disabled && pendingValue === undefined) {
+      setLocalPending(undefined);
+    }
+  }, [disabled, pendingValue]);
 
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -78,22 +96,25 @@ export function LiquidEffort({
     return <p className="selector-note">No reasoning setting is available.</p>;
   if (choices.length === 1)
     return <p className="selector-note">{choices[0]?.label} · only available effort</p>;
-  if (!levels || levels.length < 2 || selectedIndex < 0) {
+  if (!levels || levels.length < 2 || (!isNeutral && selectedIndex < 0)) {
     return (
       <ul className="selector-rows" aria-label="Reasoning options">
         {choices.map(({ value, label, description }) => (
           <li key={value}>
             <button
               type="button"
-              aria-pressed={current === value}
+              aria-pressed={effectiveCurrent === value}
               disabled={disabled}
-              onClick={() => onSelect(value)}
+              onClick={() => {
+                setLocalPending(value);
+                onSelect(value);
+              }}
             >
               <span>
                 <strong>{label}</strong>
                 {description && <small>{description}</small>}
               </span>
-              {current === value && (
+              {effectiveCurrent === value && (
                 <span className="selector-check" aria-hidden="true">
                   ✓
                 </span>
@@ -106,8 +127,11 @@ export function LiquidEffort({
   }
 
   const last = levels.length - 1;
-  const fraction = preview ?? selectedIndex / last;
-  const shown = levels[Math.round(fraction * last)];
+  const fraction = preview ?? (isNeutral ? 0 : Math.max(0, Math.min(1, selectedIndex / last)));
+  const shown =
+    preview !== undefined
+      ? levels[Math.round(preview * last)]
+      : (selected ?? (isNeutral ? defaultOption : undefined));
   const percent = (value: number) => `${value * 100}%`;
   const position = (x: number, left: number, width: number) =>
     Math.max(0, Math.min(1, (x - left) / width));
@@ -134,21 +158,50 @@ export function LiquidEffort({
     if (!pointer || pointer.id !== event.pointerId) return;
     event.preventDefault();
     const next = levels?.[Math.round(position(event.clientX, pointer.left, pointer.width) * last)];
-    cancel();
-    if (next && next.value !== current && !disabled && pointer.current === current)
+    if (next && next.value !== current && !disabled && pointer.current === current) {
+      setLocalPending(next.value);
+      cancel();
       onSelect(next.value);
+    } else {
+      cancel();
+    }
   }
 
+  const showNeutralRail = isNeutral && preview === undefined;
+
   return (
-    <div className="liquid-effort" data-dragging={preview !== undefined}>
+    <div
+      className="liquid-effort"
+      data-dragging={preview !== undefined}
+      data-pending={Boolean(activeTarget && activeTarget !== current)}
+    >
       <div className="effort-caption">
         <span>Reasoning effort</span>
-        <strong key={shown?.value} aria-hidden="true">
-          {shown?.label}
-        </strong>
+        <span className="effort-header-actions">
+          {defaultOption && (
+            <button
+              type="button"
+              className="effort-default-pill"
+              aria-pressed={isNeutral && preview === undefined}
+              disabled={disabled}
+              onClick={() => {
+                if (defaultOption.value !== current) {
+                  setLocalPending(defaultOption.value);
+                  onSelect(defaultOption.value);
+                }
+              }}
+            >
+              {defaultOption.label}
+            </button>
+          )}
+          <strong key={shown?.value} aria-hidden="true">
+            {shown?.label}
+          </strong>
+        </span>
       </div>
       <div
         className="liquid-control"
+        data-neutral={showNeutralRail}
         style={{ "--liquid-value": percent(fraction) } as CSSProperties}
       >
         <div className="liquid-rail" ref={rail} aria-hidden="true">
@@ -157,21 +210,21 @@ export function LiquidEffort({
             <span
               key={value}
               className="liquid-marker"
-              data-filled={index / last <= fraction}
+              data-filled={!showNeutralRail && index / last <= fraction}
               style={{ insetInlineStart: percent(index / last) }}
             />
           ))}
-          <span className="liquid-thumb" />
+          {!showNeutralRail && <span className="liquid-thumb" />}
         </div>
         <input
           ref={slider}
           aria-label="Reasoning effort"
-          aria-valuetext={selected?.label}
+          aria-valuetext={confirmed?.label ?? shown?.label}
           type="range"
           min={0}
           max={last}
           step={1}
-          value={selectedIndex}
+          value={selectedIndex >= 0 ? selectedIndex : 0}
           aria-disabled={disabled}
           onKeyDown={(event) => {
             if (
@@ -196,7 +249,10 @@ export function LiquidEffort({
           onLostPointerCapture={cancel}
           onChange={(event) => {
             const next = levels[event.currentTarget.valueAsNumber];
-            if (!disabled && !drag.current && next && next.value !== current) onSelect(next.value);
+            if (!disabled && !drag.current && next && next.value !== current) {
+              setLocalPending(next.value);
+              onSelect(next.value);
+            }
           }}
         />
       </div>
@@ -205,16 +261,6 @@ export function LiquidEffort({
         <span>{levels[last]?.label}</span>
       </div>
       {selected?.description && <p className="selector-note">{selected.description}</p>}
-      {defaultOption && (
-        <button
-          type="button"
-          className="quiet-action"
-          disabled={disabled}
-          onClick={() => onSelect(defaultOption.value)}
-        >
-          Use model default
-        </button>
-      )}
     </div>
   );
 }

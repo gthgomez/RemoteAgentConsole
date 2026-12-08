@@ -37,6 +37,10 @@ const windowsInstallations = {
     names: ["opencode.exe"],
     npm: [["@opencode", "cli", "bin", "opencode.exe"]],
   },
+  antigravity: {
+    names: ["agy.exe"],
+    npm: [] as string[][],
+  },
 };
 
 export function resolveRuntimeLaunch(
@@ -45,10 +49,11 @@ export function resolveRuntimeLaunch(
   explicit?: string,
 ): Launch | undefined {
   if (explicit !== undefined) return executable(explicit);
-  if (process.platform !== "win32") return { command: id, args: [] };
+  if (process.platform !== "win32") return { command: id === "antigravity" ? "agy" : id, args: [] };
   const installation = windowsInstallations[id];
   const path = Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1];
   const directories = [
+    ...(id === "antigravity" && env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, "agy", "bin")] : []),
     ...(path?.split(delimiter) ?? []),
     ...(env.APPDATA ? [join(env.APPDATA, "npm")] : []),
   ];

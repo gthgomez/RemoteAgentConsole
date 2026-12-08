@@ -120,6 +120,7 @@ describe("general runtime supervisor", () => {
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
         RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),
+        RAC_ANTIGRAVITY_EXECUTABLE: executables.openCode,
       },
       adapterFactory: createFakeAcpFactory(received, cancelled),
     });
@@ -135,6 +136,7 @@ describe("general runtime supervisor", () => {
       { id: "command-code", installed: true, version: expectedVersions.commandCode },
       { id: "opencode", installed: true, version: expectedVersions.openCode },
       { id: "codex", installed: false, version: undefined },
+      { id: "antigravity", installed: true, version: expectedVersions.openCode },
     ]);
 
     const onEvent = vi.fn();
@@ -149,7 +151,7 @@ describe("general runtime supervisor", () => {
     await session.respondPermission("host-session:runtime-permission", "allow-once");
     await session.cancel("hello");
 
-    expect(received).toHaveLength(2);
+    expect(received).toHaveLength(3);
     expect(cancelled).toEqual(["opencode"]);
     expect(received[1]).toMatchObject({
       id: "opencode",
@@ -194,6 +196,7 @@ describe("general runtime supervisor", () => {
         RAC_COMMAND_CODE_EXECUTABLE: executables.commandCode,
         RAC_OPENCODE_EXECUTABLE: executables.openCode,
         RAC_CODEX_EXECUTABLE: join(executables.openCode, "missing"),
+        RAC_ANTIGRAVITY_EXECUTABLE: join(executables.openCode, "missing"),
       },
       adapterFactory: createFakeAcpFactory(received),
     });
@@ -205,6 +208,7 @@ describe("general runtime supervisor", () => {
       "command-code",
       "opencode",
       "codex",
+      "antigravity",
     ]);
     const created = await app.inject({
       method: "POST",

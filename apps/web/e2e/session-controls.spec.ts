@@ -276,13 +276,15 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   await page.getByRole("button", { name: /Deep model.*High/i }).click();
   await expect(settings.getByRole("button", { name: /Deep model/ })).toBeVisible();
   await expect(effort).toHaveAttribute("aria-valuetext", "High");
-  await settings.getByRole("button", { name: "Use model default" }).click();
-  await expect(effort).toHaveCount(0);
+  await settings.getByRole("button", { name: "Default", exact: true }).click();
+  await expect(effort).toHaveCount(1);
+  await expect(settings.locator(".liquid-control")).toHaveAttribute("data-neutral", "true");
   await expect(settings.getByRole("button", { name: "Default", exact: true })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
-  await settings.getByRole("button", { name: "High", exact: true }).click();
+  await effort.focus();
+  await effort.press("ArrowRight");
   await expect(effort).toHaveAttribute("aria-valuetext", "High");
   await page.screenshot({
     path: testInfo.outputPath("session-controls-412.png"),

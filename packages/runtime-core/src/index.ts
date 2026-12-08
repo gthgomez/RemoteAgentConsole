@@ -1,4 +1,5 @@
 import type {
+  AttachmentSummary,
   ChangeSessionControl,
   CodexExecutionSettings,
   NativeSessionSummary,
@@ -6,6 +7,11 @@ import type {
   SessionControls,
   ToolDetails,
 } from "@remote-agent-console/contracts";
+
+export interface RuntimePromptAttachment {
+  summary: AttachmentSummary;
+  filePath: string;
+}
 
 export type RuntimeEvent =
   | { type: "message.delta"; turnId: string; text: string; messageId?: string }
@@ -45,7 +51,7 @@ export interface RuntimeSession {
   subscribe(listener: (event: RuntimeEvent) => void): () => void;
   getControls?(): SessionControls | Promise<SessionControls>;
   setControl?(input: ChangeSessionControl): Promise<SessionControls>;
-  prompt(text: string): Promise<void>;
+  prompt(text: string, attachments?: readonly RuntimePromptAttachment[]): Promise<void>;
   cancel(): Promise<void>;
   resolvePermission(permissionId: string, optionId: string): Promise<void>;
   close(): Promise<void>;
