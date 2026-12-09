@@ -707,16 +707,10 @@ it("parses remote branches accurately and verifies real Git remote state indepen
     GIT_COMMITTER_NAME: "Test",
     GIT_COMMITTER_EMAIL: "test@example.com",
   };
-  execFileSync(realGit, ["init", "--bare", bareDir], { env: gitEnv });
-  execFileSync(realGit, ["clone", bareDir, seedDir], { env: gitEnv });
-  execFileSync(realGit, ["checkout", "-b", "main"], { cwd: seedDir, env: gitEnv });
+  execFileSync(realGit, ["init", "--bare", "--initial-branch=main", bareDir], { env: gitEnv });
+  execFileSync(realGit, ["init", "--initial-branch=main", seedDir], { env: gitEnv });
   execFileSync(realGit, ["commit", "--allow-empty", "-m", "initial"], {
     cwd: seedDir,
-    env: gitEnv,
-  });
-  execFileSync(realGit, ["push", "-u", "origin", "main"], { cwd: seedDir, env: gitEnv });
-  execFileSync(realGit, ["symbolic-ref", "HEAD", "refs/heads/main"], {
-    cwd: bareDir,
     env: gitEnv,
   });
   execFileSync(realGit, ["checkout", "-b", "feature/pushed"], { cwd: seedDir, env: gitEnv });
@@ -724,13 +718,12 @@ it("parses remote branches accurately and verifies real Git remote state indepen
     cwd: seedDir,
     env: gitEnv,
   });
-  execFileSync(realGit, ["push", "-u", "origin", "feature/pushed"], {
+  execFileSync(realGit, ["push", bareDir, "main", "feature/pushed"], {
     cwd: seedDir,
     env: gitEnv,
   });
 
   execFileSync(realGit, ["clone", bareDir, workDir], { env: gitEnv });
-  execFileSync(realGit, ["checkout", "main"], { cwd: workDir, env: gitEnv });
   execFileSync(realGit, ["remote", "set-url", "origin", "https://github.com/example/repo.git"], {
     cwd: workDir,
     env: gitEnv,
