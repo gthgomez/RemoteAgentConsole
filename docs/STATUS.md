@@ -2,7 +2,7 @@
 
 ## Native usage monitor
 
-The composer and dashboard expose Fieldwork usage views. The host records runtime context and token observations alongside the existing session event log and reads Codex account allowances through the native app server. See the [installed compatibility and evidence matrix](usage-compatibility.md) for per-harness coverage and qualification limits.
+The composer and dashboard expose Fieldwork usage views. The host records runtime context and token observations alongside the existing session event log and reads account allowances through the Codex app server and Antigravity’s version-gated quota command. See the [installed compatibility and evidence matrix](usage-compatibility.md) for per-harness coverage and qualification limits.
 
 ## Task-first Cloud launch
 

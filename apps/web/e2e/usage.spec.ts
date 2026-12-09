@@ -4,7 +4,7 @@ test("usage inspection in an active conversation never posts a prompt", async ({
   await page.setViewportSize({ width: 390, height: 844 });
   const timestamp = "2026-12-08T12:00:00.000Z";
   const usage = {
-    provider: "openai",
+    provider: "antigravity",
     context: { used: 860, size: 1000, quality: "observed" },
     observedAt: timestamp,
     history: [],
@@ -14,7 +14,7 @@ test("usage inspection in an active conversation never posts a prompt", async ({
     nativeSessionId: "usage-native",
     machineId: "QA",
     projectId: "project",
-    runtimeId: "codex",
+    runtimeId: "antigravity",
     status: "running",
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -49,6 +49,21 @@ test("usage inspection in an active conversation never posts a prompt", async ({
             id: "codex",
             name: "Codex",
             account: { state: "observed", limits: [{ label: "Weekly", remainingPercent: 12 }] },
+          },
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            account: {
+              state: "observed",
+              provider: "Google Antigravity",
+              limits: [
+                {
+                  label: "Gemini Models · Five Hour Limit",
+                  remainingPercent: 27,
+                  windowMinutes: 300,
+                },
+              ],
+            },
           },
           {
             id: "opencode",
@@ -92,15 +107,20 @@ test("usage inspection in an active conversation never posts a prompt", async ({
   await expect(panel).toBeVisible();
   await expect(panel.getByRole("heading", { name: "Codex" })).toBeVisible();
   await expect(panel.getByText("Weekly · 12% remaining")).toBeVisible();
+  await expect(
+    panel.getByText("Gemini Models · Five Hour Limit (5 hours) · 27% remaining"),
+  ).toBeVisible();
   await expect(panel.getByRole("heading", { name: "OpenCode local activity" })).toBeVisible();
   await expect(panel.getByText("9 sessions")).toBeVisible();
   await panel.getByRole("button", { name: "Close" }).click();
   await expect(panel).toHaveCount(0);
-  const trigger = page.getByRole("button", { name: /context.*Usage|context.*allowance/ });
+  const trigger = page.getByRole("button", { name: /context.*27% allowance/ });
   await expect(trigger).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(panel.getByRole("heading", { name: "Context" })).toBeVisible();
   await expect(panel.getByText(/860.*1,000 tokens/)).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Account allowance" })).toBeVisible();
+  await expect(panel.getByText(/Gemini Models.*27% remaining/)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
   expect(prompts).toBe(0);
