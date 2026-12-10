@@ -28,7 +28,7 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const original = window.fetch.bind(window);
     window.fetch = (input, init) => {
@@ -261,16 +261,26 @@ test("uses approved cloud execution and reconciles an ambiguous submission with 
   await page.getByRole("button", { name: "New session" }).click();
   const dialog = page.getByRole("dialog", { name: "New session" });
   await expect(dialog.getByRole("radio", { name: /^Local/ })).toBeChecked();
+  const config = dialog.locator(".qp-launch-configuration");
+  await expect(dialog.locator(".qp-sheet-frame")).toHaveCSS("--background", "#07132c");
+  await expect(config).toHaveCSS("--background", "#171229");
   await dialog.getByRole("radio", { name: "Cloud", exact: true }).check();
   await expect(dialog.getByText("This project has no approved cloud repository.")).toBeVisible();
   await dialog.getByRole("button", { name: /^Project/ }).click();
   await dialog.getByRole("button", { name: /Approved/ }).click();
   await expect(dialog.getByLabel("Base branch")).toHaveValue("review");
+  await expect(config).toHaveCSS("--action", "#c7b8f5");
+  await expect(dialog.getByRole("searchbox", { name: "Find branch" })).toHaveCSS(
+    "background-color",
+    "rgb(23, 18, 41)",
+  );
   await expect(dialog.getByText(/local commit.*absent from the GitHub branch/)).toBeVisible();
   await dialog.getByLabel("Requested model").selectOption("provider/coder");
   await dialog.getByLabel("Requested effort").selectOption("medium");
   await dialog.getByRole("button", { name: "Save cloud draft" }).click();
   await expect(page.getByRole("heading", { name: repository })).toBeVisible();
+  await expect(page.locator(".adaptive-workspace")).toHaveAttribute("data-harness", "command-code");
+  await expect(page.locator(".adaptive-workspace")).toHaveCSS("--background", "#171229");
   await expect(page.getByText("Host connected")).toBeVisible();
   expect(createRequests).toEqual([
     {

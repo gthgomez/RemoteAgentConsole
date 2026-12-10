@@ -6,7 +6,7 @@ import type {
 import type { CloudReadiness } from "@remote-agent-console/contracts";
 import { useCallback, useEffect, useState } from "react";
 import { WorkspaceSheet } from "./adaptive-navigation";
-import { AppearancePanel, type AppearanceSettings, type presentation } from "./appearance";
+import { AppearancePanel, type AppearanceSettings, type platformPresentation } from "./appearance";
 import {
   clearCachedSessions,
   isPersistentCacheEnabled,
@@ -462,7 +462,7 @@ export function WorkspaceSettings({
   onChange,
   onClose,
 }: {
-  theme: ReturnType<typeof presentation>;
+  theme: ReturnType<typeof platformPresentation>;
   settings: AppearanceSettings;
   onChange(value: AppearanceSettings): void;
   onClose(): void;
@@ -472,8 +472,7 @@ export function WorkspaceSettings({
     <WorkspaceSheet title="Settings" className="qp-sheet" onClose={onClose}>
       <div
         className="qp-sheet-frame"
-        style={theme.style}
-        data-scheme={theme.scheme}
+        {...theme}
         data-motion={settings.motion.mode === "reduced" ? "reduced" : undefined}
       >
         <header className="qp-sheet-header">

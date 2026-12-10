@@ -11,9 +11,9 @@ import {
   type SessionPreferences,
   WorkspaceIcon,
 } from "./adaptive-navigation";
-import { type AppearanceSettings, presentation } from "./appearance";
+import { type AppearanceSettings, presentation, runtimeAccent } from "./appearance";
 import { UsageMonitor } from "./usage-monitor";
-import { client, formatDate, RuntimeMark } from "./workspace";
+import { client, FieldworkMark, formatDate, RuntimeMark } from "./workspace";
 import "./dashboard.css";
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
@@ -77,12 +77,7 @@ function SessionRow({
   onSelect: DashboardProps["onSelect"];
 }) {
   const { item, agent, project, title, runtime, status, statusKey, group, preference } = entry;
-  const identity = presentation(
-    { ...settings, scheme, mode: settings.mode === "custom" ? "custom" : "unified" },
-    scheme,
-    runtime,
-    item.runtimeId,
-  );
+  const accent = runtimeAccent(scheme, runtime, item.runtimeId);
   const motion = presentation(settings, scheme, runtime, item.runtimeId).motion;
   const working = group === "Active" && statusKey !== "stopping";
   const activity = useActivityAnimation<HTMLSpanElement>(working && motion.animate);
@@ -101,9 +96,7 @@ function SessionRow({
     <button
       type="button"
       className="quiet-session-row"
-      style={
-        { color: "inherit", "--session-accent": identity.style["--accent"] } as React.CSSProperties
-      }
+      style={{ color: "inherit", "--session-accent": accent } as React.CSSProperties}
       onClick={() => onSelect(item.id)}
     >
       <RuntimeMark id={item.runtimeId} />
@@ -163,9 +156,7 @@ export function Dashboard({
     <div className="quiet-dashboard" data-motion={settings.motion.mode}>
       <header className="quiet-dashboard-header">
         <div className="quiet-dashboard-brand">
-          <span className="quiet-brand-mark" aria-hidden="true">
-            F
-          </span>
+          <FieldworkMark />
           <h1>Fieldwork</h1>
         </div>
         <div className="quiet-dashboard-connection">

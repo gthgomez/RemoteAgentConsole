@@ -1,18 +1,17 @@
 const CACHE_NAME = `rac-app-shell-${__RAC_CACHE_VERSION__}`;
 const CACHE_PREFIX = "rac-app-shell-";
-const PRECACHE_URLS = [
-  "/",
-  "/manifest.webmanifest",
-  "/icons/fieldwork.svg",
-  "/icons/fieldwork-192.png",
-  "/icons/fieldwork-512.png",
-  ...__RAC_BUILD_ASSETS__,
-];
+const PRECACHE_URLS = ["/", "/manifest.webmanifest", ...__RAC_BUILD_ASSETS__];
 const PRECACHE_PATHS = new Set(PRECACHE_URLS);
 const DEV_ASSET_PATHS = ["/src/", "/node_modules/.vite/", "/@vite/", "/@react-refresh"];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_PATHS)));
+  event.waitUntil(
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        cache.addAll(PRECACHE_URLS.map((url) => new Request(url, { cache: "reload" }))),
+      ),
+  );
   self.skipWaiting();
 });
 

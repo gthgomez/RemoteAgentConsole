@@ -66,6 +66,35 @@ const base: Record<Scheme, Palette> = {
   },
 };
 
+const platform = {
+  light: {
+    background: "#f4f8ff",
+    surface: "#ffffff",
+    elevated: "#e7f0fc",
+    border: "#a4b9d1",
+    text: "#102344",
+    secondary: "#354f70",
+    muted: "#4c6582",
+    accent: "#0754b8",
+    ok: "#086a4b",
+    warning: "#885500",
+    danger: "#b3233a",
+  },
+  dark: {
+    background: "#07132c",
+    surface: "#0e2041",
+    elevated: "#162d51",
+    border: "#304c73",
+    text: "#f4f8ff",
+    secondary: "#b5c7e0",
+    muted: "#93accc",
+    accent: "#65d9ff",
+    ok: "#68dcab",
+    warning: "#f8c56d",
+    danger: "#ff9a9f",
+  },
+} as const;
+
 const runtimes: Record<
   string,
   { name: string; mark: string; light: Partial<Palette>; dark: Partial<Palette> }
@@ -264,6 +293,62 @@ export function runtimeName(id: string, summary?: RuntimeSummary) {
   return summary?.displayName ?? runtimes[id]?.name ?? id;
 }
 
+type PlatformPresentation = {
+  "data-theme-scope": "platform";
+  "data-scheme": Scheme;
+  style: CSSProperties & {
+    "--background": string;
+    [property: `--${string}`]: string;
+  };
+};
+
+export function platformPresentation(
+  settings: AppearanceSettings,
+  systemScheme: Scheme,
+): PlatformPresentation {
+  const scheme = settings.scheme === "system" ? systemScheme : settings.scheme;
+  const colors = platform[scheme];
+  const accent =
+    settings.mode === "custom"
+      ? (legibleColor(
+          [settings.accents[scheme]],
+          [colors.background, colors.surface, colors.elevated],
+        ) ?? colors.accent)
+      : colors.accent;
+  return {
+    "data-theme-scope": "platform",
+    "data-scheme": scheme,
+    style: {
+      ...presentation(settings, scheme).style,
+      "--background": colors.background,
+      "--surface": colors.surface,
+      "--elevated": colors.elevated,
+      "--navigation": colors.background,
+      "--border": colors.border,
+      "--text": colors.text,
+      "--secondary-text": colors.secondary,
+      "--muted": colors.muted,
+      "--accent": accent,
+      "--on-accent": contrast("#ffffff", accent) >= 4.5 ? "#ffffff" : "#101418",
+      "--action": "#175cd3",
+      "--on-action": "#ffffff",
+      "--ok": colors.ok,
+      "--warning": colors.warning,
+      "--danger": colors.danger,
+    },
+  };
+}
+
+export function runtimeAccent(scheme: Scheme, runtime?: RuntimeSummary, id = runtime?.id) {
+  const colors = platform[scheme];
+  const native = presentation({ ...defaults, scheme }, scheme, runtime, id).style["--accent"];
+  const fallback = id && Object.hasOwn(runtimes, id) ? runtimes[id]?.[scheme].accent : undefined;
+  return legibleColor(
+    [native ?? colors.accent, fallback ?? colors.accent, colors.accent],
+    [colors.background, colors.surface],
+  );
+}
+
 export function presentation(
   settings: AppearanceSettings,
   systemScheme: Scheme,
@@ -327,6 +412,10 @@ export function presentation(
   style["--warning"] = legibleColor(["#754b0e", "#ffda96"], surfaces) ?? palette.text;
   style["--danger"] = legibleColor(["#a33935", "#ffb6a8"], surfaces) ?? palette.text;
   style["--on-accent"] = contrast("#ffffff", palette.accent) >= 4.5 ? "#ffffff" : "#101418";
+  style["--action"] = palette.accent;
+  style["--on-action"] = style["--on-accent"];
+  style["--elevated"] = palette.surface;
+  style["--secondary-text"] = palette.muted;
   return {
     scheme,
     style,

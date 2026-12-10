@@ -79,7 +79,7 @@
   --harness-ambient: #4567b3;
 }
 
-.qp-task-launcher .qp-sheet-frame[data-harness],
+.qp-launch-configuration[data-harness],
 [data-harness] .activity-empty {
   background-image: radial-gradient(
     ellipse at top center,

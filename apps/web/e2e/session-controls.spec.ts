@@ -58,9 +58,12 @@ test("full access confirmation expires when the attachment configuration changes
     }
     return route.fulfill({ json: { session } });
   });
+  await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/sessions/authority");
   await page.getByRole("button", { name: "Permissions: Read-only" }).click();
   const panel = page.getByRole("dialog", { name: "Permissions" });
+  await expect(panel).toHaveCSS("--accent", "#bba5f9");
+  await expect(panel).toHaveCSS("--background", "#121327");
   const full = panel.getByRole("button", { name: "Full access", exact: true });
   await full.click();
   const confirm = panel.getByRole("button", { name: "Confirm full access" });
