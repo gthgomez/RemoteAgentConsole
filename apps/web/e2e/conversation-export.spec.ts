@@ -234,6 +234,7 @@ test("copies original Markdown and code and previews an exact redacted review re
   await expect(review).toBeFocused();
 
   await page.getByRole("button", { name: "Session details", exact: true }).click();
+  await page.getByText("Export conversation", { exact: true }).click();
   await page.getByLabel("Export format").selectOption("json");
   await page.getByRole("button", { name: "Download", exact: true }).click();
   const pending = page.waitForEvent("download");
