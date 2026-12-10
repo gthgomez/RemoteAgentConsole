@@ -4,10 +4,10 @@ import type {
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
 import { cloudIsWorking } from "@remote-agent-console/contracts";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { runtimeName } from "./appearance";
+import { type CSSProperties, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type platformPresentation, runtimeAccent, runtimeName } from "./appearance";
 import { cloudStateText } from "./cloud-ui";
-import { projectName, RuntimeMark, statusText, storageText } from "./workspace";
+import { FieldworkMark, projectName, RuntimeMark, statusText, storageText } from "./workspace";
 
 export type SessionOrganizing = { name?: string; pinned?: boolean; archived?: boolean };
 export type SessionPreferences = Record<string, SessionOrganizing>;
@@ -66,12 +66,14 @@ export function useWideLayout(query: string) {
 export function WorkspaceSheet({
   title,
   className,
+  appearance,
   onClose,
   onNativeClose,
   children,
 }: {
   title: string;
   className: string;
+  appearance?: ReturnType<typeof platformPresentation>;
   onClose(): void;
   onNativeClose?(): void;
   children: ReactNode;
@@ -92,6 +94,7 @@ export function WorkspaceSheet({
       ref={dialog}
       aria-label={title}
       className={className}
+      {...appearance}
       onClose={(event) => {
         if (!event.currentTarget.open) onNativeClose?.();
       }}
@@ -536,12 +539,14 @@ export function WorkspaceNavigation({
   sessionId,
   preferences,
   hostOnline,
+  scheme,
   onSelect,
   onHome,
   onNew,
   onResume,
 }: BrowserData & {
   sessionId: string;
+  scheme: "light" | "dark";
   onSelect(id: string): void;
   onHome(view: "sessions" | "settings"): void;
   onNew(): void;
@@ -551,9 +556,7 @@ export function WorkspaceNavigation({
   return (
     <nav aria-label="Session navigation" className="adaptive-navigation">
       <button type="button" className="nav-brand" onClick={() => onHome("sessions")}>
-        <span className="quiet-brand-mark" aria-hidden="true">
-          F
-        </span>{" "}
+        <FieldworkMark />
         Fieldwork
       </button>
       <div className="nav-primary-actions">
@@ -579,6 +582,7 @@ export function WorkspaceNavigation({
           hostOnline={hostOnline}
           renderEntry={({
             item,
+            runtime,
             title,
             project,
             agent,
@@ -590,6 +594,11 @@ export function WorkspaceNavigation({
             <button
               type="button"
               className="nav-session"
+              style={
+                {
+                  "--session-accent": runtimeAccent(scheme, runtime, item.runtimeId),
+                } as CSSProperties
+              }
               aria-current={item.id === sessionId ? "page" : undefined}
               onClick={() => onSelect(item.id)}
             >

@@ -1,5 +1,28 @@
 # Status
 
+## Aurora Frontier Classic
+
+Fieldwork uses the Aurora Frontier Classic mountain emblem and light and dark palettes for
+startup, pairing, sessions, the agent and project pickers, global settings, and session
+navigation. Agent and session marks keep their harness accents. The installer keeps the same
+manifest identity. Its versioned icon URLs include a separate opaque maskable icon. The service
+worker cache version includes the bytes of every manifest icon.
+
+Task configuration follows the selected agent. Conversations and session-local controls follow
+the session snapshot, including local and Cloud Command Code. A session without a known identity
+uses the existing neutral appearance while its snapshot loads. Global navigation and the
+workspace each resolve appearance independently. Native dialogs and popovers retain the theme of
+their DOM ancestors. System, custom and reduced-motion preferences use the existing resolver.
+
+The SVG master and the 192px and 512px rasters come from the supplied Aurora Frontier Classic
+v2 emblem. The maskable raster centers a 340px copy on an opaque 512px midnight-navy canvas so
+the stars and mountain facets fit inside the safe circle.
+
+The browser and service worker suites use isolated fixtures. Installed icon refresh timing on an
+existing physical device needs separate qualification. Roll back the source, manifest, icons and
+worker together. A prior shell can then take over through the normal service worker update while
+keeping the manifest identity and browser-local state.
+
 ## Native usage monitor
 
 The composer and dashboard expose Fieldwork usage views. The host records runtime context and token observations alongside the existing session event log and reads account allowances through the Codex app server and Antigravity’s version-gated quota command. See the [installed compatibility and evidence matrix](usage-compatibility.md) for per-harness coverage and qualification limits.

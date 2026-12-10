@@ -74,6 +74,12 @@ export function errorMessage(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
+export function FieldworkMark({ className = "quiet-brand-mark" }: { className?: string }) {
+  return (
+    <img className={className} src="/icons/fieldwork-aurora.svg" width={40} height={40} alt="" />
+  );
+}
+
 export function RuntimeMark({ id }: { id: string }) {
   return (
     <span className="runtime-mark" aria-hidden="true">

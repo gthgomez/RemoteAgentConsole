@@ -30,7 +30,12 @@ import {
   useWideLayout,
   WorkspaceSheet,
 } from "./adaptive-navigation";
-import { type AppearanceSettings, presentation, runtimeName } from "./appearance";
+import {
+  type AppearanceSettings,
+  type platformPresentation,
+  presentation,
+  runtimeName,
+} from "./appearance";
 import {
   CloudExecutionStatus,
   CloudRecovery,
@@ -101,6 +106,7 @@ export function SessionWorkspace({
   runtimes,
   settings,
   systemScheme,
+  platformTheme,
   onBack,
   navigation,
   modalOpen,
@@ -114,6 +120,7 @@ export function SessionWorkspace({
   runtimes: RuntimeSummary[];
   settings: AppearanceSettings;
   systemScheme: "light" | "dark";
+  platformTheme: ReturnType<typeof platformPresentation>;
   onBack(): void;
   navigation(onClose: () => void): ReactNode;
   modalOpen: boolean;
@@ -1133,6 +1140,7 @@ export function SessionWorkspace({
       className="workspace adaptive-workspace"
       style={theme.style}
       data-scheme={theme.scheme}
+      data-theme-scope="workspace"
       data-harness={theme.identity}
       data-motion={theme.motion.animate}
       data-nav={desktopNavigation && !navigationCollapsed}
@@ -1140,7 +1148,7 @@ export function SessionWorkspace({
       inert={modalOpen}
     >
       {desktopNavigation && !navigationCollapsed && (
-        <aside className="adaptive-sidebar" inert={showApproval}>
+        <aside className="adaptive-sidebar" {...platformTheme} inert={showApproval}>
           {navigation(() => {})}
         </aside>
       )}
@@ -1148,6 +1156,7 @@ export function SessionWorkspace({
         <WorkspaceSheet
           title="Browse sessions"
           className="adaptive-drawer"
+          appearance={platformTheme}
           onClose={() => setNavigationOpen(false)}
         >
           <header className="adaptive-panel-header">

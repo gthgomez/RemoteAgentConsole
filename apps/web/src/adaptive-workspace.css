@@ -35,6 +35,7 @@
 }
 
 .adaptive-sidebar {
+  color: var(--text);
   border-inline-end: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 
@@ -77,9 +78,6 @@
   letter-spacing: -0.04em;
   font-weight: 650;
   margin-bottom: 0.35rem;
-}
-.nav-brand > span {
-  color: var(--accent);
 }
 .nav-new {
   display: flex;
@@ -140,7 +138,8 @@
   border: 0;
   inline-size: 1.85rem;
   block-size: 1.85rem;
-  background: color-mix(in srgb, var(--accent) 11%, var(--background));
+  background: color-mix(in srgb, var(--session-accent, var(--accent)) 11%, var(--background));
+  color: var(--session-accent, var(--accent));
 }
 .nav-session-text {
   min-width: 0;

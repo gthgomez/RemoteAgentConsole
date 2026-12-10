@@ -326,7 +326,8 @@
   font-size: 0.86rem;
 }
 
-.qp-search-label input {
+.qp-search-label input,
+.qp-cloud-branches input {
   border: 1px solid var(--border);
   border-radius: 0.65rem;
   padding-inline: 0.72rem;
@@ -334,7 +335,8 @@
   color: var(--text);
 }
 
-.qp-search-label input::placeholder {
+.qp-search-label input::placeholder,
+.qp-task-composer textarea::placeholder {
   color: var(--muted);
   opacity: 1;
 }
@@ -437,6 +439,20 @@
 .qp-task-launcher .qp-agent:has(input:checked) {
   border-color: var(--accent);
   background-color: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.qp-launch-configuration,
+.qp-launch-footer {
+  color: var(--text);
+  background-color: var(--surface);
+}
+
+.qp-launch-configuration {
+  display: grid;
+  gap: 0.65rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
 }
 
 .qp-launch-targets {

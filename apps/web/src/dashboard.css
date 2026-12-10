@@ -3,7 +3,15 @@
   max-inline-size: 60rem;
   padding-inline: max(1.067rem, env(safe-area-inset-left)) max(1.067rem, env(safe-area-inset-right));
   --dashboard-line: color-mix(in srgb, var(--border) 73%, transparent);
-  --dashboard-hover: color-mix(in srgb, var(--surface) 72%, var(--background));
+  --dashboard-hover: var(--elevated);
+}
+
+[data-theme-scope="platform"]:has(> .quiet-dashboard) {
+  background-image: radial-gradient(
+    ellipse 54rem 20rem at 50% 0,
+    color-mix(in srgb, var(--elevated) 52%, transparent),
+    transparent
+  );
 }
 
 .quiet-dashboard-header,
@@ -17,7 +25,7 @@
 .quiet-dashboard-header {
   justify-content: space-between;
   flex-wrap: wrap;
-  padding-block: max(0.48rem, env(safe-area-inset-top)) 0.58rem;
+  padding-block: max(0.75rem, env(safe-area-inset-top)) 0.75rem;
   gap: 0.4rem 0.75rem;
   border-block-end: 1px solid var(--dashboard-line);
 }
@@ -34,16 +42,10 @@
 }
 
 .quiet-brand-mark {
-  display: inline-grid;
-  place-items: center;
+  display: block;
   flex: none;
-  inline-size: 1.95rem;
-  block-size: 1.95rem;
-  border-radius: 0.53rem;
-  background: color-mix(in srgb, var(--accent) 15%, var(--surface));
-  font-size: 1.02rem;
-  font-weight: 800;
-  color: var(--accent);
+  inline-size: 2.4rem;
+  block-size: 2.4rem;
 }
 
 .quiet-dashboard-connection {
@@ -341,7 +343,7 @@
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0.02rem 0.35rem;
-  color: var(--muted);
+  color: var(--secondary-text);
   font-size: 0.81rem;
   line-height: 1.4;
 }
@@ -401,8 +403,9 @@
   inline-size: 0.92rem;
 }
 
-.adaptive-navigation .nav-brand > .quiet-brand-mark {
-  color: var(--accent);
+.adaptive-navigation .quiet-brand-mark {
+  inline-size: 2.1rem;
+  block-size: 2.1rem;
 }
 
 .nav-primary-actions {

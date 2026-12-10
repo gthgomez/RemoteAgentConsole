@@ -18,7 +18,7 @@ import {
   useSessionBrowserState,
   WorkspaceNavigation,
 } from "./adaptive-navigation";
-import { presentation, useAppearance } from "./appearance";
+import { platformPresentation, presentation, useAppearance } from "./appearance";
 import { cloudPreferencesKey } from "./cloud-ui";
 import { Dashboard } from "./dashboard";
 import {
@@ -36,6 +36,7 @@ import {
   authenticationRequiredEvent,
   client,
   errorMessage,
+  FieldworkMark,
   saveDraft,
   saveText,
   storageText,
@@ -85,9 +86,7 @@ function sessionIdFromPath() {
 function Brand() {
   return (
     <div className="brand">
-      <div className="brand-mark" aria-hidden="true">
-        F
-      </div>
+      <FieldworkMark className="brand-mark" />
       <div>
         <h1>Fieldwork</h1>
         <p>Remote Agent Console</p>
@@ -116,7 +115,14 @@ export function App() {
   const launchReceipts = useRef(new Map<string, LaunchAttempt>());
   const [refresh, setRefresh] = useState(0);
   const { settings, setSettings, systemScheme } = useAppearance();
-  const theme = presentation(settings, systemScheme);
+  const theme = platformPresentation(settings, systemScheme);
+  const chromeColor = theme.style["--background"];
+
+  useEffect(() => {
+    for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+      meta.content = chromeColor;
+    }
+  }, [chromeColor]);
 
   useEffect(() => {
     const showPairing = () => {
@@ -331,9 +337,16 @@ export function App() {
 
   if (pairingRequired) return <PairingPage theme={theme} />;
   if (loading) {
+    const neutral = presentation(settings, systemScheme);
     return (
-      <main className="workspace loading" style={theme.style}>
-        <p role="status">Connecting to your host…</p>
+      <main
+        className="workspace loading"
+        {...(sessionId ? { style: neutral.style, "data-scheme": neutral.scheme } : theme)}
+      >
+        <div className="startup-status" role="status">
+          {!sessionId && <Brand />}
+          <p>{sessionId ? "Connecting to your session." : "Connecting to your host."}</p>
+        </div>
       </main>
     );
   }
@@ -356,6 +369,7 @@ export function App() {
           intent={overlay}
           theme={theme}
           settings={settings}
+          systemScheme={systemScheme}
           projects={projects}
           runtimes={runtimes}
           sessions={sessions}
@@ -387,6 +401,7 @@ export function App() {
           runtimes={runtimes}
           settings={settings}
           systemScheme={systemScheme}
+          platformTheme={theme}
           preference={sessionPreference(preferences, sessionId)}
           onOrganize={organize}
           onBack={() => openSession("")}
@@ -398,6 +413,7 @@ export function App() {
               sessionId={sessionId}
               hostOnline={hostOnline}
               preferences={preferences}
+              scheme={theme["data-scheme"]}
               onSelect={(id) => {
                 onClose();
                 openSession(id);
@@ -426,7 +442,7 @@ export function App() {
   }
 
   return (
-    <div className="workspace" style={theme.style} data-scheme={theme.scheme}>
+    <div className="workspace" {...theme}>
       <Dashboard
         projects={projects}
         runtimes={runtimes}
@@ -449,7 +465,7 @@ export function App() {
   );
 }
 
-function PairingPage({ theme }: { theme: ReturnType<typeof presentation> }) {
+function PairingPage({ theme }: { theme: ReturnType<typeof platformPresentation> }) {
   const [code, setCode] = useState("");
   const [deviceName, setDeviceName] = useState("Android phone");
   const [error, setError] = useState("");
@@ -470,7 +486,7 @@ function PairingPage({ theme }: { theme: ReturnType<typeof presentation> }) {
   }
 
   return (
-    <main className="workspace" style={theme.style} data-scheme={theme.scheme}>
+    <main className="workspace" {...theme}>
       <div className="shell pairing-page">
         <header className="topbar">
           <Brand />

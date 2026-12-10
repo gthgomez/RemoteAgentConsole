@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><title>Fieldwork mountain emblem</title><defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#040C2D"/><stop offset=".63" stop-color="#071F65"/><stop offset="1" stop-color="#0754CD"/></linearGradient>
+<radialGradient id="halo"><stop stop-color="#0CCAFF" stop-opacity=".6"/><stop offset=".48" stop-color="#1176F5" stop-opacity=".35"/><stop offset="1" stop-color="#1176F5" stop-opacity="0"/></radialGradient>
+<linearGradient id="ice" x1="0" y1="0" x2=".9" y2="1"><stop stop-color="#F4FDFF"/><stop offset="1" stop-color="#82D9FF"/></linearGradient>
+<linearGradient id="blue" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#A9E8FF"/><stop offset="1" stop-color="#1765E9"/></linearGradient>
+<linearGradient id="dark" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#174EB4"/><stop offset="1" stop-color="#061338"/></linearGradient>
+<clipPath id="mask"><rect width="512" height="512" rx="112"/></clipPath>
+</defs><g clip-path="url(#mask)"><rect width="512" height="512" fill="url(#sky)"/><ellipse cx="255" cy="278" rx="226" ry="225" fill="url(#halo)"/><g fill="#E7FCFF"><path d="M119 91 L123 104 L136 109 L123 113 L119 126 L114 113 L101 109 L114 104Z"/><path d="M395 82 L400 100 L418 105 L400 111 L395 129 L390 111 L372 105 L390 100Z"/></g><g id="mountains">
+<path d="M30 390 L130 256 L178 298 L256 145 L339 289 L379 256 L484 390 L484 438 L30 438Z" fill="url(#blue)"/>
+<path d="M30 390 L130 256 L178 298 L94 371 Z" fill="url(#ice)"/>
+<path d="M130 256 L178 298 L150 331 L123 302Z" fill="#72C9FF"/>
+<path d="M178 298 L256 145 L256 279 L192 355 L148 333Z" fill="#F1FCFF"/>
+<path d="M256 145 L339 289 L306 327 L256 279Z" fill="#98DFFF"/>
+<path d="M256 279 L306 327 L336 382 L256 430Z" fill="#082A6E"/>
+<path d="M148 333 L192 355 L256 279 L256 430 L89 430Z" fill="url(#blue)"/>
+<path d="M339 289 L379 256 L484 390 L399 385 L371 337Z" fill="url(#blue)"/>
+<path d="M30 390 L94 371 L118 359 L139 365 L148 387 L192 355 L256 430 L256 450 L30 450Z" fill="#104BB7"/>
+<path d="M256 279 L336 382 L371 384 L389 367 L410 378 L484 390 L484 450 L256 450Z" fill="url(#dark)"/>
+</g><path d="M0 436 Q110 421 256 439 Q410 420 512 436 V512 H0Z" fill="#08245E" opacity=".7"/></g></svg>
