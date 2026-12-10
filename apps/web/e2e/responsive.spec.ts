@@ -225,6 +225,7 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   await expect(inspector).toBeVisible();
   await expect(inspector).toHaveCSS("--background", "#151522");
   await expect(inspector).toHaveCSS("--action", "#c6b8ff");
+  await inspector.getByText("Rename on this device", { exact: true }).click();
   await inspector.getByLabel("Session name on this device").fill("Workspace review");
   await inspector.getByRole("button", { name: "Save name" }).click();
   await inspector.getByRole("button", { name: "Pin session" }).click();

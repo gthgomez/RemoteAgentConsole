@@ -18,14 +18,31 @@
 
 .usage-details {
   display: grid;
-  gap: 1rem;
+  gap: 0.9rem;
+  padding: 0.75rem 1rem 1rem;
   overflow-wrap: anywhere;
+}
+
+.usage-details h3,
+.usage-details h4,
+.usage-details p {
+  margin: 0;
+}
+
+.usage-details p + p,
+.usage-details progress + p {
+  margin-block-start: 0.25rem;
 }
 
 .usage-details dl {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr));
   gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.usage-details dt {
+  color: var(--muted);
 }
 
 .usage-details dd {
@@ -33,8 +50,72 @@
   font-variant-numeric: tabular-nums;
 }
 
-.usage-actions {
+.usage-actions,
+.usage-measure {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.35rem 0.75rem;
+}
+
+.usage-actions button,
+.usage-details .inspector-actions button {
+  min-height: 44px;
+}
+
+.usage-actions button[aria-pressed="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.usage-measure {
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.usage-measure strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-metric {
+  display: grid;
+  gap: 0.3rem;
+}
+
+section.usage-metric + section.usage-metric {
+  border-block-start: 1px solid var(--border);
+  padding-block-start: 0.65rem;
+}
+
+.usage-metrics {
+  display: grid;
+  gap: 0.55rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.usage-details progress {
+  display: block;
+  inline-size: 100%;
+  block-size: 0.65rem;
+  accent-color: var(--accent);
+}
+
+.usage-harness {
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.65rem 0.75rem;
+}
+
+.usage-harness > h4 {
+  margin-block-end: 0.45rem;
+}
+
+.usage-actions {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }

@@ -1,5 +1,13 @@
 # Status
 
+## Session inspection panels
+
+Usage and Session details use the existing session presentation and a shared mobile sheet header.
+Usage keeps context and account limits above token details, groups Antigravity windows, and offers
+per-harness account and local activity views. Session details exposes recorded runtime configuration,
+device-local organization, export and links to failed tool calls in the loaded transcript.
+The current host and Galaxy touch behavior require release-specific verification.
+
 ## Aurora Frontier Classic
 
 Fieldwork uses the Aurora Frontier Classic mountain emblem and light and dark palettes for

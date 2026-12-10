@@ -160,7 +160,13 @@ export function Dashboard({
           <h1>Fieldwork</h1>
         </div>
         <div className="quiet-dashboard-connection">
-          <UsageMonitor client={client} connected={hostOnline} />
+          <UsageMonitor
+            client={client}
+            connected={hostOnline}
+            settings={settings}
+            systemScheme={systemScheme}
+            runtimes={runtimes}
+          />
           <span className="quiet-host" data-live={hostOnline} role="status">
             <strong>{hostname}</strong>
             <span>{hostOnline ? "Host online" : "Host unavailable"}</span>

@@ -280,6 +280,13 @@
   min-height: 44px;
   flex: none;
 }
+.adaptive-panel-title .runtime-mark {
+  width: 1.65rem;
+  height: 1.65rem;
+  flex: none;
+  color: var(--accent);
+}
+
 .adaptive-workspace .session-topbar .runtime-mark {
   width: 1.7rem;
   height: 1.7rem;
@@ -717,5 +724,86 @@
     min-height: 44px;
     max-height: 20dvh;
     padding-block: 0.35rem;
+  }
+}
+
+.adaptive-inspector-sheet:has(.adaptive-panel-body)[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.adaptive-inspector-sheet > .adaptive-panel-header {
+  flex: none;
+  background: var(--surface);
+  border-block-end: 1px solid var(--border);
+}
+
+.adaptive-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.adaptive-panel-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 0.75rem;
+}
+
+.inspector-identity {
+  margin: 0;
+  color: var(--accent);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.inspector-disclosure > summary {
+  box-sizing: border-box;
+  min-height: 44px;
+  padding-block: 0.65rem;
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.inspector-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.7rem;
+}
+
+.inspector-actions > h3 {
+  margin: 0;
+}
+
+.inspector-failures {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.inspector-return {
+  align-self: flex-start;
+  margin-inline: 0.75rem;
+  flex: none;
+}
+
+@media (min-width: 48rem) {
+  .usage-sheet {
+    width: min(35rem, calc(100% - 2rem));
+    margin-inline: auto;
+  }
+}
+
+@media (max-height: 36rem), (max-width: 23rem) {
+  .adaptive-inspector-sheet:has(.adaptive-panel-body)[open] {
+    max-height: calc(100dvh - env(safe-area-inset-top));
   }
 }
