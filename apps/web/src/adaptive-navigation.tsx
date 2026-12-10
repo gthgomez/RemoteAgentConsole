@@ -69,6 +69,7 @@ export function WorkspaceSheet({
   appearance,
   onClose,
   onNativeClose,
+  header,
   children,
 }: {
   title: string;
@@ -76,6 +77,7 @@ export function WorkspaceSheet({
   appearance?: ReturnType<typeof platformPresentation>;
   onClose(): void;
   onNativeClose?(): void;
+  header?: { mark?: ReactNode };
   children: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -113,7 +115,27 @@ export function WorkspaceSheet({
         }
       }}
     >
-      {children}
+      {header ? (
+        <>
+          <header className="adaptive-panel-header">
+            <div className="adaptive-panel-title">
+              {header.mark}
+              <h2>{title}</h2>
+            </div>
+            <button
+              type="button"
+              className="quiet-action"
+              aria-label={`Close ${title.toLowerCase()}`}
+              onClick={onClose}
+            >
+              ×
+            </button>
+          </header>
+          <div className="adaptive-panel-body">{children}</div>
+        </>
+      ) : (
+        children
+      )}
     </dialog>
   );
 }
@@ -646,24 +668,27 @@ export function SessionOrganization({
   }
   return (
     <section className="session-organization" aria-label="Organize session">
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          save({ ...preference, name: name.trim() });
-        }}
-      >
-        <label>
-          Session name on this device
-          <input
-            value={name}
-            maxLength={120}
-            onChange={(event) => setName(event.currentTarget.value)}
-          />
-        </label>
-        <button type="submit" className="secondary">
-          Save name
-        </button>
-      </form>
+      <details className="inspector-disclosure">
+        <summary>Rename on this device</summary>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            save({ ...preference, name: name.trim() });
+          }}
+        >
+          <label>
+            Session name on this device
+            <input
+              value={name}
+              maxLength={120}
+              onChange={(event) => setName(event.currentTarget.value)}
+            />
+          </label>
+          <button type="submit" className="secondary">
+            Save name
+          </button>
+        </form>
+      </details>
       <div className="action-row">
         <button
           type="button"

@@ -117,6 +117,7 @@ test("previews a structured engineering audit without exporting prompts or local
   await page.setViewportSize({ width: 412, height: 915 });
   await openFixture(page);
   await page.getByRole("button", { name: "Session details", exact: true }).click();
+  await page.getByText("Export conversation", { exact: true }).click();
   await page.getByRole("button", { name: "Preview engineering audit" }).click();
   const dialog = page.getByRole("dialog", { name: "Engineering audit", exact: true });
   const preview = dialog.getByRole("textbox", { name: "Audit preview" });

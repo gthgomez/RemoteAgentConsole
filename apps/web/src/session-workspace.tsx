@@ -201,6 +201,8 @@ export function SessionWorkspace({
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [navigationCollapsed, setNavigationCollapsed] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectedFailure, setInspectedFailure] = useState<string>();
+  const failedCallJump = useRef<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchButton = useRef<HTMLButtonElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
@@ -708,43 +710,56 @@ export function SessionWorkspace({
       ),
     [activity],
   );
+  const failedCalls = activity.filter((item) => item.kind === "tool" && item.status === "failed");
+  useEffect(() => {
+    if (showApproval || inspectorOpen || !failedCallJump.current) return;
+    const activityId = failedCallJump.current;
+    const frame = requestAnimationFrame(() => {
+      failedCallJump.current = null;
+      goToActivity(activityId);
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
+  useEffect(() => {
+    if (showApproval || !inspectorOpen || !inspectedFailure) return;
+    const frame = requestAnimationFrame(() => {
+      const entries = workspace.current?.querySelectorAll<HTMLButtonElement>(
+        "[data-inspector-failure]",
+      );
+      const entry = Array.from(entries ?? []).find(
+        (button) => button.dataset.inspectorFailure === inspectedFailure,
+      );
+      entry?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [inspectorOpen, inspectedFailure, showApproval]);
+
+  const inspectorHeader = (
+    <header className="adaptive-panel-header">
+      <div className="adaptive-panel-title">
+        {theme.identity && <RuntimeMark id={theme.identity} />}
+        <h2>Session details</h2>
+      </div>
+      <button
+        type="button"
+        className="quiet-action"
+        aria-label="Close session details"
+        onClick={() => setInspectorOpen(false)}
+      >
+        ×
+      </button>
+    </header>
+  );
+  const inspectorMark = theme.identity ? <RuntimeMark id={theme.identity} /> : undefined;
   const inspectorContent = (
     <>
-      <header className="adaptive-panel-header">
-        <h2>Session details</h2>
-        <button
-          type="button"
-          className="quiet-action"
-          aria-label="Close session details"
-          onClick={() => setInspectorOpen(false)}
-        >
-          ×
-        </button>
-      </header>
       <section className="inspector-section" aria-label="Session and workspace">
-        <h3>Session and workspace</h3>
-        <dl>
-          <dt>Harness</dt>
-          <dd>{agent}</dd>
-          <dt>Environment</dt>
-          <dd>{cloud ? "Command Code Cloud" : "Local"}</dd>
-          {session && (
-            <>
-              <dt>Project</dt>
-              <dd>{name}</dd>
-              <dt>Host</dt>
-              <dd>{session.machineId}</dd>
-            </>
-          )}
-          {cloud && (
-            <>
-              <dt>Base branch</dt>
-              <dd>{cloud.baseBranch}</dd>
-            </>
-          )}
-          <dt>Connection</dt>
-          <dd>{connected ? "Live" : "Reconnecting"}</dd>
-        </dl>
+        <p className="inspector-identity">
+          {agent} · {cloud ? "Cloud" : "Local"}
+          {session && ` · ${name}`}
+        </p>
+        {!connected && <p className="field-help">Reconnecting</p>}
         {sharedDirectory && (
           <p className="field-help">
             Another active local session uses this project. Both can affect the same files.
@@ -780,10 +795,24 @@ export function SessionWorkspace({
           <p className="field-help">Configuration has not been reported.</p>
         )}
       </section>
-      {(lastEventAt || session?.nativeSessionId) && (
-        <details className="inspector-section inspector-technical">
+      {(session || lastEventAt) && (
+        <details className="inspector-section inspector-technical inspector-disclosure">
           <summary>Technical details</summary>
           <dl>
+            <dt>Connection</dt>
+            <dd>{connected ? "Live" : "Reconnecting"}</dd>
+            {session && (
+              <>
+                <dt>Host</dt>
+                <dd>{session.machineId}</dd>
+              </>
+            )}
+            {cloud && (
+              <>
+                <dt>Base branch</dt>
+                <dd>{cloud.baseBranch}</dd>
+              </>
+            )}
             {lastEventAt && (
               <>
                 <dt>Last event</dt>
@@ -812,7 +841,7 @@ export function SessionWorkspace({
         </details>
       )}
       <section className="inspector-section" aria-label="Artifacts">
-        <div className="qp-inline-actions">
+        <div className="inspector-actions">
           <h3>Artifacts</h3>
           <button
             type="button"
@@ -828,7 +857,7 @@ export function SessionWorkspace({
           </button>
         </div>
         {artifacts.length === 0 ? (
-          <p className="field-help">No agent-generated artifacts registered for this session.</p>
+          <p className="field-help">No artifacts yet.</p>
         ) : (
           <ul className="qp-registry-list">
             {artifacts.map((artifact) => (
@@ -855,10 +884,29 @@ export function SessionWorkspace({
         <p>
           {finishedTurns.size} settled {finishedTurns.size === 1 ? "turn" : "turns"}
         </p>
-        <p>
-          {activity.filter((item) => item.kind === "tool" && item.status === "failed").length}{" "}
-          failed tool calls
-        </p>
+        {failedCalls.length > 0 && (
+          <details className="inspector-disclosure" open={Boolean(inspectedFailure) || undefined}>
+            <summary>View failed tool calls ({failedCalls.length})</summary>
+            <ul className="inspector-failures">
+              {[...failedCalls].reverse().map((item, index) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="quiet-action"
+                    data-inspector-failure={item.id}
+                    onClick={() => {
+                      failedCallJump.current = item.id;
+                      setInspectedFailure(item.id);
+                      setInspectorOpen(false);
+                    }}
+                  >
+                    {index === 0 ? "Latest" : "Earlier"} · {item.text}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
         {activity.some((item) => item.kind === "tool" && item.details?.changedFileCount) && (
           <p>Reported edits are available in expanded tool rows.</p>
         )}
@@ -866,14 +914,14 @@ export function SessionWorkspace({
       </section>
       {session && <SessionOrganization preference={preference} onChange={onOrganize} />}
       {activity.length > 0 && (
-        <section className="inspector-section" aria-label="Export conversation">
-          <h3>Export conversation</h3>
+        <details className="inspector-section inspector-disclosure">
+          <summary>Export conversation</summary>
           <ConversationExport
             activity={activity}
             approvals={auditPermissions}
             configuration={reviewConfiguration}
           />
-        </section>
+        </details>
       )}
     </>
   );
@@ -1296,7 +1344,10 @@ export function SessionWorkspace({
               aria-label="Session details"
               data-inspector-toggle
               aria-expanded={inspectorOpen}
-              onClick={() => setInspectorOpen((value) => !value)}
+              onClick={() => {
+                setInspectedFailure(undefined);
+                setInspectorOpen((value) => !value);
+              }}
             >
               <span aria-hidden="true">◫</span>
             </button>
@@ -1400,6 +1451,16 @@ export function SessionWorkspace({
               </button>
             )}
           </div>
+        )}
+        {inspectedFailure && (
+          <button
+            type="button"
+            className="quiet-action inspector-return"
+            inert={showApproval || (desktopInspector && inspectorOpen)}
+            onClick={() => setInspectorOpen(true)}
+          >
+            Back to session details
+          </button>
         )}
         <div className="session-reading">
           <section
@@ -1937,18 +1998,24 @@ export function SessionWorkspace({
             usage={usage}
             connected={connected && !stopped}
             request={usageRequest}
+            settings={settings}
+            systemScheme={systemScheme}
+            runtimes={runtimes}
+            sessionIdentity={theme.identity}
           />
         )}
       </div>
       {desktopInspector && inspectorOpen && !showApproval && (
         <aside className="adaptive-inspector" aria-label="Session details">
+          {inspectorHeader}
           {inspectorContent}
         </aside>
       )}
       {!desktopInspector && inspectorOpen && !showApproval && (
         <WorkspaceSheet
           title="Session details"
-          className="adaptive-inspector-sheet"
+          className="adaptive-inspector-sheet session-inspector-sheet"
+          header={{ mark: inspectorMark }}
           onClose={() => setInspectorOpen(false)}
         >
           {inspectorContent}
