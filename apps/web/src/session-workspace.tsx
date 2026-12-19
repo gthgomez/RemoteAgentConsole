@@ -157,7 +157,6 @@ export function SessionWorkspace({
   ] = useState<Conversation>(() => cachedInitial?.conversation ?? emptyConversation(initial));
   const [hiddenPermissionId, setHiddenPermissionId] = useState("");
   const [observedSequence, setObservedSequence] = useState(0);
-  useObservedActivity(session, observedSequence, modalOpen);
   const [prompt, setPrompt] = useState(() => cachedInitial?.draft || draftText(draftKey));
   const [draftAttachments, setDraftAttachments] = useState<AttachmentSummary[]>([]);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
@@ -226,6 +225,11 @@ export function SessionWorkspace({
   }, [activity]);
   const desktopNavigation = useWideLayout("(min-width: 900px)");
   const desktopInspector = useWideLayout("(min-width: 1180px)");
+  useObservedActivity(
+    session,
+    observedSequence,
+    modalOpen || (!desktopNavigation && navigationOpen) || (!desktopInspector && inspectorOpen),
+  );
   const searchResults = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
     return term ? activity.filter((item) => item.text.toLocaleLowerCase().includes(term)) : [];

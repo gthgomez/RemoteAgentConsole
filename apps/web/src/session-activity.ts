@@ -4,18 +4,14 @@ import { useEffect } from "react";
 function key(s: SessionSummary) {
   return `rac-read:${JSON.stringify([s.machineId, s.id])}`;
 }
-function baseline(machine: string) {
-  return `rac-activity-initialized:${machine}`;
-}
+const baseline = "rac-activity-initialized-v1";
 export function isUnread(s: SessionSummary) {
   const event = s.activity?.latest;
   if (!event) return false;
   try {
     const seen = localStorage.getItem(key(s));
     if (seen === null)
-      return (
-        event.kind === "permission.requested" || localStorage.getItem(baseline(s.machineId)) === "1"
-      );
+      return event.kind === "permission.requested" || localStorage.getItem(baseline) === "1";
     return Number(seen) < event.sequence;
   } catch {
     return false;
@@ -50,11 +46,12 @@ export function useSessionActivity(sessions: SessionSummary[], connected: boolea
     if (decisions) void navigator.setAppBadge?.(decisions).catch(() => {});
     else void navigator.clearAppBadge?.().catch(() => {});
     try {
-      const machines = new Set(sessions.filter((s) => s.activity).map((s) => s.machineId));
-      for (const machine of machines) {
-        if (localStorage.getItem(baseline(machine)) === "1") continue;
+      if (
+        localStorage.getItem(baseline) !== "1" &&
+        (!sessions.length || sessions.some((s) => s.activity))
+      ) {
         for (const s of sessions) {
-          if (s.machineId !== machine || !s.activity) continue;
+          if (!s.activity) continue;
           const event = s.activity.latest;
           const id = key(s);
           if (localStorage.getItem(id) === null)
@@ -63,7 +60,7 @@ export function useSessionActivity(sessions: SessionSummary[], connected: boolea
               String(event?.kind === "permission.requested" ? 0 : (event?.sequence ?? 0)),
             );
         }
-        localStorage.setItem(baseline(machine), "1");
+        localStorage.setItem(baseline, "1");
       }
     } catch {
       // Unread markers are optional on storage-restricted devices.
