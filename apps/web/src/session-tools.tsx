@@ -280,12 +280,12 @@ export function SessionTools({
     return () => window.removeEventListener("storage", sync);
   }, [favoritesKey, preferenceKey]);
   function saveChoices(key: string, values: string[]) {
-    if (key === favoritesKey) setFavorites(values);
-    else setPreference(values);
     try {
       localStorage.setItem(key, JSON.stringify(values));
+      if (key === favoritesKey) setFavorites(values);
+      else setPreference(values);
     } catch {
-      setError("Changes will last only until this view closes.");
+      setError("Browser storage failed. Your previous preference still applies.");
     }
   }
   const [recent, setRecent] = useState(() => recentModels(recentKey));
