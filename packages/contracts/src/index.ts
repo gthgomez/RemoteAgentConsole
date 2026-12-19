@@ -361,7 +361,14 @@ export const noticeActionSchema = z.discriminatedUnion("action", [
   z
     .object({ action: z.enum(["subscribe", "renew"]), subscription: pushSubscriptionSchema })
     .strict(),
-  z.object({ action: z.literal("preferences"), preferences: alertPreferencesSchema }).strict(),
+  z
+    .object({
+      action: z.literal("preferences"),
+      preferences: alertPreferencesSchema,
+      expected: alertPreferencesSchema,
+    })
+    .strict(),
+  z.object({ action: z.literal("receipts"), ids: z.array(z.string().uuid()).max(100) }).strict(),
   z.object({ action: z.enum(["test", "unsubscribe", "key"]) }).strict(),
   z.object({ action: z.enum(["opened", "displayed"]), id: z.string().uuid() }).strict(),
 ]);

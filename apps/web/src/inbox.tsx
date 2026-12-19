@@ -57,10 +57,11 @@ export function useDelivery(online: boolean) {
       const registration = await navigator.serviceWorker.getRegistration();
       if (!registration || !("Notification" in window)) return;
       if (Notification.permission === "granted") {
-        for (const message of await registration.getNotifications()) {
-          if (message.tag.startsWith("fieldwork-") && message.data?.id)
-            await report(message.data.id);
-        }
+        const ids = (await registration.getNotifications())
+          .filter((m) => m.tag.startsWith("fieldwork-") && m.data?.id)
+          .map((m) => String(m.data.id))
+          .slice(-100);
+        if (ids.length) await client.notify({ action: "receipts", ids });
       }
       if (localStorage.getItem("rac-push-optin") !== "yes") return;
       if (Notification.permission !== "granted") await disable();
@@ -92,6 +93,15 @@ export function InboxPanel({
     () => location.hash.match(/^#notice=([\da-f-]{36})$/)?.[1],
   );
   const [open, setOpen] = useState(!!incoming);
+  useEffect(() => {
+    const change = () => {
+      const id = location.hash.match(/^#notice=([\da-f-]{36})$/)?.[1];
+      setIncoming(id);
+      if (id) setOpen(true);
+    };
+    window.addEventListener("hashchange", change);
+    return () => window.removeEventListener("hashchange", change);
+  }, []);
   const [value, setValue] = useState<Inbox>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -175,7 +185,13 @@ export function InboxPanel({
   const prefs = value?.preferences;
   const update = (changes: Partial<AlertPreferences>) =>
     prefs &&
-    run(() => client.notify({ action: "preferences", preferences: { ...prefs, ...changes } }));
+    run(() =>
+      client.notify({
+        action: "preferences",
+        expected: prefs,
+        preferences: { ...prefs, ...changes },
+      }),
+    );
   const groups = new Map<string, Notice[]>();
   for (const item of value?.items ?? []) {
     const id = item.sessionId ?? "";

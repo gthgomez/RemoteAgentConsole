@@ -185,7 +185,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Not Found" });
     });
   }
-  const store = options.store ?? new InMemoryHostStore();
+  const store: HostStore = options.store ?? new InMemoryHostStore();
   const vault = new AttachmentVault(
     options.vaultDirectory ?? mkdtempSync(join(tmpdir(), "rac-vault-")),
     store,
@@ -436,7 +436,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       if (
         rateLimited(
           rateLimiter.consume(
-            `mutation:${device.id}`,
+            request.routeOptions.url === "/api/v1/inbox"
+              ? `inbox:${device.id}`
+              : `mutation:${device.id}`,
             mutationRateLimit.limit,
             mutationRateLimit.windowMs,
           ),
@@ -452,6 +454,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     registerInbox(
       app,
       store.inbox,
+      (device) => options.pairingAuth?.hasCurrentDevice(device) === true,
       (id) => availableSession(id)?.summary,
       (item) => {
         const request = item.permissionId && store.permissions.get(item.permissionId);

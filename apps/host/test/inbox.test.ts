@@ -6,7 +6,9 @@ import {
   noticeActionSchema,
   type SessionSummary,
 } from "@remote-agent-console/contracts";
+import Fastify from "fastify";
 import { expect, it, vi } from "vitest";
+import { registerInbox } from "../src/inbox.js";
 import { SQLiteHostStore } from "../src/store.js";
 
 const session: SessionSummary = {
@@ -47,6 +49,78 @@ function pair(store: SQLiteHostStore, id = "one") {
     revokedAt: null,
   });
 }
+it("expires approval notifications on terminal events even without a resolution event", async () => {
+  const store = new SQLiteHostStore({ filename: ":memory:" });
+  try {
+    pair(store);
+    store.inbox.enroll("one", target);
+    store.inbox.capture(event, session);
+    store.inbox.capture(
+      { ...event, eventId: "complete", eventType: "turn.completed", payload: { turnId: "t" } },
+      session,
+    );
+    const send = vi.fn(async () => {});
+    await store.inbox.flush(() => session, send);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.inbox.list("one").items).toContainEqual(
+      expect.objectContaining({ state: "expired", delivery: "inbox" }),
+    );
+  } finally {
+    store.close();
+  }
+});
+it("rejects a device revoked while the subscription body is being read", async () => {
+  const store = new SQLiteHostStore({ filename: ":memory:" });
+  const app = Fastify();
+  try {
+    pair(store);
+    app.addHook("onRequest", async (request) => {
+      request.authenticatedDeviceId = "one";
+    });
+    app.addHook("preHandler", async () => {
+      store.revokeDevice("one", Date.now());
+    });
+    registerInbox(
+      app,
+      store.inbox,
+      (id) => store.listDeviceRecords().some((d) => d.id === id && !d.revokedAt),
+      () => session,
+      () => true,
+      () => true,
+    );
+    const reply = await app.inject({
+      url: "/api/v1/inbox",
+      method: "POST",
+      payload: { action: "subscribe", subscription: target },
+    });
+    expect(reply.statusCode).toBe(403);
+    expect(store.inbox.list("one").enabled).toBe(false);
+  } finally {
+    await app.close();
+    store.close();
+  }
+});
+it("retains an acceptance receipt when an inbox open races delivery", async () => {
+  const store = new SQLiteHostStore({ filename: ":memory:" });
+  try {
+    pair(store);
+    const { inbox } = store;
+    inbox.enroll("one", target);
+    inbox.test("one");
+    await inbox.flush(
+      () => session,
+      async (_target, id) => {
+        inbox.receipt("one", id, "opened");
+      },
+    );
+    const [sent] = inbox.list("one").items;
+    if (!sent) throw Error("Missing item");
+    expect(sent).toMatchObject({ delivery: "accepted", opened: expect.any(Number) });
+    expect(inbox.receipt("one", sent.id, "displayed")?.displayed).toEqual(expect.any(Number));
+  } finally {
+    store.close();
+  }
+});
 it("delivers a committed event after restart, coalesces duplicates and revokes locally", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fieldwork-inbox-"));
   const filename = join(dir, "test.db");

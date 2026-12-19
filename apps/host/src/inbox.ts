@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   type AlertPreferences,
   alertPreferencesSchema,
@@ -17,7 +18,8 @@ type DB = Database.Database;
 type Keys = { publicKey: string; privateKey: string };
 type Sender = (subscription: PushTarget, id: string, keys: Keys) => Promise<void>;
 const deliver: Sender = async (subscription, id, keys) => {
-  await webpush.sendNotification(subscription, JSON.stringify({ id }), {
+  const { endpoint, keys: subscriptionKeys } = subscription;
+  await webpush.sendNotification({ endpoint, keys: subscriptionKeys }, JSON.stringify({ id }), {
     TTL: 300,
     timeout: 7000,
     urgency: "high",
@@ -141,6 +143,18 @@ export class DeviceInbox {
   }
   capture(event: EventEnvelope, session: SessionSummary) {
     if (session.cloud) return;
+    if (
+      event.eventType === "session.error" ||
+      event.eventType === "turn.failed" ||
+      event.eventType === "turn.completed"
+    ) {
+      const turn = event.eventType === "session.error" ? null : event.payload.turnId;
+      this.db
+        .prepare(
+          "UPDATE alerts SET state='expired', delivery=CASE WHEN delivery='pending' THEN 'inbox' ELSE delivery END WHERE state='pending' AND session=? AND (? IS NULL OR turn_id=?)",
+        )
+        .run(session.id, turn, turn);
+    }
     if (event.eventType === "permission.resolved" || event.eventType === "permission.expired") {
       this.db
         .prepare(
@@ -196,13 +210,13 @@ export class DeviceInbox {
     if (action === "displayed")
       this.db
         .prepare(
-          `UPDATE alerts SET ${action}=coalesce(${action},?),delivery='accepted' WHERE id=? AND device=? AND delivery IN ('pending','accepted','unavailable')`,
+          "UPDATE alerts SET displayed=coalesce(displayed,?),delivery='accepted' WHERE id=? AND device=? AND attempts>0",
         )
         .run(Date.now(), id, device);
     if (action === "opened")
       this.db
         .prepare(
-          "UPDATE alerts SET opened=coalesce(opened,?),delivery=CASE WHEN delivery='pending' THEN 'inbox' ELSE delivery END WHERE id=? AND device=?",
+          "UPDATE alerts SET opened=coalesce(opened,?),delivery=CASE WHEN delivery='pending' AND attempts=0 THEN 'inbox' ELSE delivery END WHERE id=? AND device=?",
         )
         .run(Date.now(), id, device);
     const row = this.db
@@ -229,7 +243,7 @@ export class DeviceInbox {
   async flush(session: (id: string) => SessionSummary | undefined, sender: Sender = deliver) {
     const row = this.db
       .prepare(
-        `SELECT id,device,kind,session,at,attempts FROM alerts WHERE delivery='pending' AND retry<=? ORDER BY at LIMIT 1`,
+        `SELECT id,device,kind,session,at,attempts,opened FROM alerts WHERE delivery='pending' AND retry<=? ORDER BY at LIMIT 1`,
       )
       .get(Date.now()) as
       | {
@@ -239,6 +253,7 @@ export class DeviceInbox {
           session: string | null;
           at: number;
           attempts: number;
+          opened: number | null;
         }
       | undefined;
     if (!row) return;
@@ -250,6 +265,7 @@ export class DeviceInbox {
         .run(status, row.id);
     if (
       !raw ||
+      row.opened !== null ||
       Date.now() - row.at > 300000 ||
       row.at > Date.now() ||
       (row.kind !== "test" && (!target || !this.shouldSend(row.device, target, row.kind)))
@@ -276,7 +292,7 @@ export class DeviceInbox {
       .run(Date.now() + 15000 * 2 ** row.attempts, row.id);
     try {
       await sender(sub, row.id, this.keys());
-      finish("accepted");
+      this.db.prepare("UPDATE alerts SET delivery='accepted' WHERE id=?").run(row.id);
     } catch (error) {
       const code = (error as { statusCode?: number } | null)?.statusCode;
       if (this.subscription(row.device) !== raw) return;
@@ -291,6 +307,7 @@ export class DeviceInbox {
 export function registerInbox(
   app: FastifyInstance,
   inbox: DeviceInbox,
+  authorized: (device: string) => boolean,
   session: (id: string) => SessionSummary | undefined,
   pending: (item: Notice) => boolean,
   paused: () => boolean,
@@ -319,7 +336,7 @@ export function registerInbox(
   };
   app.get("/api/v1/inbox", async (request, reply) => {
     const device = request.authenticatedDeviceId;
-    if (!device) return reply.code(403).send(unavailable);
+    if (!device || !authorized(device)) return reply.code(403).send(unavailable);
     const result = inbox.list(device);
     return reply
       .header("Cache-Control", "no-store")
@@ -327,7 +344,7 @@ export function registerInbox(
   });
   app.post("/api/v1/inbox", async (request, reply) => {
     const device = request.authenticatedDeviceId;
-    if (!device) return reply.code(403).send(unavailable);
+    if (!device || !authorized(device)) return reply.code(403).send(unavailable);
     const parsed = noticeActionSchema.safeParse(request.body);
     if (!parsed.success)
       return reply.code(400).send({
@@ -352,7 +369,19 @@ export function registerInbox(
         inbox.enroll(device, null);
         break;
       case "preferences":
+        if (!isDeepStrictEqual(inbox.settings(device), data.expected))
+          return reply
+            .code(409)
+            .send({
+              error: {
+                code: "preferences_changed",
+                message: "Refresh notification settings and review the current choices.",
+              },
+            });
         inbox.preferences(device, data.preferences);
+        break;
+      case "receipts":
+        for (const id of data.ids) inbox.receipt(device, id, "displayed");
         break;
       case "test":
         if (!inbox.test(device)) return reply.code(409).send(unavailable);
