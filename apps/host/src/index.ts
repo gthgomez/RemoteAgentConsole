@@ -1417,6 +1417,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       options.pairingAuth ? options.pairingAuth.hasCurrentDevice(owner) : owner === null,
     draining: () => !!(options.admission?.activationHold || options.admission?.draining),
     capacity: () => options.supervisor.capacity?.(),
+    writing: (sessionId) =>
+      changingControls.has(sessionId) || [...writing.values()].includes(sessionId),
     supports: (input) => {
       if (usageCommand(input.objective)) return false;
       if (!input.followUp) return true;

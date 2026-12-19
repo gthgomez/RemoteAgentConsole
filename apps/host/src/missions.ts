@@ -24,6 +24,7 @@ export interface MissionOptions {
   authorized: (owner: string | null) => boolean;
   draining: () => boolean;
   capacity: () => CapacitySnapshot | undefined;
+  writing: (id: string) => boolean;
   supports: (input: MissionInput) => boolean;
   start: (input: MissionInput, key: string, allowed: () => boolean) => Promise<StartResult>;
 }
@@ -73,14 +74,16 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
       else state(row, "working", "Turn active.");
     }
   }
-  function conflict(row: MissionRecord) {
+  function conflict(row: MissionRecord, admitting = false) {
     const { input } = row.item;
     for (const s of store.sessions.values()) {
       const p = projects.get(s.summary.projectId);
       if (
         p &&
         hash(p.path) === row.scope &&
-        (s.summary.activeTurnId || s.summary.status === "creating")
+        (s.summary.activeTurnId ||
+          s.summary.status === "creating" ||
+          (!admitting && opts.writing(s.summary.id)))
       )
         return true;
     }
@@ -134,7 +137,7 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
         !opts.draining() &&
         valid(row) &&
         rows.get(id)?.item.status === "starting" &&
-        !conflict(row);
+        !conflict(row, true);
       let result: StartResult;
       try {
         result = await opts.start(input, attempt, allowed);
@@ -262,7 +265,10 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
     busy: () => !!active,
     reserving: (projectId: string) =>
       [...rows.values()].some(
-        (row) => row.item.input.projectId === projectId && row.item.status === "starting",
+        (row) =>
+          row.item.input.projectId === projectId &&
+          (row.item.status === "starting" ||
+            (row.item.turnId && store.turns.get(row.item.turnId)?.status === "running")),
       ),
     queued: () => [...rows.values()].filter((r) => r.item.status === "queued" && valid(r)).length,
     protects: (sessionId: string) =>

@@ -142,6 +142,7 @@ test("queue a local mission from a full phone dashboard and inspect its receipt"
   const dialog = page.getByRole("dialog", { name: "New session" });
   await dialog.getByPlaceholder("Describe what you want the agent to do").fill("Review tests");
   await dialog.getByText("Queue or schedule").click();
+  await expect(dialog.getByRole("button", { name: "Start Codex" })).toBeDisabled();
   await dialog.getByRole("button", { name: "Add to mission queue" }).click();
   await expect(dialog).toHaveCount(0);
   await page.getByText("Missions and queue").click();

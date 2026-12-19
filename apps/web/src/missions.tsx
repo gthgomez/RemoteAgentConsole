@@ -6,7 +6,7 @@ import {
   type MissionAction,
   type MissionInput,
 } from "@remote-agent-console/contracts";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { client, saveText, storageText } from "./workspace";
 import "./missions.css";
 
@@ -64,6 +64,7 @@ export function QueueForm({
   disabled,
   onQueued,
   onLock,
+  onExpand,
   onTemplate,
 }: {
   projectId: string;
@@ -73,6 +74,7 @@ export function QueueForm({
   disabled: boolean;
   onQueued(): void;
   onLock(lock: boolean): void;
+  onExpand(open: boolean): void;
   onTemplate(text: string): void;
 }) {
   const [open, setOpen] = useState(false);
@@ -87,6 +89,15 @@ export function QueueForm({
   const [notice, setNotice] = useState("");
   const [uncertain, setUncertain] = useState(() => storageText("rac-mission-attempt"));
   const [template, setTemplate] = useState(() => storageText("rac-mission-template"));
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      onExpand(false);
+      onLock(false);
+    };
+  }, [onExpand, onLock]);
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const choices = sessions.filter(
     (s) =>
@@ -96,17 +107,22 @@ export function QueueForm({
       ["idle", "running", "waiting_permission"].includes(s.status),
   );
   async function queue() {
-    if (busy || uncertain || disabled || !objective.trim()) return;
+    if (busy || uncertain || storageText("rac-mission-attempt") || disabled || !objective.trim())
+      return;
     setBusy(true);
     onLock(true);
     let sending = false;
-    let hold = false;
+    const attempt = crypto.randomUUID();
+    function clear() {
+      if (storageText("rac-mission-attempt") === attempt) saveText("rac-mission-attempt", "");
+    }
     try {
       const followUp = target ? await client.getSessionControls(target) : null;
+      if (!mounted.current || storageText("rac-mission-attempt")) return;
       if (target && (!followUp?.configurationRevision || !choices.some((s) => s.id === target)))
         throw new Error();
       const request: MissionInput = {
-        id: crypto.randomUUID(),
+        id: attempt,
         projectId,
         runtimeId,
         objective,
@@ -149,7 +165,8 @@ export function QueueForm({
       saveText("rac-mission-attempt", request.id);
       setUncertain(request.id);
       await client.enqueue(request);
-      saveText("rac-mission-attempt", "");
+      if (!mounted.current) return;
+      clear();
       onQueued();
     } catch (reason) {
       if (
@@ -158,12 +175,11 @@ export function QueueForm({
         reason.status < 500 &&
         reason.status !== 409
       ) {
-        saveText("rac-mission-attempt", "");
+        clear();
         setUncertain("");
         setNotice("Mission refused. Check the project, harness and request.");
         return;
       }
-      hold = sending;
       setNotice(
         sending
           ? "Queue receipt uncertain. Check Missions before sending any other request."
@@ -171,11 +187,17 @@ export function QueueForm({
       );
     } finally {
       setBusy(false);
-      onLock(hold);
+      if (mounted.current) onLock(false);
     }
   }
   return (
-    <details className="mission-panel" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details
+      className="mission-panel"
+      onToggle={(event) => {
+        setOpen(event.currentTarget.open);
+        onExpand(event.currentTarget.open);
+      }}
+    >
       <summary>Queue or schedule</summary>
       {error && <p role="alert">{error}</p>}
       {uncertain && !busy && (
@@ -187,7 +209,8 @@ export function QueueForm({
             type="button"
             onClick={() => {
               setUncertain("");
-              saveText("rac-mission-attempt", "");
+              if (storageText("rac-mission-attempt") === uncertain)
+                saveText("rac-mission-attempt", "");
               setNotice("");
               onLock(false);
             }}
@@ -302,6 +325,8 @@ function MissionRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
+  const [editRevision, setEditRevision] = useState(row.revision);
+  const [checkpointRevision, setCheckpointRevision] = useState(row.revision);
   const [objective, setObjective] = useState(row.input.objective);
   const [scheduled, setScheduled] = useState(localValue(row.input.dueAt));
   const [checkpoint, setCheckpoint] = useState(row.checkpoint ?? "");
@@ -311,7 +336,12 @@ function MissionRow({
     setBusy(true);
     try {
       await client.changeMission(row.input.id, {
-        revision: row.revision,
+        revision:
+          action === "edit"
+            ? editRevision
+            : action === "checkpoint"
+              ? checkpointRevision
+              : row.revision,
         action,
         ...(action === "edit" && { objective, dueAt: instant(scheduled) }),
         ...(action === "checkpoint" && { checkpoint }),
@@ -365,7 +395,15 @@ function MissionRow({
                 Resume queue
               </button>
             )}
-            <button type="button" onClick={() => setEditing(!editing)}>
+            <button
+              type="button"
+              onClick={() => {
+                setEditRevision(row.revision);
+                setObjective(row.input.objective);
+                setScheduled(localValue(row.input.dueAt));
+                setEditing(!editing);
+              }}
+            >
               Edit
             </button>
             <button type="button" onClick={() => change("cancel")}>
@@ -392,7 +430,14 @@ function MissionRow({
             )}
           </>
         )}
-        <details>
+        <details
+          onToggle={(event) => {
+            if (event.currentTarget.open) {
+              setCheckpointRevision(row.revision);
+              setCheckpoint(row.checkpoint ?? "");
+            }
+          }}
+        >
           <summary>Record checkpoint</summary>
           <label>
             Progress

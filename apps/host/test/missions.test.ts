@@ -198,6 +198,57 @@ describe("mission admission", () => {
       await f.app.close();
     }
   });
+  it("waits for a competing manual prompt to finish settings validation", async () => {
+    const f = fixture();
+    let finish!: () => void;
+    let entered!: () => void;
+    const pause = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const reading = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    try {
+      const created = await f.app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { projectId: "one", runtimeId: "test", requestId: "manual" },
+      });
+      const id = created.json().session.id;
+      const settings = await f.app.inject({
+        url: `/api/v1/sessions/${id}/controls`,
+        headers: { [sessionConfigurationHeader]: "1" },
+      });
+      const runtime = f.store.sessions.get(id)?.runtimeSession;
+      if (!runtime) throw Error();
+      runtime.getControls = async () => {
+        entered();
+        await pause;
+        return { commands: [] };
+      };
+      const manual = f.app
+        .inject({
+          method: "POST",
+          url: `/api/v1/sessions/${id}/prompts`,
+          headers: { "x-rac-configuration-revision": settings.json().configurationRevision },
+          payload: { requestId: "turn", text: "manual" },
+        })
+        .then((response) => response);
+      await reading;
+      await f.enqueue(input());
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(f.store.sessions.size).toBe(1);
+      expect(f.prompt).not.toHaveBeenCalled();
+      finish();
+      expect((await manual).statusCode).toBe(202);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(f.prompt).toHaveBeenCalledOnce();
+      expect(await f.list()).toMatchObject([{ status: "queued" }]);
+    } finally {
+      finish();
+      await f.app.close();
+    }
+  });
   it("guards ordered follow-ups through reconnects and a changed configuration", async () => {
     const f = fixture();
     try {
