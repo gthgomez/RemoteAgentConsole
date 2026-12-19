@@ -55,6 +55,8 @@ import {
   registerProjectRequestSchema,
   runtimeSummarySchema,
   runtimesResponseSchema,
+  type SessionActivity,
+  sessionActivitySchema,
   sessionConfigurationHeader,
   sessionControlsSchema,
   sessionResponseSchema,
@@ -1060,11 +1062,59 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       availableSession(summary.id, optedIn(request)),
     );
     cloudSessions?.refreshDashboard(entries);
-    return reply.header("vary", cloudVary).send(
-      sessionsResponseSchema.parse({
-        sessions: entries.map((stored) => projectSession(request, summary(stored))),
+    reply.header("vary", `${cloudVary}, ${activityPresentationHeader}`);
+    const result = sessionsResponseSchema.parse({
+      sessions: entries.map((stored) => projectSession(request, summary(stored))),
+    });
+    if (request.headers[activityPresentationHeader] !== "2") return reply.send(result);
+    const approvals = new Map<string, number>();
+    for (const permission of store.permissions.values()) {
+      const { sessionId, turnId, resolved } = permission;
+      const current = store.sessions.get(sessionId);
+      if (
+        !resolved &&
+        current?.runtimeSession &&
+        current.summary.status === "waiting_permission" &&
+        current.summary.activeTurnId === turnId
+      ) {
+        approvals.set(sessionId, (approvals.get(sessionId) ?? 0) + 1);
+      }
+    }
+    return reply.header("Cache-Control", "no-store").send({
+      sessions: result.sessions.map((session) => {
+        const events = store.events.get(session.id) ?? [];
+        let latest: SessionActivity["latest"];
+        for (let i = events.length - 1; i >= 0; i--) {
+          const event = events[i];
+          if (!event) continue;
+          if (event.eventType === "permission.requested") {
+            const permission = store.permissions.get(event.payload.permissionId);
+            if (
+              !approvals.has(session.id) ||
+              !permission ||
+              permission.resolved ||
+              permission.sessionId !== session.id ||
+              permission.turnId !== session.activeTurnId
+            )
+              continue;
+          } else if (
+            event.eventType !== "turn.completed" &&
+            event.eventType !== "turn.failed" &&
+            event.eventType !== "session.error"
+          )
+            continue;
+          latest = { kind: event.eventType, sequence: event.sequence, timestamp: event.timestamp };
+          break;
+        }
+        return {
+          ...session,
+          activity: sessionActivitySchema.parse({
+            approvals: approvals.get(session.id) ?? 0,
+            latest,
+          }),
+        };
       }),
-    );
+    });
   });
 
   const createdPayload = async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {

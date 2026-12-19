@@ -21,6 +21,7 @@ import {
 import { platformPresentation, presentation, useAppearance } from "./appearance";
 import { cloudPreferencesKey } from "./cloud-ui";
 import { Dashboard } from "./dashboard";
+import { useSessionActivity } from "./session-activity";
 import {
   type LauncherIntent,
   type LaunchRequest,
@@ -117,6 +118,7 @@ export function App() {
   const { settings, setSettings, systemScheme } = useAppearance();
   const theme = platformPresentation(settings, systemScheme);
   const chromeColor = theme.style["--background"];
+  useSessionActivity(sessions, hostOnline && !pairingRequired);
 
   useEffect(() => {
     for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {

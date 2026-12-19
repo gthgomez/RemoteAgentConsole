@@ -1,5 +1,15 @@
 # Status
 
+## Session activity
+
+The dashboard and session navigator offer Needs you, Working, Completed, Failed,
+Unread and All views. Completed includes an idle session whose last recorded outcome
+is a completed turn. Mission verification remains separate. Recent outcome and pending
+decision counts come from the retained event stream and current pending permissions.
+Opening a session marks observed activity read on this browser. New installations
+baseline old results while keeping unresolved decisions visible. Supported browsers
+badge pending approvals on a successful refresh. Closed-app push remains unqualified.
+
 ## Model availability
 
 The picker compares the active session with a separate CLI observation when supported.

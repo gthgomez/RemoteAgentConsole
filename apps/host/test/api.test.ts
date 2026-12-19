@@ -905,6 +905,19 @@ describe("host API", () => {
         options: [{ optionId: "allow-once", name: "Allow once" }],
       },
     });
+    const activity = async () => {
+      const reply = await app.inject({
+        method: "GET",
+        url: "/api/v1/sessions",
+        headers: { [activityPresentationHeader]: "2" },
+      });
+      return reply.json().sessions[0].activity;
+    };
+    expect(await activity()).toMatchObject({
+      approvals: 1,
+      latest: { kind: "permission.requested" },
+    });
+    expect(JSON.stringify(await activity())).not.toContain("Run?");
     const bad = await app.inject({
       method: "POST",
       url: "/api/v1/permissions/permission-1/respond",
@@ -917,6 +930,7 @@ describe("host API", () => {
       url: "/api/v1/permissions/permission-1/respond",
       payload: { requestId: "answer-1", optionId: "allow-once" },
     });
+    expect((await activity()).approvals).toBe(0);
     expect(good.statusCode).toBe(200);
     expect(
       store.events.get(id)?.filter((event) => event.eventType === "permission.resolved"),

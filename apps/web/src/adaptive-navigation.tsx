@@ -7,6 +7,7 @@ import { cloudIsWorking } from "@remote-agent-console/contracts";
 import { type CSSProperties, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { type platformPresentation, runtimeAccent, runtimeName } from "./appearance";
 import { cloudStateText } from "./cloud-ui";
+import { isUnread } from "./session-activity";
 import { FieldworkMark, projectName, RuntimeMark, statusText, storageText } from "./workspace";
 
 export type SessionOrganizing = { name?: string; pinned?: boolean; archived?: boolean };
@@ -221,6 +222,7 @@ function describeSession(
     active,
     execution,
     preference,
+    unread: isUnread(item),
   };
 }
 
@@ -263,13 +265,44 @@ type BrowserData = {
   hostOnline: boolean;
 };
 
+const activityViews = ["All", "Needs you", "Working", "Completed", "Failed", "Unread"] as const;
+type ActivityView = (typeof activityViews)[number];
+
+function matchesActivity(entry: SessionListEntry, view: ActivityView) {
+  switch (view) {
+    case "All":
+      return true;
+    case "Needs you":
+      return entry.attention;
+    case "Working":
+      return entry.active && !entry.attention;
+    case "Completed":
+      return (
+        entry.statusKey === "completed" ||
+        (entry.statusKey === "idle" && entry.item.activity?.latest?.kind === "turn.completed")
+      );
+    case "Failed":
+      return (
+        entry.statusKey === "failed" ||
+        (entry.statusKey === "disconnected" &&
+          (entry.item.activity?.latest?.kind === "session.error" ||
+            entry.item.activity?.latest?.kind === "turn.failed"))
+      );
+    case "Unread":
+      return entry.unread;
+  }
+}
+
 export function useSessionBrowserState() {
+  const [view, setView] = useState<ActivityView>("All");
   const [query, setQuery] = useState("");
   const [archived, setArchived] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [filters, setFilters] = useState(emptyFilters);
   return {
+    view,
+    setView,
     query,
     setQuery,
     archived,
@@ -314,6 +347,7 @@ export function SessionBrowser({
   const filterButton = useRef<HTMLButtonElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const term = query.trim().toLocaleLowerCase();
+  const { view, setView } = browserState;
   const selectedFilters = Object.values(filters).filter(Boolean).length;
   const filterCount = selectedFilters + Number(archived);
   const entries = sessions.map((item) =>
@@ -331,6 +365,7 @@ export function SessionBrowser({
     stateChoices.push([filters.status, statusText(filters.status)]);
   }
   const matching = entries
+    .filter((entry) => matchesActivity(entry, view))
     .filter(
       ({
         item,
@@ -361,6 +396,7 @@ export function SessionBrowser({
   }, [searchOpen]);
 
   function resetFilters() {
+    setView("All");
     setFilters(emptyFilters);
     setArchived(false);
     filterButton.current?.focus();
@@ -390,7 +426,7 @@ export function SessionBrowser({
   const sections = archived
     ? [{ label: "Archived", rows: matching }]
     : groupNames.map((label) => ({ label, rows: matching.filter(({ group }) => group === label) }));
-  const searching = Boolean(selectedFilters || term);
+  const searching = Boolean(selectedFilters || term || view !== "All");
 
   return (
     <section
@@ -418,6 +454,28 @@ export function SessionBrowser({
         }
       }}
     >
+      {(sessions.length > 0 || view !== "All") && (
+        <fieldset className="activity-views" aria-label="Session activity">
+          {activityViews.map((name) => {
+            const count = entries.filter(
+              (entry) =>
+                matchesActivity(entry, name) &&
+                (Boolean(entry.preference?.archived) === archived ||
+                  (!archived && (entry.attention || entry.active))),
+            ).length;
+            return (
+              <button
+                type="button"
+                key={name}
+                aria-pressed={view === name}
+                onClick={() => setView(name)}
+              >
+                {name} <span>{count}</span>
+              </button>
+            );
+          })}
+        </fieldset>
+      )}
       <div className="session-browser-tools" hidden={!sessions.length && !filterCount && !term}>
         <button
           type="button"

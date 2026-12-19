@@ -263,6 +263,21 @@ export type Session = z.infer<typeof sessionSchema>;
 export type SessionSummary = Session;
 
 export const sessionsResponseSchema = z.object({ sessions: z.array(sessionSchema) }).strict();
+
+export const sessionActivitySchema = z
+  .object({
+    approvals: z.number().int().nonnegative(),
+    latest: z
+      .object({
+        sequence: z.number().int().positive(),
+        kind: z.enum(["turn.completed", "turn.failed", "session.error", "permission.requested"]),
+        timestamp: nonEmpty,
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type SessionActivity = z.infer<typeof sessionActivitySchema>;
 export const sessionResponseSchema = z.object({ session: sessionSchema }).strict();
 export const promptAcceptedResponseSchema = z
   .object({ accepted: z.literal(true), requestId: nonEmpty, turnId: nonEmpty })
