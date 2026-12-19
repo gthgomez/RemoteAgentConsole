@@ -1413,8 +1413,6 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       };
       if (retained) {
         append(sessionId, { eventType: "session.status_changed", payload: { status: "creating" } });
-      } else if (!localNativeId) {
-        registerSession();
       }
       let result: IdempotencyResult;
       let attachment: RuntimeSessionPort | undefined;
@@ -1474,7 +1472,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           }
           throw new Error("Runtime did not confirm the selected native conversation");
         }
-        if (localNativeId && !retained) registerSession();
+        // Opening events are buffered above. A refused start must never publish a chat.
+        if (!retained) registerSession();
         stored.runtimeSession = attachment;
         configurationGenerations.delete(stored);
         delete stored.modeRevisionRequired;
@@ -1536,7 +1535,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           app.log.warn("Could not close the failed session attachment");
         });
         const busy = localNativeId && error instanceof NativeSessionBusyError;
-        if (!busy || retained) recordFailedAttachment();
+        if (retained || (!busy && !(error instanceof RuntimeCapacityError))) {
+          recordFailedAttachment();
+        }
         if (busy) {
           result = {
             fingerprint,

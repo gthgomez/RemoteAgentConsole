@@ -10,7 +10,7 @@ import type {
 } from "@remote-agent-console/runtime-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostApp } from "../src/index.js";
-import { createRuntimeSupervisor } from "../src/runtime-supervisor.js";
+import { createRuntimeSupervisor, RuntimeCapacityError } from "../src/runtime-supervisor.js";
 
 const capabilities: RuntimeCapabilities = {
   sessions: { create: true, resume: false, list: false },
@@ -105,6 +105,62 @@ afterEach(async () => {
 });
 
 describe("general runtime supervisor", () => {
+  it("counts idle and approval-blocked connections and reserves the last slot once", async () => {
+    const executables = await makeRuntimeFixtures();
+    const project = { id: "repo", displayName: "Repo", path: tmpdir() };
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let starts = 0;
+    const supervisor = createRuntimeSupervisor({
+      projects: [project],
+      env: { PATH: "", RAC_OPENCODE_EXECUTABLE: executables.openCode },
+      adapterFactory(options) {
+        const adapter = createFakeAcpFactory([])(options);
+        return {
+          ...adapter,
+          async connect(input) {
+            starts += 1;
+            if (starts === 4) await gate;
+            return adapter.connect(input);
+          },
+        };
+      },
+    });
+    const onEvent = vi.fn();
+    const open = (sessionId: string) =>
+      supervisor.createSession({
+        sessionId,
+        projectId: project.id,
+        projectPath: project.path,
+        runtimeId: "opencode",
+        onEvent,
+      });
+    try {
+      const active = await open("active");
+      await active.prompt("turn", "test");
+      expect(onEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ eventType: "permission.requested" }),
+      );
+      const idle = await open("idle");
+      await open("another");
+      const fourth = open("four");
+      await vi.waitFor(() => expect(starts).toBe(4));
+      await expect(open("five")).rejects.toBeInstanceOf(RuntimeCapacityError);
+      expect(starts).toBe(4);
+      release();
+      await fourth;
+      await expect(open("full")).rejects.toBeInstanceOf(RuntimeCapacityError);
+      await idle.close?.();
+      await open("replacement");
+      await expect(open("still-full")).rejects.toBeInstanceOf(RuntimeCapacityError);
+    } finally {
+      release();
+      await supervisor.close?.();
+    }
+  });
+
   it("lists discovered runtimes and creates their ACP adapters from executable configuration", async () => {
     const executables = await makeRuntimeFixtures();
     const received: AcpRuntimeOptions[] = [];
