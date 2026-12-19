@@ -281,6 +281,7 @@ export type SessionActivity = z.infer<typeof sessionActivitySchema>;
 
 export const capacitySchema = z
   .object({
+    queued: z.number().int().nonnegative().optional(),
     connected: z.number().int().nonnegative(),
     reserved: z.number().int().nonnegative(),
     limit: z.number().int().nonnegative(),
@@ -292,6 +293,92 @@ export const capacitySchema = z
   })
   .strict();
 export type Capacity = z.infer<typeof capacitySchema>;
+const missionId = z.string().uuid();
+export const missionInputSchema = z
+  .object({
+    id: missionId,
+    projectId: nonEmpty.max(256),
+    runtimeId: nonEmpty.max(128),
+    objective: z
+      .string()
+      .max(16000)
+      .refine((v) => v.trim().length > 0),
+    dueAt: z.string().datetime(),
+    timezone: nonEmpty.max(128).refine((value) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: value });
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+    missed: z.enum(["pause", "run"]),
+    dependsOn: missionId.optional(),
+    pin: controlValue.optional(),
+    codexExecution: codexExecutionSettingsSchema.optional(),
+    followUp: z
+      .object({
+        sessionId: nonEmpty.max(256),
+        configurationRevision: z.string().regex(/^[0-9a-f]{64}$/),
+        attachmentIds: z.array(nonEmpty.max(256)).max(10),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (input) =>
+      !input.codexExecution ||
+      (input.runtimeId === "codex" &&
+        !input.followUp &&
+        input.codexExecution.sandbox !== "danger-full-access" &&
+        input.codexExecution.approvalReviewer === "user" &&
+        (input.codexExecution.sandbox === "read-only" ||
+          input.codexExecution.approvalPolicy !== "never")),
+  )
+  .refine((input) => input.runtimeId !== "codex" || !!input.followUp || !!input.codexExecution);
+export type MissionInput = z.infer<typeof missionInputSchema>;
+export const missionSchema = z
+  .object({
+    input: missionInputSchema,
+    revision: z.number().int().positive(),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+    status: z.enum([
+      "queued",
+      "paused",
+      "starting",
+      "working",
+      "waiting",
+      "blocked",
+      "interrupted",
+      "failed",
+      "cancelled",
+      "review",
+      "verified",
+    ]),
+    reason: nonEmpty.max(250),
+    sessionId: nonEmpty.optional(),
+    turnId: nonEmpty.optional(),
+    checkpoint: z.string().max(2000).optional(),
+  })
+  .strict();
+export type Mission = z.infer<typeof missionSchema>;
+export const missionActionSchema = z
+  .object({
+    revision: z.number().int().positive(),
+    action: z.enum(["pause", "resume", "cancel", "verify", "edit", "checkpoint"]),
+    objective: z
+      .string()
+      .max(16000)
+      .refine((v) => v.trim().length > 0)
+      .optional(),
+    dueAt: z.string().datetime().optional(),
+    checkpoint: z.string().trim().max(2000).optional(),
+  })
+  .strict();
+export type MissionAction = z.infer<typeof missionActionSchema>;
+
 export const sessionResponseSchema = z.object({ session: sessionSchema }).strict();
 export const promptAcceptedResponseSchema = z
   .object({ accepted: z.literal(true), requestId: nonEmpty, turnId: nonEmpty })

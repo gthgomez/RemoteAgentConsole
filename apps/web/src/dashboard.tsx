@@ -24,6 +24,7 @@ import {
   storageText,
 } from "./workspace";
 import "./dashboard.css";
+import { MissionBoard } from "./missions";
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
 
@@ -198,7 +199,7 @@ function SlotStatus({
     >
       <summary>
         {occupied} of {slots.limit} local slots occupied · {slots.running} running · {slots.idle}{" "}
-        idle · {slots.reserved} starting
+        idle · {slots.reserved} starting · {slots.queued ?? 0} queued
       </summary>
       {slots.reason !== "ceiling" && (
         <p>
@@ -306,6 +307,7 @@ export function Dashboard({
         {hostOnline && capacity && (
           <SlotStatus slots={capacity} sessions={sessions} refresh={onRetry} />
         )}
+        {hostOnline && capacity && <MissionBoard select={onSelect} />}
         <SessionBrowser
           browserState={browserState}
           projects={projects}

@@ -81,6 +81,7 @@ function localSupport(runtime: RuntimeSummary | undefined, intent: LauncherInten
   );
 }
 
+import { QueueForm } from "./missions";
 export function SessionLauncher({
   intent,
   projects,
@@ -98,6 +99,7 @@ export function SessionLauncher({
   onLaunch,
 }: LauncherProps) {
   const resume = intent === "resume";
+  const [queueBusy, setQueueBusy] = useState(() => !!storageText("rac-mission-attempt"));
   const title = resume ? "Resume session" : "New session";
   const canChoose = (runtime: RuntimeSummary) =>
     Boolean(
@@ -486,10 +488,26 @@ export function SessionLauncher({
                   rows={3}
                   placeholder="Describe what you want the agent to do"
                   value={task}
-                  disabled={pending}
+                  disabled={pending || queueBusy}
                   onChange={(event) => updateTask(event.currentTarget.value)}
                 />
               </label>
+            )}
+            {!resume && !cloud && project && (
+              <QueueForm
+                key={JSON.stringify([project.id, agent])}
+                projectId={project.id}
+                runtimeId={agent}
+                objective={task}
+                sessions={sessions}
+                disabled={pending || !enabled}
+                onLock={setQueueBusy}
+                onTemplate={updateTask}
+                onQueued={() => {
+                  if (storageText(launchTaskKey) === task) saveText(launchTaskKey, "");
+                  onClose();
+                }}
+              />
             )}
             {!resume && (!cloud || !project) && error && (
               <p role="alert" className="error-banner">
@@ -503,7 +521,7 @@ export function SessionLauncher({
             <button
               type="button"
               className="primary"
-              disabled={pending || !enabled}
+              disabled={pending || queueBusy || !enabled || !!storageText("rac-mission-attempt")}
               onClick={() => {
                 if (project && enabled)
                   void onLaunch({

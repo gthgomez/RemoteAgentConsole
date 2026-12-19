@@ -1,5 +1,32 @@
 # Status
 
+## Local mission queue
+
+Use New session, select a local harness and project, enter a task and expand Queue
+or schedule. Choose a new session or an existing session with settings readback.
+Review execution, optional exact model ID and schedule before adding work. New
+queued Codex sessions default to read only. Other harnesses follow their local
+settings. No background cloud launch. Provider usage may apply.
+
+The host stores one-time UTC instants and the originating time zone. The browser
+uses the first occurrence of an ambiguous local time and rejects nonexistent
+times. A missed schedule pauses after one minute unless run-late was selected.
+Already waiting work stays queued for capacity or a verified dependency. Open
+Missions and queue on the originating device to review order, pause, edit,
+cancel, see checkpoints and open the session. Editing saves a paused request.
+For accepted work use the existing turn cancellation in that session.
+
+The host checks the device, project mapping and current settings at dispatch.
+Queued missions wait behind active turns in the same project. Follow-ups bind to
+the reviewed configuration revision. A reconnect that changes the revision
+requires a new decision. Starting work without a settled receipt is marked
+interrupted after restart. Inspect history before creating any replacement.
+Turn completion goes to review. Only explicit user verification releases a
+dependent mission. An older host ignores this additive SQLite table. Pause or
+cancel future work before rollback, as it may become eligible on upgrade.
+The queue does not coordinate external writers or other checkouts, and the
+launcher currently queues text only.
+
 ## Local slots
 
 Expand the local slot count to see admission limits and release the oldest eligible

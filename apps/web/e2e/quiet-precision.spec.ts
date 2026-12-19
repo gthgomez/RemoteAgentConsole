@@ -92,6 +92,74 @@ test("slot release skips local drafts and targets the exact idle revision", asyn
   expect(await page.evaluate(() => localStorage.getItem("rac-draft:old"))).toBe("unsent");
 });
 
+test("queue a local mission from a full phone dashboard and inspect its receipt", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const missions: unknown[] = [];
+  let direct = 0;
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects: [projects[0]] } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions")) {
+      if (route.request().method() === "POST") direct++;
+      return route.fulfill({
+        json: {
+          sessions: [],
+          capacity: {
+            connected: 4,
+            reserved: 0,
+            running: 4,
+            idle: 0,
+            limit: 4,
+            ceiling: 4,
+            reason: "ceiling",
+            releasable: [],
+          },
+        },
+      });
+    }
+    if (path.endsWith("/missions")) {
+      if (route.request().method() === "POST") {
+        const receipt = {
+          input: route.request().postDataJSON(),
+          revision: 1,
+          status: "queued",
+          createdAt: date,
+          updatedAt: date,
+          reason: "Waiting for local capacity.",
+        };
+        missions.push(receipt);
+        return route.fulfill({ status: 201, json: receipt });
+      }
+      return route.fulfill({ json: { missions } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "New session" }).click();
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  await dialog.getByPlaceholder("Describe what you want the agent to do").fill("Review tests");
+  await dialog.getByText("Queue or schedule").click();
+  await dialog.getByRole("button", { name: "Add to mission queue" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByText("Missions and queue").click();
+  await expect(page.getByText("Waiting for local capacity.")).toBeVisible();
+  expect(missions).toMatchObject([
+    {
+      input: {
+        objective: "Review tests",
+        projectId: "first",
+        runtimeId: "codex",
+        codexExecution: { sandbox: "read-only" },
+      },
+    },
+  ]);
+  expect(direct).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("three working sessions and one decision produce a badge of one", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await page.addInitScript(() => {

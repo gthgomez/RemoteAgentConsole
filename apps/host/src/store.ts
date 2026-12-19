@@ -4,9 +4,15 @@ import type {
   EventEnvelope,
   SessionSummary,
 } from "@remote-agent-console/contracts";
-import { applyUsage, type SessionUsage, sessionUsageSchema } from "@remote-agent-console/contracts";
+import {
+  applyUsage,
+  missionSchema,
+  type SessionUsage,
+  sessionUsageSchema,
+} from "@remote-agent-console/contracts";
 import Database from "better-sqlite3";
 import type { AuthStore, DeviceRecord, PairingRecord } from "./auth/device-auth.js";
+import type { MissionRecord } from "./missions.js";
 import type { RuntimeSessionPort } from "./ports.js";
 
 export interface HostProject {
@@ -60,6 +66,8 @@ export type StoreReceipt = {
 };
 
 export interface HostStore {
+  readonly missions: Map<string, MissionRecord>;
+  saveMission(record: MissionRecord): void;
   readonly projects: Map<string, HostProject>;
   readonly sessions: Map<string, StoredSession>;
   readonly turns: Map<string, StoredTurn>;
@@ -89,6 +97,10 @@ export interface HostStore {
 }
 
 abstract class BaseHostStore implements HostStore {
+  readonly missions = new Map<string, MissionRecord>();
+  saveMission(record: MissionRecord) {
+    this.missions.set(record.item.input.id, record);
+  }
   readonly projects = new Map<string, HostProject>();
   readonly sessions = new Map<string, StoredSession>();
   readonly turns = new Map<string, StoredTurn>();
@@ -252,6 +264,13 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
     this.database.pragma("foreign_keys = ON");
     this.database.pragma("busy_timeout = 5000");
     this.database.exec(`
+      CREATE TABLE IF NOT EXISTS missions (
+        id TEXT PRIMARY KEY,
+        owner TEXT,
+        scope TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        item_json TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY,
         display_name TEXT NOT NULL,
@@ -327,7 +346,35 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
     if (options.projects) this.replaceProjects(options.projects);
   }
 
+  override saveMission(record: MissionRecord) {
+    const { owner, scope, fingerprint, item } = record;
+    this.database
+      .prepare(
+        "INSERT INTO missions(id,owner,scope,fingerprint,item_json) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET item_json=excluded.item_json",
+      )
+      .run(item.input.id, owner, scope, fingerprint, JSON.stringify(item));
+    super.saveMission(record);
+  }
+
   private load(): void {
+    for (const row of this.database
+      .prepare("SELECT * FROM missions ORDER BY rowid")
+      .all() as Array<{
+      id: string;
+      owner: string | null;
+      scope: string;
+      fingerprint: string;
+      item_json: string;
+    }>) {
+      const item = missionSchema.parse(JSON.parse(row.item_json));
+      if (item.input.id !== row.id) throw new Error("Invalid mission identity");
+      this.missions.set(row.id, {
+        item,
+        owner: row.owner,
+        scope: row.scope,
+        fingerprint: row.fingerprint,
+      });
+    }
     const projectRows = this.database
       .prepare("SELECT id, display_name, path FROM projects")
       .all() as Array<{ id: string; display_name: string; path: string }>;

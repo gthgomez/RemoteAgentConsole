@@ -33,6 +33,10 @@ import {
   executionControlsHeader,
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
+  type Mission,
+  type MissionAction,
+  type MissionInput,
+  missionSchema,
   modelCatalogSchema,
   type NativeSessionSummary,
   nativeResumeAvailabilityHeader,
@@ -262,6 +266,24 @@ export class HostClient {
     return parseContract(nativeSessionSummarySchema.array(), value?.sessions, "native sessions");
   }
 
+  async missions(): Promise<Mission[]> {
+    const value = await this.request<{ missions?: unknown }>("/api/v1/missions");
+    return parseContract(missionSchema.array(), value?.missions, "mission list");
+  }
+  async enqueue(input: MissionInput): Promise<Mission> {
+    const value = await this.request("/api/v1/missions", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return parseContract(missionSchema, value, "mission receipt");
+  }
+  async changeMission(id: string, action: MissionAction): Promise<Mission> {
+    const value = await this.request(`/api/v1/missions/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body: JSON.stringify(action),
+    });
+    return parseContract(missionSchema, value, "mission update");
+  }
   async getSessions(): Promise<SessionSummary[]> {
     return (await this.getSessionDirectory()).sessions;
   }
