@@ -59,6 +59,12 @@ const acpCapabilities: RuntimeCapabilities = {
   files: false,
 };
 
+export function commandCodeVersion(output: string) {
+  return /^(?:command[ -]?code(?: version)?[ \t]+)?(v?\d{1,6}\.\d{1,6}\.\d{1,6})[ \t]*\r?$/im.exec(
+    output,
+  )?.[1];
+}
+
 function authentication(id: string, status: string | undefined) {
   if (!status) return "unknown";
   if (/not (?:currently )?(?:logged in|authenticated|signed in)|login required/i.test(status))
@@ -122,7 +128,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       if (!launch || !output) return { id, displayName, installed: false, capabilities: null };
       const version =
         id === "command-code"
-          ? output.split(/\r?\n/, 1)[0]
+          ? commandCodeVersion(output)
           : /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/m.exec(output)?.[1];
       if (id === "opencode" && supportsOpenCodeStats(version))
         openCodeActivity = createOpenCodeActivityReader(launch, childEnv);

@@ -31,7 +31,13 @@ function compare(next: Snapshot, previous: Snapshot | undefined) {
   for (const entry of next.adapters) {
     const r = entry.runtime;
     const old = previous.adapters.find((a) => a.runtime.id === r.id);
-    if (!old || r.installed !== old.runtime.installed) {
+    if (!old) {
+      changes.push(
+        `${r.displayName} added to registry · ${r.installed ? "available" : "unavailable"}`,
+      );
+      continue;
+    }
+    if (r.installed !== old.runtime.installed) {
       changes.push(r.displayName + (r.installed ? " became available" : " became unavailable"));
       continue;
     }
@@ -74,8 +80,7 @@ export function HostHealth({ online }: { online: boolean }) {
     try {
       const current = await client.getHostSnapshot(request.signal);
       if (request.signal.aborted) return;
-      const changes = compare(current, snapshot);
-      if (changes.length || current.hostStartedAt !== snapshot?.hostStartedAt) setUpdates(changes);
+      setUpdates(compare(current, snapshot));
       setSnapshot(current);
       setFailed(false);
     } catch {
