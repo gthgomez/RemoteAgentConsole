@@ -512,6 +512,28 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         payload: { message: "Runtime emitted an invalid event" },
       });
     }
+    // Adapter retries must not reopen a settled decision or overwrite the first outcome.
+    if (
+      event.eventType === "permission.requested" &&
+      store.permissions.has(event.payload.permissionId)
+    )
+      return null;
+    if (event.eventType === "permission.expired" || event.eventType === "permission.resolved") {
+      const approval = store.permissions.get(event.payload.permissionId);
+      if (
+        !approval ||
+        approval.sessionId !== sessionId ||
+        approval.turnId !== stored.summary.activeTurnId
+      )
+        return null;
+    }
+    if (
+      !stored.summary.cloud &&
+      (event.eventType === "turn.completed" || event.eventType === "turn.failed")
+    ) {
+      const turn = store.turns.get(event.payload.turnId);
+      if (!turn || turn.sessionId !== sessionId || turn.status !== "running") return null;
+    }
     if (event.eventType !== "usage.updated") stored.summary.updatedAt = event.timestamp;
     let interruptedTurnId: string | null = null;
     if (event.eventType === "permission.requested") {

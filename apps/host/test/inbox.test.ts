@@ -49,6 +49,41 @@ function pair(store: SQLiteHostStore, id = "one") {
     revokedAt: null,
   });
 }
+it("settles approvals on an explicit stop without a false failure push", async () => {
+  const store = new SQLiteHostStore({ filename: ":memory:" });
+  try {
+    pair(store);
+    store.inbox.enroll("one", target);
+    store.inbox.capture(event, session);
+    store.inbox.capture(
+      {
+        ...event,
+        eventId: "cancel",
+        eventType: "turn.failed",
+        payload: { turnId: "t", message: "Turn cancelled" },
+      },
+      session,
+    );
+    const send = vi.fn(async () => {});
+    await store.inbox.flush(() => session, send);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.inbox.list("one").items).toMatchObject([{ state: "expired" }]);
+    store.inbox.capture(
+      {
+        ...event,
+        eventId: "failure",
+        eventType: "turn.failed",
+        payload: { turnId: "next", message: "Process exited" },
+      },
+      session,
+    );
+    await store.inbox.flush(() => session, send);
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    store.close();
+  }
+});
+
 it("expires approval notifications on terminal events even without a resolution event", async () => {
   const store = new SQLiteHostStore({ filename: ":memory:" });
   try {
