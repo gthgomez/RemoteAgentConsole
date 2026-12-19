@@ -1067,7 +1067,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
 
   const writing = new Map<object, string>();
   const lastView = new WeakMap<StoredSession, number>();
-  app.addHook("preHandler", async (request) => {
+  // Protect uploads as soon as authentication completes, before buffering the body.
+  app.addHook("onRequest", async (request) => {
     const { sessionId } = (request.params ?? {}) as { sessionId?: string };
     if (
       sessionId &&

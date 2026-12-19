@@ -140,6 +140,21 @@ describe("host API", () => {
   });
   it("rechecks idle release across new turns, pending approvals and repeated taps", async () => {
     const { app, supervisor, store, emitRuntimeEvent, calls } = harness();
+    let entered!: () => void;
+    let finish!: () => void;
+    const parsing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const paused = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    app.addHook("preParsing", async (request, _reply, payload) => {
+      if (request.url.endsWith("/attachments")) {
+        entered();
+        await paused;
+      }
+      return payload;
+    });
     const close = vi.fn(async () => {});
     const create = supervisor.createSession;
     supervisor.createSession = async (input) => ({
@@ -183,6 +198,22 @@ describe("host API", () => {
         releasable: [{ sessionId: id }],
       });
       const old = slots.releasable[0].revision;
+      const uploading = app
+        .inject({
+          method: "POST",
+          url: `/api/v1/sessions/${id}/attachments`,
+          headers: { "content-type": "application/octet-stream" },
+          payload: Buffer.alloc(0),
+        })
+        .then((result) => result);
+      try {
+        await parsing;
+        expect((await release(old)).statusCode).toBe(409);
+        expect(close).not.toHaveBeenCalled();
+      } finally {
+        finish();
+        await uploading;
+      }
       const accepted = await app.inject({
         method: "POST",
         url: `/api/v1/sessions/${id}/prompts`,
