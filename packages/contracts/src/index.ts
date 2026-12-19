@@ -681,6 +681,22 @@ export const runtimeSummarySchema = z.discriminatedUnion("installed", [
 ]);
 export type RuntimeSummary = z.infer<typeof runtimeSummarySchema>;
 
+export const hostSnapshotSchema = z
+  .object({
+    hostStartedAt: z.string().datetime(),
+    observedAt: z.string().datetime(),
+    cpuPercent: z.number().min(0).max(100).nullable(),
+    freeMiB: z.number().nonnegative().nullable(),
+    totalMiB: z.number().positive().nullable(),
+    diskFreeMiB: z.number().nonnegative().nullable(),
+    adapters: z.array(
+      z
+        .object({ runtime: runtimeSummarySchema, connected: z.number().int().nonnegative() })
+        .strict(),
+    ),
+  })
+  .strict();
+
 export const projectsResponseSchema = z
   .object({ projects: z.array(projectSummarySchema), launchWithPrompt: z.literal(true).optional() })
   .strict();

@@ -1,5 +1,14 @@
 # Status
 
+## Host and harness health
+
+Expand the dashboard health section to measure host CPU, RAM and storage
+on the vault volume. Measurements are shared for five seconds. The panel
+adds no background polling. GPU load is unknown. The dashboard compares
+adapter features and versions on successive reads while open. Sign-in,
+availability and versions reflect the supervisor startup probe. Connected
+counts reflect attached local sessions at request time.
+
 ## Model discovery and selection
 
 The model picker compares active ACP choices with help-gated Antigravity,

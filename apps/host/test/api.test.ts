@@ -936,6 +936,21 @@ describe("host API", () => {
     }
   });
 
+  it("exposes bounded on-demand workload readings and attached session counts", async () => {
+    const { app } = harness();
+    const read = () => app.inject({ url: "/api/v1/host-snapshot" });
+    const [first, second] = await Promise.all([read(), read()]);
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["cache-control"]).toBe("no-store");
+    expect(first.json().observedAt).toBe(second.json().observedAt);
+    expect(first.json().adapters[0]).toMatchObject({ runtime: { id: "fake" }, connected: 0 });
+    expect(first.body).not.toContain("/private/demo");
+    expect(first.json()).toMatchObject({
+      totalMiB: expect.any(Number),
+      freeMiB: expect.any(Number),
+    });
+  });
+
   it("creates sessions from allowlisted IDs and never returns local paths", async () => {
     const { app, supervisor } = harness();
     expect((await app.inject({ method: "GET", url: "/api/v1/health" })).json()).toEqual({

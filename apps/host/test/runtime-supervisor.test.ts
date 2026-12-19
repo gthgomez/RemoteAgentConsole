@@ -10,7 +10,18 @@ import type {
 } from "@remote-agent-console/runtime-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHostApp } from "../src/index.js";
-import { createRuntimeSupervisor, RuntimeCapacityError } from "../src/runtime-supervisor.js";
+import {
+  commandCodeVersion,
+  createRuntimeSupervisor,
+  RuntimeCapacityError,
+} from "../src/runtime-supervisor.js";
+
+it("never presents version diagnostics as a Command Code version", () => {
+  expect(commandCodeVersion("Warning in /private/path")).toBeUndefined();
+  expect(commandCodeVersion("1.2.3 from /private/path")).toBeUndefined();
+  expect(commandCodeVersion("Warning in /private/path\r\nCommand Code v1.2.3\r\n")).toBe("v1.2.3");
+  expect(commandCodeVersion("1.96.0")).toBe("1.96.0");
+});
 
 const capabilities: RuntimeCapabilities = {
   sessions: { create: true, resume: false, list: false },

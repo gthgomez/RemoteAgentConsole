@@ -33,6 +33,7 @@ import {
   executionControlsHeader,
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
+  hostSnapshotSchema,
   inboxSchema,
   type Mission,
   type MissionAction,
@@ -245,6 +246,12 @@ export class HostClient {
     if (includeActivity) query.set("activity", "1");
     const path = query.size ? `/api/v1/usage?${query.toString()}` : "/api/v1/usage";
     return usageOverviewSchema.parse(await this.request<unknown>(path));
+  }
+
+  async getHostSnapshot(signal?: AbortSignal) {
+    return hostSnapshotSchema.parse(
+      await this.request<unknown>("/api/v1/host-snapshot", signal ? { signal } : {}),
+    );
   }
 
   async getRuntimes(): Promise<RuntimeSummary[]> {
