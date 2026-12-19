@@ -258,7 +258,11 @@ export function SessionTools({
   onModel(model: ObservedModel | undefined): void;
   onPending(pending: boolean): void;
   onPinBlocked(blocked: boolean): void;
-  onConfigurationRevision(revision: string | undefined, modeRevision: number | undefined): void;
+  onConfigurationRevision(
+    revision: string | undefined,
+    modeRevision: number | undefined,
+    availableModel: string | undefined,
+  ): void;
   refreshKey: number;
 }) {
   const recentKey = `rac-recent-models:${runtimeId}:${sessionId}`;
@@ -267,6 +271,14 @@ export function SessionTools({
   const [favorites, setFavorites] = useState(() => recentModels(favoritesKey));
   const [preference, setPreference] = useState(() => recentModels(preferenceKey));
   const [policy = "follow", preferred] = preference;
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (!event.key || event.key === preferenceKey) setPreference(recentModels(preferenceKey));
+      if (!event.key || event.key === favoritesKey) setFavorites(recentModels(favoritesKey));
+    }
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, [favoritesKey, preferenceKey]);
   function saveChoices(key: string, values: string[]) {
     if (key === favoritesKey) setFavorites(values);
     else setPreference(values);
@@ -303,7 +315,13 @@ export function SessionTools({
   const acceptControls = useCallback(
     (value: SessionControls) => {
       setControls(value);
-      onConfigurationRevision(value.configurationRevision, value.mode?.revision);
+      onConfigurationRevision(
+        value.configurationRevision,
+        value.mode?.revision,
+        value.modelEffortState !== "unconfirmed"
+          ? value.model?.choices.find((c) => c.value === value.model?.current)?.value
+          : undefined,
+      );
     },
     [onConfigurationRevision],
   );

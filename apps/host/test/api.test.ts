@@ -512,6 +512,11 @@ describe("host API", () => {
         "settings_unconfirmed",
       );
       current = { ...current, modelEffortState: "runtime" };
+      current = { ...current, model: { current: "second", choices: choices.slice(0, 1) } };
+      expect((await prompt(changed.configurationRevision)).json().error.code).toBe(
+        "stale_configuration",
+      );
+      current = { ...current, model: { current: "second", choices } };
       const accepted = await prompt(changed.configurationRevision);
       expect(accepted.statusCode).toBe(202);
       expect((await prompt(initial.configurationRevision)).json()).toEqual(accepted.json());

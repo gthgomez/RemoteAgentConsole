@@ -491,6 +491,7 @@ function codexSession(
   let catalog: Promise<CodexModelCatalog> | undefined;
   let refreshCatalogAt = 0;
   let retryCatalogAt = 0;
+  let catalogGeneration = 0;
   let requestedCollaboration: string | undefined;
   let confirmedCollaboration = result.collaborationMode?.mode;
   let collaborationRevision = 0;
@@ -527,9 +528,10 @@ function codexSession(
       if (Date.now() < retryCatalogAt)
         throw new Error("Model discovery is temporarily unavailable");
       refreshCatalogAt = Number.POSITIVE_INFINITY;
+      const generation = catalogGeneration;
       catalog = listModels(rpc)
         .then((result) => {
-          refreshCatalogAt = Date.now() + 300_000;
+          refreshCatalogAt = generation === catalogGeneration ? Date.now() + 300_000 : 0;
           return result;
         })
         .catch((error) => {
@@ -718,6 +720,7 @@ function codexSession(
       }
     }
     if (message.method === "thread/settings/updated") {
+      catalogGeneration++;
       if (Number.isFinite(refreshCatalogAt)) refreshCatalogAt = 0;
       const settings = (
         message.params as {

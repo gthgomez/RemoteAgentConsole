@@ -189,6 +189,7 @@ export function SessionWorkspace({
   const configuration = useRef<{
     revision?: string | undefined;
     modeRevision?: number | undefined;
+    availableModel?: string | undefined;
   }>({});
   const settingPending = useRef(false);
   const [configurationPending, setConfigurationPending] = useState(false);
@@ -199,8 +200,12 @@ export function SessionWorkspace({
     setConfigurationPending(pending);
   }, []);
   const onConfigurationRevision = useCallback(
-    (revision: string | undefined, modeRevision: number | undefined) => {
-      configuration.current = { revision, modeRevision };
+    (
+      revision: string | undefined,
+      modeRevision: number | undefined,
+      availableModel: string | undefined,
+    ) => {
+      configuration.current = { revision, modeRevision, availableModel };
     },
     [],
   );
@@ -1041,6 +1046,19 @@ export function SessionWorkspace({
       (pending ? !canCheckPrompt : !canSend || settingPending.current)
     )
       return;
+    if (!pending && !cloud) {
+      const [policy, model] = recentModels(`rac-choice:${id}`);
+      if (
+        policy === "pin" &&
+        (!configuration.current.revision ||
+          !model ||
+          configuration.current.availableModel !== model)
+      ) {
+        setConfigurationRefreshKey((key) => key + 1);
+        setError("Review the pinned model before sending.");
+        return;
+      }
+    }
     const requestId = pending?.requestId ?? makeRequestId();
     if (
       !pending &&

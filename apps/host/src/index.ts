@@ -271,6 +271,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           configurationGeneration(stored),
           controls.modelEffortState,
           controls.model?.current,
+          ...(controls.model &&
+          !controls.model.choices.some((choice) => choice.value === controls.model?.current)
+            ? ["model-unavailable"]
+            : []),
           controls.effort?.current,
           controls.mode?.current,
           controls.mode?.revision,
