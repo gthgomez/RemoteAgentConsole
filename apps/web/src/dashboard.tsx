@@ -3,6 +3,8 @@ import type {
   RuntimeSummary,
   SessionSummary,
 } from "@remote-agent-console/client-sdk";
+import type { Capacity } from "@remote-agent-console/contracts";
+import { useState } from "react";
 import { ActivityGlyph, useActivityAnimation } from "./activity-motion";
 import {
   SessionBrowser,
@@ -13,7 +15,14 @@ import {
 } from "./adaptive-navigation";
 import { type AppearanceSettings, presentation, runtimeAccent } from "./appearance";
 import { UsageMonitor } from "./usage-monitor";
-import { client, FieldworkMark, formatDate, RuntimeMark } from "./workspace";
+import {
+  client,
+  draftText,
+  FieldworkMark,
+  formatDate,
+  RuntimeMark,
+  storageText,
+} from "./workspace";
 import "./dashboard.css";
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
@@ -46,6 +55,7 @@ function SessionTime({ timestamp, checked }: { timestamp: string; checked: boole
 }
 
 type DashboardProps = {
+  capacity: Capacity | null;
   projects: ProjectSummary[];
   runtimes: RuntimeSummary[];
   sessions: SessionSummary[];
@@ -141,7 +151,81 @@ function SessionRow({
   );
 }
 
+function canRelease(id: string) {
+  return !draftText(`rac-draft:${id}`) && !storageText(`rac-local-request:${id}`);
+}
+
+function SlotStatus({
+  slots,
+  sessions,
+  refresh,
+}: {
+  slots: Capacity;
+  sessions: SessionSummary[];
+  refresh(): void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState("");
+  const [target, setTarget] = useState<Capacity["releasable"][number]>();
+  const current = slots.releasable.some(
+    (item) => item.sessionId === target?.sessionId && item.revision === target.revision,
+  );
+  const session = sessions.find((s) => s.id === target?.sessionId);
+  const occupied = slots.connected + slots.reserved;
+  async function release() {
+    if (pending || !target || !current || message) return;
+    setPending(true);
+    try {
+      if (!canRelease(target.sessionId)) throw new Error();
+      await client.releaseIdle(target.sessionId, target.revision);
+      setMessage("Disconnected. History retained.");
+    } catch {
+      setMessage("Could not confirm release. Check the refreshed session list.");
+    } finally {
+      refresh();
+      setPending(false);
+    }
+  }
+  return (
+    <details
+      className="slot-status"
+      onToggle={(event) => {
+        if (event.currentTarget.open && !pending) {
+          setMessage("");
+          setTarget(slots.releasable.find((item) => canRelease(item.sessionId)));
+        }
+      }}
+    >
+      <summary>
+        {occupied} of {slots.limit} local slots occupied · {slots.running} running · {slots.idle}{" "}
+        idle · {slots.reserved} starting
+      </summary>
+      {slots.reason !== "ceiling" && (
+        <p>
+          Configured limit {slots.ceiling}.{" "}
+          {slots.reason === "pressure"
+            ? "Waiting for host resources."
+            : slots.reason === "recovering"
+              ? "Host capacity is recovering."
+              : "Resource readings unavailable."}
+        </p>
+      )}
+      {message ? (
+        <p role="status">{message} Close and reopen local slots to check again.</p>
+      ) : session && current ? (
+        <button type="button" className="quiet-action" disabled={pending} onClick={release}>
+          Disconnect oldest idle · {session.projectDisplayName} ·{" "}
+          {session.title || session.runtimeId}
+        </button>
+      ) : (
+        <p>No idle session is safe to release. Only inactive, resumable sessions qualify.</p>
+      )}
+    </details>
+  );
+}
+
 export function Dashboard({
+  capacity,
   projects,
   runtimes,
   sessions,
@@ -218,6 +302,9 @@ export function Dashboard({
           <p className="field-help" role="status">
             {launchNote}
           </p>
+        )}
+        {hostOnline && capacity && (
+          <SlotStatus slots={capacity} sessions={sessions} refresh={onRetry} />
         )}
         <SessionBrowser
           browserState={browserState}

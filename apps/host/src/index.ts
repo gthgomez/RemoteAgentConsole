@@ -18,6 +18,7 @@ import {
   type CloudReadiness,
   cancelAcceptedResponseSchema,
   cancelTurnRequestSchema,
+  capacitySchema,
   changeSessionControlSchema,
   cloudBranchSchema,
   cloudDetailsHeader,
@@ -118,6 +119,7 @@ export interface HostAdmission {
 }
 
 export interface HostAppOptions {
+  idleGraceMinutes?: number;
   admission?: HostAdmission;
   updateStatus?: () => Promise<UpdateStatus>;
   machineId: string;
@@ -194,6 +196,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   let activeSseCount = 0;
   const sseCountByDevice = new Map<string, number>();
   const activeSseReleases = new Map<() => void, string>();
+  const viewed = new Map<() => void, string>();
+  const closingIdle = new Set<Promise<void>>();
+  let cleanupTimer: ReturnType<typeof setInterval> | undefined;
   const rateLimiter = options.rateLimiter ?? new InMemoryRateLimiter();
   const pairingRateLimit = options.pairingRateLimit ?? { limit: 5, windowMs: 60_000 };
   const authFailureRateLimit = options.authFailureRateLimit ?? { limit: 20, windowMs: 60_000 };
@@ -227,6 +232,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   };
   const cloudSubmissions = new Set<Promise<unknown>>();
   app.addHook("preClose", async () => {
+    clearInterval(cleanupTimer);
+    await Promise.allSettled(closingIdle);
     for (const disconnect of [...activeSseReleases.keys()]) disconnect();
     cloudSessions?.close();
   });
@@ -334,6 +341,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   if (options.admission) {
     options.admission.isQuiescent = () =>
       createInFlight.size === 0 &&
+      closingIdle.size === 0 &&
       changingControls.size === 0 &&
       cloudSubmissions.size === 0 &&
       ![...store.sessions.values()].some(
@@ -1057,6 +1065,97 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     return reply.send(cloudReadinessSchema.parse(status));
   });
 
+  const writing = new Map<object, string>();
+  const lastView = new WeakMap<StoredSession, number>();
+  // Protect uploads as soon as authentication completes, before buffering the body.
+  app.addHook("onRequest", async (request) => {
+    const { sessionId } = (request.params ?? {}) as { sessionId?: string };
+    if (
+      sessionId &&
+      request.method !== "GET" &&
+      !request.routeOptions.url?.endsWith("/release-idle")
+    )
+      writing.set(request, sessionId);
+  });
+  app.addHook("onResponse", async (request) => {
+    writing.delete(request);
+  });
+  app.addHook("onRequestAbort", async (request) => {
+    writing.delete(request);
+  });
+  function eligibleIdle() {
+    const protectedIds = new Set(viewed.values());
+    for (const id of writing.values()) protectedIds.add(id);
+    for (const p of store.permissions.values()) if (!p.resolved) protectedIds.add(p.sessionId);
+    for (const a of store.listAttachmentRecords())
+      if (!a.summary.turnId) protectedIds.add(a.summary.sessionId);
+    for (const t of store.turns.values())
+      if (t.status === "running" || t.status === "unconfirmed") protectedIds.add(t.sessionId);
+    return [...store.sessions.values()]
+      .filter(
+        ({ summary: s, runtimeSession: r }) =>
+          r?.resumable &&
+          r.close &&
+          s.nativeSessionId &&
+          r.nativeSessionId === s.nativeSessionId &&
+          s.status === "idle" &&
+          !s.activeTurnId &&
+          !protectedIds.has(s.id) &&
+          !changingControls.has(s.id) &&
+          availableSession(s.id) &&
+          !resumeInFlight.has(JSON.stringify([s.runtimeId, s.nativeSessionId])),
+      )
+      .sort((a, b) => a.summary.updatedAt.localeCompare(b.summary.updatedAt));
+  }
+  function idleRevision(s: StoredSession) {
+    return `${configurationGeneration(s)}-${store.nextSequence(s.summary.id)}`;
+  }
+  async function detach(s: StoredSession) {
+    const runtime = s.runtimeSession;
+    if (!runtime?.close) return;
+    attachmentTokens.delete(s);
+    s.runtimeSession = null;
+    try {
+      append(s.summary.id, {
+        eventType: "session.status_changed",
+        payload: { status: "disconnected" },
+      });
+    } finally {
+      const closing = runtime.close();
+      closingIdle.add(closing);
+      try {
+        await closing;
+      } finally {
+        closingIdle.delete(closing);
+      }
+    }
+  }
+  const grace = options.idleGraceMinutes ?? 0;
+  if (!Number.isInteger(grace) || grace < 0 || grace > 1440)
+    throw new Error("Invalid idle grace period");
+  if (grace > 0)
+    app.addHook("onReady", async () => {
+      cleanupTimer = setInterval(() => {
+        if (closingIdle.size || options.admission?.draining || options.admission?.activationHold)
+          return;
+        const oldest = eligibleIdle().find((session) => {
+          const activeAt = Math.max(
+            Date.parse(session.summary.updatedAt),
+            lastView.get(session) ?? 0,
+          );
+          return (
+            Date.now() - activeAt >= grace * 60000 &&
+            [...store.turns.values()].some(
+              (t) => t.sessionId === session.summary.id && t.status === "completed",
+            )
+          );
+        });
+        if (oldest)
+          void detach(oldest).catch(() => app.log.warn("Idle detach could not be confirmed"));
+      }, 30000);
+      cleanupTimer.unref();
+    });
+
   app.get("/api/v1/sessions", async (request, reply) => {
     const entries = [...store.sessions.values()].filter(({ summary }) =>
       availableSession(summary.id, optedIn(request)),
@@ -1080,7 +1179,20 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         approvals.set(sessionId, (approvals.get(sessionId) ?? 0) + 1);
       }
     }
+    const slots = options.supervisor.capacity?.();
+    const attached = entries.filter((s) => s.runtimeSession && !s.summary.cloud);
     return reply.header("Cache-Control", "no-store").send({
+      ...(slots && {
+        capacity: capacitySchema.parse({
+          ...slots,
+          running: attached.filter((s) => s.summary.status === "running").length,
+          idle: attached.filter((s) => s.summary.status === "idle").length,
+          releasable: eligibleIdle().map((s) => ({
+            sessionId: s.summary.id,
+            revision: idleRevision(s),
+          })),
+        }),
+      }),
       sessions: result.sessions.map((session) => {
         const events = store.events.get(session.id) ?? [];
         let latest: SessionActivity["latest"];
@@ -2091,6 +2203,27 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   );
 
   app.post<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/release-idle",
+    async (request, reply) => {
+      const body = request.body;
+      if (options.admission?.draining) return drainResponse(reply);
+      if (
+        !body ||
+        typeof body !== "object" ||
+        !("revision" in body) ||
+        typeof body.revision !== "string"
+      )
+        return reply.code(400).send(emptyError("validation_error", "Missing connection revision"));
+      const stored = eligibleIdle().find((s) => s.summary.id === request.params.sessionId);
+      if (!stored || idleRevision(stored) !== body.revision)
+        return reply
+          .code(409)
+          .send(emptyError("idle_changed", "This session changed. Refresh and check again."));
+      await detach(stored);
+      return reply.code(204).send();
+    },
+  );
+  app.post<{ Params: { sessionId: string } }>(
     "/api/v1/sessions/:sessionId/disconnect",
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId);
@@ -2107,16 +2240,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             emptyError("active_turn", "Cancel or wait for the current turn before disconnecting"),
           );
       }
-      if (stored.runtimeSession?.close) {
-        const runtime = stored.runtimeSession;
-        attachmentTokens.delete(stored);
-        stored.runtimeSession = null;
-        append(request.params.sessionId, {
-          eventType: "session.status_changed",
-          payload: { status: "disconnected" },
-        });
-        await runtime.close?.();
-      }
+      await detach(stored);
       return reply.code(204).send();
     },
   );
@@ -2552,6 +2676,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         if (currentDeviceCount <= 1) sseCountByDevice.delete(deviceId);
         else sseCountByDevice.set(deviceId, currentDeviceCount - 1);
         activeSseReleases.delete(disconnect);
+        viewed.delete(disconnect);
+        lastView.set(streamSession, Date.now());
       };
       const disconnect = () => {
         release();
@@ -2560,6 +2686,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       activeSseCount += 1;
       sseCountByDevice.set(deviceId, deviceCount + 1);
       activeSseReleases.set(disconnect, deviceId);
+      viewed.set(disconnect, sessionId);
       reply.raw.once("close", release);
       reply.raw.once("error", release);
       request.raw.once("aborted", release);

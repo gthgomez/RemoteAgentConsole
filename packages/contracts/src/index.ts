@@ -278,6 +278,20 @@ export const sessionActivitySchema = z
   })
   .strict();
 export type SessionActivity = z.infer<typeof sessionActivitySchema>;
+
+export const capacitySchema = z
+  .object({
+    connected: z.number().int().nonnegative(),
+    reserved: z.number().int().nonnegative(),
+    limit: z.number().int().nonnegative(),
+    ceiling: z.number().int().positive(),
+    reason: z.string().min(1).max(48),
+    running: z.number().int().nonnegative(),
+    idle: z.number().int().nonnegative(),
+    releasable: z.array(z.object({ sessionId: nonEmpty, revision: nonEmpty }).strict()).max(12),
+  })
+  .strict();
+export type Capacity = z.infer<typeof capacitySchema>;
 export const sessionResponseSchema = z.object({ session: sessionSchema }).strict();
 export const promptAcceptedResponseSchema = z
   .object({ accepted: z.literal(true), requestId: nonEmpty, turnId: nonEmpty })

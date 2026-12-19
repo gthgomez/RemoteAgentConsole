@@ -1,5 +1,21 @@
 # Status
 
+## Local slots
+
+Expand the local slot count to see admission limits and release the oldest eligible
+idle Codex connection. Fieldwork checks native identity, activity, open event streams,
+pending uploads, settings changes, approvals and uncertain turns before closing.
+The release button also skips drafts and pending sends visible on this browser.
+An offline device's unsent text is invisible to the host and stays on that device.
+Reconnect from Resume session with the same native conversation before sending.
+
+Automatic release defaults off. Set RAC_IDLE_GRACE_MINUTES to an integer from 1
+through 1440 to allow one release per 30-second sweep after completed work and
+the configured idle period. Set it to 0 or unset it to disable. Apply changes
+at the next planned host restart after draining. Keep it off for workflows with
+offline drafts. Release preserves the transcript and native ID. Native retention
+and availability still depend on the harness.
+
 ## Session activity
 
 The dashboard and session navigator offer Needs you, Working, Completed, Failed,

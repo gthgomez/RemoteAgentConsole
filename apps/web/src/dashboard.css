@@ -1,3 +1,18 @@
+.slot-status {
+  font-size: 0.9rem;
+  margin-block: 0.5rem;
+  overflow-wrap: anywhere;
+}
+.slot-status summary {
+  cursor: pointer;
+  min-block-size: 2.8rem;
+  padding-block: 0.8rem;
+}
+.slot-status button {
+  max-width: 100%;
+  white-space: normal;
+}
+
 .quiet-dashboard {
   margin-inline: auto;
   max-inline-size: 60rem;

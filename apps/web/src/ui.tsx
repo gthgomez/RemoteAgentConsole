@@ -5,6 +5,7 @@ import type {
 } from "@remote-agent-console/client-sdk";
 import { HostApiError, makeRequestId } from "@remote-agent-console/client-sdk";
 import {
+  type Capacity,
   type CloudCreate,
   cloudCreateSchema,
   nativeSessionBusyCode,
@@ -100,6 +101,7 @@ export function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [runtimes, setRuntimes] = useState<RuntimeSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [capacity, setCapacity] = useState<Capacity | null>(null);
   const [sessionId, setSessionId] = useState(sessionIdFromPath);
   const [preferences, setPreferences] = useState(readSessionPreferences);
   const [loading, setLoading] = useState(true);
@@ -158,13 +160,14 @@ export function App() {
         const [p, r, s] = await Promise.all([
           client.getProjectDirectory(),
           client.getRuntimes(),
-          client.getSessions(),
+          client.getSessionDirectory(),
         ]);
         if (!alive) return;
         setProjects(p.projects);
         setLaunchWithPrompt(p.launchWithPrompt === true);
         setRuntimes(r);
-        setSessions(s);
+        setSessions(s.sessions);
+        setCapacity(s.capacity);
         setHostOnline(true);
       } catch (reason) {
         if (!alive) return;
@@ -446,6 +449,7 @@ export function App() {
   return (
     <div className="workspace" {...theme}>
       <Dashboard
+        capacity={capacity}
         projects={projects}
         runtimes={runtimes}
         sessions={sessions}
