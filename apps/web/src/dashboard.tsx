@@ -24,6 +24,7 @@ import {
   storageText,
 } from "./workspace";
 import "./dashboard.css";
+import { HostHealth } from "./host-health";
 import { InboxPanel } from "./inbox";
 import { MissionBoard } from "./missions";
 
@@ -308,6 +309,7 @@ export function Dashboard({
         {hostOnline && capacity && (
           <SlotStatus slots={capacity} sessions={sessions} refresh={onRetry} />
         )}
+        {hostOnline && capacity && <HostHealth />}
         {hostOnline && capacity && <MissionBoard select={onSelect} />}
         <InboxPanel online={hostOnline} select={onSelect} sessions={sessions} />
         <SessionBrowser

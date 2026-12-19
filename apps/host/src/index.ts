@@ -42,6 +42,7 @@ import {
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
   healthResponseSchema,
+  hostSnapshotSchema,
   modelCatalogSchema,
   nativeResumeAvailabilityHeader,
   nativeSessionBusyCode,
@@ -84,6 +85,7 @@ import {
 } from "./auth/device-auth.js";
 import { canReadCloud, createCloudSessions } from "./cloud-sessions.js";
 import { CloudError, type CommandCloud } from "./command-cloud.js";
+import { createHostSampler } from "./host-sampler.js";
 import { registerInbox } from "./inbox.js";
 import { registerMissions } from "./missions.js";
 import {
@@ -186,10 +188,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     });
   }
   const store: HostStore = options.store ?? new InMemoryHostStore();
-  const vault = new AttachmentVault(
-    options.vaultDirectory ?? mkdtempSync(join(tmpdir(), "rac-vault-")),
-    store,
-  );
+  const vaultDirectory = options.vaultDirectory ?? mkdtempSync(join(tmpdir(), "rac-vault-"));
+  const vault = new AttachmentVault(vaultDirectory, store);
+  const sampleHost = createHostSampler(vaultDirectory);
   const sseLimits = options.sseConnectionLimits ?? { global: 64, perDevice: 4 };
   for (const [name, value] of Object.entries(sseLimits)) {
     if (!Number.isSafeInteger(value) || value <= 0) {
@@ -914,6 +915,21 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         .send(usageOverviewSchema.parse(overview));
     },
   );
+
+  app.get("/api/v1/host-snapshot", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    const resources = await sampleHost();
+    const runtimes = await options.supervisor.runtimes();
+    if (!isAuthorized(request))
+      return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+    const adapters = runtimes.map((runtime) => ({
+      runtime,
+      connected: [...store.sessions.values()].filter(
+        (item) => item.runtimeSession && item.summary.runtimeId === runtime.id,
+      ).length,
+    }));
+    return reply.send(hostSnapshotSchema.parse({ ...resources, adapters }));
+  });
 
   app.get("/api/v1/runtimes", async (request, reply) => {
     const includeActivity = request.headers[activityPresentationHeader] === "1";

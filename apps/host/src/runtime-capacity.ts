@@ -46,7 +46,7 @@ export function capacityPolicy(ceiling: number) {
   };
 }
 
-function cpuTimes() {
+export function cpuTimes() {
   const processors = cpus();
   let idle = 0;
   let total = 0;
