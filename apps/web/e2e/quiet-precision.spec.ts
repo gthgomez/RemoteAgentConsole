@@ -39,6 +39,49 @@ function session(id: string, status: Session["status"], title: string): Session 
   };
 }
 
+test("slot release skips local drafts and targets the exact idle revision", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.addInitScript(() => localStorage.setItem("rac-draft:old", "unsent"));
+  const requests: unknown[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions"))
+      return route.fulfill({
+        json: {
+          sessions: [session("old", "idle", "Protected"), session("next", "idle", "Second")],
+          capacity: {
+            connected: 2,
+            reserved: 1,
+            running: 0,
+            idle: 2,
+            limit: 3,
+            ceiling: 4,
+            reason: "pressure",
+            releasable: requests.length
+              ? []
+              : [
+                  { sessionId: "old", revision: "one" },
+                  { sessionId: "next", revision: "two" },
+                ],
+          },
+        },
+      });
+    if (path.endsWith("/release-idle")) {
+      requests.push([path, route.request().postDataJSON()]);
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto("/");
+  await page.getByText(/3 of 3 local slots/).click();
+  await page.getByRole("button", { name: /Disconnect oldest idle.*Second/ }).click();
+  await expect(page.getByText(/No idle session/)).toBeVisible();
+  expect(requests).toEqual([["/api/v1/sessions/next/release-idle", { revision: "two" }]]);
+  expect(await page.evaluate(() => localStorage.getItem("rac-draft:old"))).toBe("unsent");
+});
+
 test("three working sessions and one decision produce a badge of one", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await page.addInitScript(() => {

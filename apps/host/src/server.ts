@@ -146,6 +146,7 @@ const admission: HostAdmission = {
   isQuiescent: () => false,
 };
 const app = createHostApp({
+  idleGraceMinutes: Number(process.env.RAC_IDLE_GRACE_MINUTES ?? 0),
   admission,
   ...(updateStatusPath && { updateStatus: () => readUpdateStatus(updateStatusPath) }),
   machineId: process.env.RAC_MACHINE_ID ?? hostname(),

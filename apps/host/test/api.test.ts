@@ -24,6 +24,7 @@ const project = { id: "project-1", displayName: "Demo project", path: "/private/
 function harness(
   controls?: Pick<RuntimeSessionPort, "getControls" | "setControl">,
   admission?: HostAdmission,
+  idleGraceMinutes = 0,
 ) {
   const callbacks = new Map<string, (event: unknown) => void>();
   const calls = {
@@ -79,6 +80,7 @@ function harness(
     }),
   };
   const app = createHostApp({
+    idleGraceMinutes,
     machineId: "machine-1",
     ...(admission && { admission }),
     projects: [project],
@@ -97,6 +99,117 @@ function harness(
 }
 
 describe("host API", () => {
+  it("releases only after completed work and the full idle grace period", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const { app, supervisor, emitRuntimeEvent } = harness(undefined, undefined, 1);
+    const create = supervisor.createSession;
+    const close = vi.fn(async () => {});
+    supervisor.createSession = async (input) => ({
+      ...(await create(input)),
+      nativeSessionId: "thread",
+      resumable: true,
+      close,
+    });
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "new", projectId: project.id, runtimeId: "fake" },
+      });
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(close).not.toHaveBeenCalled();
+      const accepted = await app.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${created.json().session.id}/prompts`,
+        payload: { requestId: "start", text: "test" },
+      });
+      await vi.advanceTimersByTimeAsync(90000);
+      expect(close).not.toHaveBeenCalled();
+      emitRuntimeEvent({
+        eventType: "turn.completed",
+        payload: { turnId: accepted.json().turnId },
+      });
+      await vi.advanceTimersByTimeAsync(59999);
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60001);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+      vi.useRealTimers();
+    }
+  });
+  it("rechecks idle release across new turns, pending approvals and repeated taps", async () => {
+    const { app, supervisor, store, emitRuntimeEvent, calls } = harness();
+    const close = vi.fn(async () => {});
+    const create = supervisor.createSession;
+    supervisor.createSession = async (input) => ({
+      ...(await create(input)),
+      nativeSessionId: "thread",
+      resumable: true,
+      close,
+    });
+    supervisor.capacity = () => ({
+      connected: 1,
+      reserved: 1,
+      limit: 4,
+      ceiling: 4,
+      reason: "ceiling",
+    });
+    const directory = async () =>
+      (
+        await app.inject({
+          url: "/api/v1/sessions",
+          headers: { [activityPresentationHeader]: "2" },
+        })
+      ).json().capacity;
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId: "new", projectId: project.id, runtimeId: "fake" },
+      });
+      const id = created.json().session.id;
+      const release = (revision: string) =>
+        app.inject({
+          method: "POST",
+          url: `/api/v1/sessions/${id}/release-idle`,
+          payload: { revision },
+        });
+      const slots = await directory();
+      expect(slots).toMatchObject({
+        connected: 1,
+        reserved: 1,
+        idle: 1,
+        releasable: [{ sessionId: id }],
+      });
+      const old = slots.releasable[0].revision;
+      const accepted = await app.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${id}/prompts`,
+        payload: { requestId: "start", text: "run once" },
+      });
+      const turnId = accepted.json().turnId;
+      expect((await release(old)).statusCode).toBe(409);
+      expect(await directory()).toMatchObject({ running: 1, releasable: [] });
+      emitRuntimeEvent({ eventType: "turn.completed", payload: { turnId } });
+      expect((await release(old)).statusCode).toBe(409);
+      const current = (await directory()).releasable[0].revision;
+      store.permissions.set("pending", { turnId, sessionId: id, resolved: false, options: [] });
+      expect((await release(current)).statusCode).toBe(409);
+      expect(close).not.toHaveBeenCalled();
+      store.permissions.delete("pending");
+      const results = await Promise.all([release(current), release(current)]);
+      expect(results.map((r) => r.statusCode).sort()).toEqual([204, 409]);
+      expect(close).toHaveBeenCalledOnce();
+      expect(store.sessions.get(id)?.summary).toMatchObject({
+        status: "disconnected",
+        nativeSessionId: "thread",
+      });
+      expect(calls.prompts).toHaveLength(1);
+    } finally {
+      await app.close();
+    }
+  });
   it("keeps model discovery separate from session choices and rejects stale attachments", async () => {
     const { app, supervisor, store, calls } = harness();
     const listing = {

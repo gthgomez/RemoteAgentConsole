@@ -171,6 +171,13 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   }
 
   return {
+    capacity() {
+      return {
+        connected: sessions.size,
+        reserved: pendingStarts,
+        ...capacity.current(sessions.size + pendingStarts, pendingStarts),
+      };
+    },
     async readModelCatalog(runtimeId) {
       return runtimeId === "antigravity" && catalog ? catalog.read() : null;
     },
@@ -278,6 +285,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         const connection = session;
         const owned = {
           ...connection,
+          resumable: Boolean(adapter.listSessions && nativeId && adapter.id === "codex"),
           async close() {
             try {
               await connection.close();

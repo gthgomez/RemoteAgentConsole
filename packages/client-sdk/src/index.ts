@@ -6,6 +6,7 @@ import {
   apiErrorSchema,
   artifactSummarySchema,
   attachmentSummarySchema,
+  type Capacity,
   type ChangeSessionControl,
   type CloudBranchEntry,
   type CloudDiscovery,
@@ -17,6 +18,7 @@ import {
   type CloudSyncState,
   type CloudUnavailableCode,
   type CreateSessionRequest,
+  capacitySchema,
   cloudDetailsHeader,
   cloudDiscoverySchema,
   cloudHeader,
@@ -261,12 +263,24 @@ export class HostClient {
   }
 
   async getSessions(): Promise<SessionSummary[]> {
-    const value = await this.request<{ sessions?: unknown }>("/api/v1/sessions", {
-      headers: { [activityPresentationHeader]: "2" },
+    return (await this.getSessionDirectory()).sessions;
+  }
+  async releaseIdle(sessionId: string, revision: string) {
+    await this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/release-idle`, {
+      method: "POST",
+      body: JSON.stringify({ revision }),
     });
+  }
+  async getSessionDirectory(): Promise<{ sessions: SessionSummary[]; capacity: Capacity | null }> {
+    const value = await this.request<{ sessions?: unknown; capacity?: unknown }>(
+      "/api/v1/sessions",
+      {
+        headers: { [activityPresentationHeader]: "2" },
+      },
+    );
     if (!Array.isArray(value?.sessions))
       throw new HostApiError("Host returned an invalid session list.", 502, "invalid_response");
-    return value.sessions.map((item: unknown) => {
+    const sessions = value.sessions.map((item: unknown) => {
       if (!item || typeof item !== "object")
         throw new HostApiError("Host returned an invalid session entry.", 502, "invalid_response");
       const { projectDisplayName, activity, ...session } = item as Record<string, unknown>;
@@ -278,6 +292,13 @@ export class HostClient {
         ...(typeof projectDisplayName === "string" ? { projectDisplayName } : {}),
       };
     });
+    return {
+      sessions,
+      capacity:
+        value.capacity === undefined
+          ? null
+          : parseContract(capacitySchema, value.capacity, "session capacity"),
+    };
   }
 
   async createSession(input: CreateSessionRequest, signal?: AbortSignal): Promise<SessionCreated> {
