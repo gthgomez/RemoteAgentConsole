@@ -6,7 +6,20 @@ New local sessions publish their first event after the runtime accepts the conne
 A full supervisor returns a replayable 503 without adding a failed conversation or
 dispatching the initial prompt. Actual startup errors still appear in history. Retry
 with a new request ID after freeing a slot. Idle connections and pending starts count
-toward the existing four slots. Device qualification and workload sizing remain open.
+toward the default four slots. Device qualification and workload sizing remain open.
+
+For isolated host testing, set `RAC_MAX_OPEN_SESSIONS` to an integer from 1 through 12.
+`RAC_ADMISSION_MODE` defaults to `fixed`. Opt into `adaptive` to start with at most two
+slots. Before each start, adaptive admission budgets 512 MiB per starting
+connection above a 2.5 GiB reserve. This estimate cannot guarantee Windows
+commit headroom. Every five seconds the supervisor samples CPU and free physical memory.
+Three samples at 80% CPU or above, or below 2 GiB free, pause new connections.
+Less than 1 GiB free pauses immediately. Missing periodic readings cap admission
+at two. A missing live memory reading at startup limits admission to one.
+Six consecutive samples at or below 65% CPU with at least 2.5 GiB free restore
+one slot. These experimental thresholds need workload qualification. Existing
+connections drain naturally. Remove both variables for the next planned start
+to restore fixed admission. Never restart an active host to change a limit.
 
 ## Session inspection panels
 
