@@ -3,8 +3,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  activityPresentationHeader,
+  defaultCodexExecution,
   type Mission,
   type MissionInput,
+  missionInputSchema,
   sessionConfigurationHeader,
 } from "@remote-agent-console/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,6 +87,53 @@ describe("mission admission", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+  it("negotiates queue counts and rejects edited local commands and inactive owners", async () => {
+    const f = fixture();
+    try {
+      const request = input();
+      await f.enqueue(request);
+      const slots = async (headers: Record<string, string>) =>
+        (
+          await f.app.inject({
+            url: "/api/v1/sessions",
+            headers: { [activityPresentationHeader]: "2", ...headers },
+          })
+        ).json().capacity;
+      expect(await slots({})).not.toHaveProperty("queued");
+      expect(await slots({ "x-rac-missions": "1" })).toMatchObject({ queued: 1 });
+      const edit = await f.app.inject({
+        method: "POST",
+        url: `/api/v1/missions/${request.id}`,
+        payload: { action: "edit", objective: "/usage", dueAt: request.dueAt, revision: 1 },
+      });
+      expect(edit.statusCode).toBe(409);
+      const record = f.store.missions.get(request.id);
+      if (!record) throw Error();
+      record.owner = "no-longer-authorized";
+      expect(await slots({ "x-rac-missions": "1" })).toMatchObject({ queued: 0 });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(f.prompt).not.toHaveBeenCalled();
+      expect(await f.list()).toEqual([]);
+    } finally {
+      await f.app.close();
+    }
+  });
+  it("requires reviewed execution settings for queued Codex follow-ups", () => {
+    const request = input({
+      runtimeId: "codex",
+      followUp: { sessionId: "old", configurationRevision: "0".repeat(64), attachmentIds: [] },
+    });
+    expect(missionInputSchema.safeParse(request).success).toBe(false);
+    expect(
+      missionInputSchema.safeParse({
+        ...request,
+        codexExecution: { ...defaultCodexExecution, sandbox: "danger-full-access" },
+      }).success,
+    ).toBe(false);
+    expect(
+      missionInputSchema.safeParse({ ...request, codexExecution: defaultCodexExecution }).success,
+    ).toBe(true);
   });
   it("persists one ordered request across a restart and never duplicates a completed launch", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fieldwork-queue-"));

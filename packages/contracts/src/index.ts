@@ -330,13 +330,12 @@ export const missionInputSchema = z
     (input) =>
       !input.codexExecution ||
       (input.runtimeId === "codex" &&
-        !input.followUp &&
         input.codexExecution.sandbox !== "danger-full-access" &&
         input.codexExecution.approvalReviewer === "user" &&
         (input.codexExecution.sandbox === "read-only" ||
           input.codexExecution.approvalPolicy !== "never")),
   )
-  .refine((input) => input.runtimeId !== "codex" || !!input.followUp || !!input.codexExecution);
+  .refine((input) => input.runtimeId !== "codex" || !!input.codexExecution);
 export type MissionInput = z.infer<typeof missionInputSchema>;
 export const missionSchema = z
   .object({

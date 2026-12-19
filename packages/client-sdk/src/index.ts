@@ -297,7 +297,7 @@ export class HostClient {
     const value = await this.request<{ sessions?: unknown; capacity?: unknown }>(
       "/api/v1/sessions",
       {
-        headers: { [activityPresentationHeader]: "2" },
+        headers: { [activityPresentationHeader]: "2", "x-rac-missions": "1" },
       },
     );
     if (!Array.isArray(value?.sessions))

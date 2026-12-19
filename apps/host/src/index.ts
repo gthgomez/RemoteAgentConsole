@@ -1413,7 +1413,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
   const missions = registerMissions(app, {
     store,
     projects,
-    authorized: (owner) => !options.pairingAuth || options.pairingAuth.hasCurrentDevice(owner),
+    authorized: (owner) =>
+      options.pairingAuth ? options.pairingAuth.hasCurrentDevice(owner) : owner === null,
     draining: () => !!(options.admission?.activationHold || options.admission?.draining),
     capacity: () => options.supervisor.capacity?.(),
     supports: (input) => {
@@ -1647,7 +1648,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       availableSession(summary.id, optedIn(request)),
     );
     cloudSessions?.refreshDashboard(entries);
-    reply.header("vary", `${cloudVary}, ${activityPresentationHeader}`);
+    reply.header("vary", `${cloudVary}, ${activityPresentationHeader}, x-rac-missions`);
     const result = sessionsResponseSchema.parse({
       sessions: entries.map((stored) => projectSession(request, summary(stored))),
     });
@@ -1671,7 +1672,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       ...(slots && {
         capacity: capacitySchema.parse({
           ...slots,
-          queued: missions.queued(),
+          ...(request.headers["x-rac-missions"] === "1" && { queued: missions.queued() }),
           running: attached.filter((s) => s.summary.status === "running").length,
           idle: attached.filter((s) => s.summary.status === "idle").length,
           releasable: eligibleIdle().map((s) => ({

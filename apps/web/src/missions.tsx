@@ -123,14 +123,28 @@ export function QueueForm({
                 attachmentIds: [],
               },
             }
-          : runtimeId === "codex"
-            ? {
-                codexExecution: readOnly
-                  ? { ...defaultCodexExecution, sandbox: "read-only", approvalPolicy: "never" }
-                  : defaultCodexExecution,
-              }
-            : {}),
+          : {}),
+        ...(runtimeId === "codex"
+          ? {
+              codexExecution: readOnly
+                ? { ...defaultCodexExecution, sandbox: "read-only", approvalPolicy: "never" }
+                : defaultCodexExecution,
+            }
+          : {}),
       };
+      if (target && request.codexExecution) {
+        const actual = followUp?.codexExecution;
+        if (
+          actual?.sandbox !== request.codexExecution.sandbox ||
+          actual.approvalPolicy !== request.codexExecution.approvalPolicy ||
+          actual.approvalReviewer !== request.codexExecution.approvalReviewer
+        ) {
+          setNotice(
+            "Open the session and review permissions. Choose matching settings to queue a follow-up.",
+          );
+          return;
+        }
+      }
       sending = true;
       saveText("rac-mission-attempt", request.id);
       setUncertain(request.id);
@@ -194,9 +208,9 @@ export function QueueForm({
             ))}
           </select>
         </label>
-        {runtimeId === "codex" && !target && (
+        {runtimeId === "codex" && (
           <label>
-            Codex permissions
+            {target ? "Required current Codex permissions" : "Codex permissions"}
             <select
               value={readOnly ? "read" : "write"}
               onChange={(e) => setReadOnly(e.target.value === "read")}

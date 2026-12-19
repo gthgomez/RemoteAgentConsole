@@ -103,7 +103,7 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
     for (const row of rows.values()) {
       if (row.item.status !== "queued") continue;
       const { input } = row.item;
-      if (!valid(row)) {
+      if (!valid(row) || !opts.supports(input)) {
         state(row, "blocked", "Device or project changed. Check access.");
         continue;
       }
@@ -204,7 +204,7 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
     }
     if (opts.draining() || closing)
       return reply.code(503).send(error("draining", "Host is draining."));
-    if ([...rows.values()].filter((r) => editable.has(r.item.status)).length >= 100)
+    if ([...rows.values()].filter((r) => editable.has(r.item.status) && valid(r)).length >= 100)
       return reply
         .code(409)
         .send(error("queue_full", "Resolve pending missions before adding more."));
@@ -237,7 +237,7 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
     if (action === "cancel" && status === "starting")
       return reply.send(save(row, { status: "cancelled", reason: "Cancelled before dispatch." }));
     if (!editable.has(status)) return stale();
-    if (action === "edit" && objective && dueAt)
+    if (action === "edit" && objective && dueAt && opts.supports({ ...input, objective, dueAt }))
       return reply.send(
         save(row, {
           input: { ...input, objective, dueAt },
@@ -264,11 +264,12 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
       [...rows.values()].some(
         (row) => row.item.input.projectId === projectId && row.item.status === "starting",
       ),
-    queued: () => [...rows.values()].filter((r) => r.item.status === "queued").length,
+    queued: () => [...rows.values()].filter((r) => r.item.status === "queued" && valid(r)).length,
     protects: (sessionId: string) =>
       [...rows.values()].some(
         (r) =>
           r.item.input.followUp?.sessionId === sessionId &&
+          valid(r) &&
           (editable.has(r.item.status) || inflight.has(r.item.status)),
       ),
   };
