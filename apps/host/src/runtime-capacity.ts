@@ -104,9 +104,21 @@ export function runtimeCapacity(
   const timer = setInterval(sample, 5000);
   timer.unref();
   return {
-    current() {
+    current(occupied = 0, starting = 0) {
       if (performance.now() - last > 10000) sample();
-      return policy.current();
+      const state = policy.current();
+      // Reserve startup headroom even for concurrent calls between sampling ticks.
+      let free = NaN;
+      try {
+        free = sensors.memory() / 1024 ** 2;
+      } catch {
+        // No reliable estimate for another startup.
+      }
+      if (!Number.isFinite(free) || free < 0)
+        return { ...state, limit: Math.min(state.limit, 1), reason: "unknown" };
+      const budget = Math.max(0, Math.floor((free - 2560) / 512));
+      const limit = occupied + Math.max(0, budget - starting);
+      return limit < state.limit ? { ...state, limit, reason: "pressure" } : state;
     },
     close: () => clearInterval(timer),
   };

@@ -10,8 +10,9 @@ describe("session admission", () => {
       cpu: () => ({ count: 0, idle: 0, total: 0 }),
     });
     try {
-      expect(monitor.current().limit).toBe(2);
+      expect(monitor.current().limit).toBe(0);
       vi.advanceTimersByTime(10000);
+      expect(monitor.current(2).limit).toBe(0);
       expect(monitor.current().limit).toBe(0);
       const critical = runtimeCapacity(mode, {
         memory: () => 800 * 1024 ** 2,
@@ -20,10 +21,30 @@ describe("session admission", () => {
         },
       });
       critical.close();
-      expect(critical.current().limit).toBe(0);
+      expect(critical.current(2).limit).toBe(0);
     } finally {
       monitor.close();
       vi.useRealTimers();
+    }
+  });
+  it("reserves memory for starts between samples without reclaiming connections", () => {
+    let free = 3300;
+    const monitor = runtimeCapacity(
+      { RAC_ADMISSION_MODE: "adaptive" },
+      {
+        memory: () => free * 1024 ** 2,
+        cpu: () => ({ count: 1, idle: 10, total: 100 }),
+      },
+    );
+    try {
+      expect(monitor.current().limit).toBe(1);
+      expect(monitor.current(1, 1).limit).toBe(1);
+      free = 2800;
+      expect(monitor.current(1).limit).toBe(1);
+      free = 4200;
+      expect(monitor.current(1).limit).toBe(2);
+    } finally {
+      monitor.close();
     }
   });
   it("keeps four by default and validates configuration", () => {

@@ -229,7 +229,10 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
 
       const adapter = adapters.get(input.runtimeId);
       if (!adapter) throw new Error("Runtime is not installed");
-      const { limit, ceiling, reason } = capacity.current();
+      const { limit, ceiling, reason } = capacity.current(
+        sessions.size + pendingStarts,
+        pendingStarts,
+      );
       if (sessions.size + pendingStarts >= limit) {
         throw new RuntimeCapacityError({
           connected: sessions.size,
