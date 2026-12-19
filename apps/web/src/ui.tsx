@@ -10,7 +10,7 @@ import {
   cloudCreateSchema,
   nativeSessionBusyCode,
 } from "@remote-agent-console/contracts";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   readSessionPreferences,
   type SessionOrganizing,
@@ -198,7 +198,7 @@ export function App() {
     };
   }, [pairingRequired, refresh]);
 
-  function showOverlay(value: Overlay) {
+  const showOverlay = useCallback((value: Overlay) => {
     if (overlayFromHistory() === value) return;
     setError("");
     history.pushState(
@@ -207,7 +207,28 @@ export function App() {
       location.href,
     );
     setOverlay(value);
-  }
+  }, []);
+
+  useEffect(() => {
+    const shortcut = () => {
+      if (
+        !hostOnline ||
+        pairingRequired ||
+        loading ||
+        sessionId ||
+        overlay ||
+        location.pathname !== "/"
+      )
+        return;
+      const intent = location.hash.slice(1);
+      if (intent !== "new" && intent !== "resume") return;
+      history.replaceState(history.state, "", "/");
+      showOverlay(intent);
+    };
+    shortcut();
+    window.addEventListener("hashchange", shortcut);
+    return () => window.removeEventListener("hashchange", shortcut);
+  }, [hostOnline, pairingRequired, loading, sessionId, overlay, showOverlay]);
 
   function closeOverlay() {
     if (overlayFromHistory()) history.back();

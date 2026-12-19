@@ -156,6 +156,122 @@ test("slot release skips local drafts and targets the exact idle revision", asyn
   expect(await page.evaluate(() => localStorage.getItem("rac-draft:old"))).toBe("unsent");
 });
 
+test("opens a shortcut and lets the user edit on-device dictation without dispatch", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const writes: string[] = [];
+  await page.addInitScript(() => {
+    let attempts = 0;
+    class Speech {
+      get processLocally() {
+        return true;
+      }
+      set processLocally(value: boolean) {
+        if (!value) throw new Error();
+      }
+      onresult = (_event: unknown) => {};
+      onerror = (_event: unknown) => {};
+      onend = () => {};
+      abort() {}
+      start() {
+        if (!attempts++) this.onerror({ error: "not-allowed" });
+        else this.onresult({ results: [[{ transcript: "Review changes" }]] });
+        this.onend();
+      }
+    }
+    Object.defineProperty(window, "SpeechRecognition", { value: Speech, configurable: true });
+  });
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() !== "GET") writes.push(path);
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions: [] } });
+    if (path.endsWith("/missions")) return route.fulfill({ json: { missions: [] } });
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto("/#new");
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  const task = dialog.getByPlaceholder("Describe what you want the agent to do");
+  await task.fill("Keep this");
+  const dictate = dialog.getByRole("button", { name: "Dictate on device" });
+  await dictate.click();
+  await expect(dialog.getByText(/Microphone permission denied/)).toBeVisible();
+  await dictate.click();
+  const preview = dialog.getByLabel("Dictation preview");
+  await expect(preview).toHaveValue("Review changes");
+  await preview.fill("Review tests");
+  await expect(task).toHaveValue("Keep this");
+  await dialog.getByRole("button", { name: "Insert in task" }).click();
+  await expect(task).toHaveValue("Keep this\nReview tests");
+  await dialog.getByText("Queue or schedule").click();
+  await dialog.getByText("Save as tab template").click();
+  await task.fill("Another");
+  await dialog.getByText("Save as tab template").click();
+  await task.clear();
+  await dialog.getByText(/Project templates in this tab/).click();
+  await dialog.getByText("Use template 1").click();
+  await expect(task).toHaveValue("Keep this\nReview tests");
+  expect(writes.filter((path) => path.endsWith("/missions") || path.endsWith("/sessions"))).toEqual(
+    [],
+  );
+});
+
+test("reviews an explicit handoff and protects an uncertain receipt", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const sent: string[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions"))
+      return route.fulfill({
+        json: {
+          sessions: [
+            {
+              ...session("a", "idle", "Private session title"),
+              runtimeId: "opencode",
+              projectId: "first",
+            },
+            { ...session("b", "idle", "Other project"), runtimeId: "opencode" },
+          ],
+        },
+      });
+    if (path.endsWith("/missions")) {
+      if (route.request().method() === "POST") {
+        sent.push(route.request().postData() ?? "");
+        return route.abort();
+      }
+      return route.fulfill({ json: { missions: [] } });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto("/#new");
+  const dialog = page.getByRole("dialog", { name: "New session" });
+  await dialog.getByPlaceholder("Describe what you want the agent to do").fill("Review");
+  await dialog.getByText("Queue or schedule").click();
+  await dialog.getByText("Continue from another harness").click();
+  const source = dialog.getByLabel("Source in this project");
+  await expect(source.locator("option")).toHaveCount(2);
+  await source.selectOption("a");
+  const add = dialog.getByRole("button", { name: "Add to mission queue" });
+  await dialog.getByLabel("Decisions").fill("password=example");
+  await expect(add).toBeDisabled();
+  await dialog.getByLabel("Decisions").fill("Preserve drafts");
+  await dialog.getByText(/I reviewed the destination/).click();
+  await dialog.getByLabel("Remaining checks").fill("Run tests");
+  await expect(add).toBeDisabled();
+  await dialog.getByText(/I reviewed the destination/).click();
+  await add.click();
+  await expect(dialog.getByText(/Previous queue receipt uncertain/)).toBeVisible();
+  await expect(add).toBeDisabled();
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("Preserve drafts");
+  expect(sent[0]).not.toContain("Private session title");
+  expect(sent[0]).not.toContain("password");
+});
+
 test("queue a local mission from a full phone dashboard and inspect its receipt", async ({
   page,
 }) => {

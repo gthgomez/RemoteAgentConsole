@@ -171,6 +171,27 @@ describe("mission admission", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it("rejects an unsupported destination without replaying an independent handoff", async () => {
+    const f = fixture();
+    try {
+      const unsupported = input({ runtimeId: "removed" });
+      const supported = input({
+        projectId: "two",
+        objective: "Continue review. Check tests and file changes.",
+      });
+      await f.enqueue(unsupported);
+      await f.enqueue(supported);
+      await vi.advanceTimersByTimeAsync(6000);
+      await f.enqueue(supported);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(await f.list()).toMatchObject([{ status: "blocked" }, { status: "working" }]);
+      expect(f.prompt).toHaveBeenCalledOnce();
+      expect(f.prompt.mock.calls[0]?.[1]).toBe(supported.objective);
+    } finally {
+      await f.app.close();
+    }
+  });
+
   it("keeps a blocked pin, cancellation and missed run separate from eligible work", async () => {
     const f = fixture();
     try {

@@ -4,6 +4,10 @@
   "short_name": "Fieldwork",
   "start_url": "/",
   "scope": "/",
+  "shortcuts": [
+    { "name": "New session", "url": "/#new" },
+    { "name": "Resume session", "url": "/#resume" }
+  ],
   "display": "standalone",
   "background_color": "#07132c",
   "theme_color": "#07132c",

@@ -19,12 +19,14 @@ import {
 } from "./appearance";
 import { CloudCreation, CloudResume } from "./cloud-ui";
 import { QueueForm } from "./missions";
+import { VoiceDraft } from "./voice-draft";
 import {
   client,
   draftText,
   errorMessage,
   formatDate,
   RuntimeMark,
+  saveDraft,
   saveText,
   statusText,
   storageText,
@@ -140,6 +142,10 @@ export function SessionLauncher({
     () => history.state?.fieldworkProjectPicker === true,
   );
   const [projectSearch, setProjectSearch] = useState("");
+  const bookmarkKey = (project: string) => JSON.stringify(["rac-project-star", hostname, project]);
+  const [bookmarks, setBookmarks] = useState(
+    () => new Set(projects.filter((p) => draftText(bookmarkKey(p.id)) === "1").map((p) => p.id)),
+  );
   const projectTrigger = useRef<HTMLButtonElement>(null);
   const projectField = useRef<HTMLInputElement>(null);
   const agentRows = useRef<HTMLDivElement>(null);
@@ -254,11 +260,28 @@ export function SessionLauncher({
                 onChange={(event) => setProjectSearch(event.currentTarget.value)}
               />
             </label>
+            {project && (
+              <button
+                className="quiet-action"
+                type="button"
+                aria-pressed={bookmarks.has(project.id)}
+                onClick={() => {
+                  const next = new Set(bookmarks);
+                  if (next.has(project.id)) next.delete(project.id);
+                  else next.add(project.id);
+                  saveDraft(bookmarkKey(project.id), next.has(project.id) ? "1" : "");
+                  setBookmarks(next);
+                }}
+              >
+                Bookmark current project
+              </button>
+            )}
             <div className="qp-choice-list">
               {projects
                 .filter((item) =>
                   includes(projectSearch, item.displayName, item.id, item.cloudRepository ?? ""),
                 )
+                .sort((a, b) => Number(bookmarks.has(b.id)) - Number(bookmarks.has(a.id)))
                 .map((item) => (
                   <button
                     type="button"
@@ -269,6 +292,7 @@ export function SessionLauncher({
                   >
                     <span>
                       {item.displayName}
+                      {bookmarks.has(item.id) && <small>Bookmarked</small>}
                       {cloud && item.cloudRepository && <small>{item.cloudRepository}</small>}
                     </span>
                     <span aria-hidden="true">{projectId === item.id ? "✓" : "›"}</span>
@@ -496,6 +520,13 @@ export function SessionLauncher({
                   onChange={(event) => updateTask(event.currentTarget.value)}
                 />
               </label>
+            )}
+            {!resume && !cloud && project && (
+              <VoiceDraft
+                key={JSON.stringify([project.id, agent])}
+                disabled={pending || !enabled}
+                insert={(text) => updateTask([task, text].filter(Boolean).join("\n"))}
+              />
             )}
             {!resume && !cloud && project && (
               <QueueForm
