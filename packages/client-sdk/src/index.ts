@@ -31,6 +31,7 @@ import {
   executionControlsHeader,
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
+  modelCatalogSchema,
   type NativeSessionSummary,
   nativeResumeAvailabilityHeader,
   nativeSessionSummarySchema,
@@ -347,6 +348,14 @@ export class HostClient {
   async getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus | null> {
     const value = await this.request("/api/v1/updates", signal ? { signal } : {});
     return parseContract(updateStatusSchema.nullable(), value, "update status");
+  }
+
+  async getModelCatalog(sessionId: string, signal: AbortSignal) {
+    const value = await this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/model-catalog`,
+      { signal },
+    );
+    return parseContract(modelCatalogSchema.nullable(), value, "model catalog");
   }
 
   async getSessionControls(sessionId: string, signal?: AbortSignal): Promise<SessionControls> {

@@ -164,6 +164,15 @@ test("shows confirmed model and effort and inserts an advertised slash command",
     if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes: [] } });
     if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions: [session] } });
     if (path.endsWith("/controls-fixture")) return route.fulfill({ json: { session } });
+    if (path.endsWith("/model-catalog")) {
+      return route.fulfill({
+        json: {
+          source: "CLI",
+          observedAt: new Date().toISOString(),
+          choices: [{ value: "provider/new", label: "New model" }],
+        },
+      });
+    }
     if (path.endsWith("/controls")) {
       if (request.method() === "PUT") {
         const input = request.postDataJSON() as {
@@ -259,6 +268,14 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   await expect(effort).toHaveAttribute("aria-valuetext", "High");
   await settings.getByRole("button", { name: /Fast model/ }).click();
   const catalog = page.getByRole("dialog", { name: "Choose model" });
+  await expect(catalog.getByText(/New model available in the CLI/)).toBeVisible();
+  await expect(catalog.getByRole("button", { name: "New model" })).toHaveCount(0);
+  controls.model.choices.push({ value: "provider/new", label: "New model" });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await catalog.getByLabel("Find a model").fill("provider/new");
+  await expect(catalog.getByRole("button", { name: "New model" })).toBeVisible();
+  await expect(catalog.getByText(/New model available in the CLI/)).toHaveCount(0);
+  await catalog.getByLabel("Find a model").fill("");
   await catalog.getByRole("button", { name: /^Show more models/ }).click();
   await expect(catalog.getByRole("button", { name: "Deep model", exact: true })).toBeAttached();
   await catalog.getByLabel("Find a model").fill("provider/deep");

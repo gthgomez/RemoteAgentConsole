@@ -1,5 +1,14 @@
 # Status
 
+## Model availability
+
+The picker compares the active session with a separate CLI observation when supported.
+Antigravity uses `agy models` without sending a prompt. A listed model becomes selectable
+only when the session advertises it. Reopening the picker, reconnecting or checking manually
+requests a new CLI observation. The host shares pending requests and backs off on failure.
+No successful account list is cached on the host because the command supplies no stable
+account identity. Other runtimes continue to use session controls.
+
 ## Session capacity
 
 New local sessions publish their first event after the runtime accepts the connection.
