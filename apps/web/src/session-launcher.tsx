@@ -140,8 +140,12 @@ export function SessionLauncher({
   const [typed, setTask] = useState(() => (resume ? "" : storageText(launchTaskKey)));
   const [scoped, setScoped] = useState<Record<string, string>>({});
   const templateKey = JSON.stringify(["rac-template-draft", projectId, agent, location]);
-  const scopedText = resume ? "" : (scoped[templateKey] ?? storageText(templateKey));
-  const task = scopedText || typed;
+  // A cleared template remains scoped, even if another destination has a typed draft.
+  const savedTemplate = storageText(templateKey);
+  const scopedText = resume
+    ? undefined
+    : (scoped[templateKey] ?? (savedTemplate.startsWith("!") ? savedTemplate.slice(1) : undefined));
+  const task = scopedText ?? typed;
   const [explicitProject, setExplicitProject] = useState(false);
   const [pickProject, setPickProject] = useState(
     () => history.state?.fieldworkProjectPicker === true,
@@ -223,10 +227,10 @@ export function SessionLauncher({
 
   function applyTemplateDraft(text: string) {
     setScoped((drafts) => ({ ...drafts, [templateKey]: text }));
-    saveText(templateKey, text);
+    saveText(templateKey, `!${text}`);
   }
   function updateTask(text: string) {
-    if (scopedText) return applyTemplateDraft(text);
+    if (scopedText !== undefined) return applyTemplateDraft(text);
     setTask(text);
     saveText(launchTaskKey, text);
   }
@@ -555,8 +559,9 @@ export function SessionLauncher({
                 onExpand={setQueueOpen}
                 onTemplate={applyTemplateDraft}
                 onQueued={() => {
-                  const key = scopedText ? templateKey : launchTaskKey;
-                  if (storageText(key) === task) saveText(key, "");
+                  const key = scopedText !== undefined ? templateKey : launchTaskKey;
+                  if (storageText(key) === (scopedText !== undefined ? `!${task}` : task))
+                    saveText(key, "");
                   onClose();
                 }}
               />
@@ -579,7 +584,7 @@ export function SessionLauncher({
                   void onLaunch({
                     projectId: project.id,
                     runtimeId: agent,
-                    ...(scopedText && { templateDraftKey: templateKey }),
+                    ...(scopedText !== undefined && { templateDraftKey: templateKey }),
                     ...(task.trim() && { initialPrompt: task }),
                   });
               }}

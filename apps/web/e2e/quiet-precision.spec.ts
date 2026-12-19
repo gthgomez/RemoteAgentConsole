@@ -223,9 +223,16 @@ test("opens a shortcut and lets the user edit on-device dictation without dispat
   await page.getByRole("button", { name: "Target project" }).click();
   await expect(task).toHaveValue("");
   await expect(preview).toHaveCount(0);
+  await task.fill("Other project draft");
   await dialog.getByRole("button", { name: /^Project/ }).click();
   await page.getByRole("button", { name: "First project" }).click();
   await expect(task).toHaveValue("Keep this\nReview tests");
+  await task.clear();
+  await expect(task).toHaveValue("");
+  await task.fill("Edited template");
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await page.getByRole("button", { name: "Target project" }).click();
+  await expect(task).toHaveValue("Other project draft");
   expect(writes.filter((path) => path.endsWith("/missions") || path.endsWith("/sessions"))).toEqual(
     [],
   );

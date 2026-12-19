@@ -315,7 +315,8 @@ export function App() {
           saveDraft(launchExecutionKey(result.machineId), "local");
         }
         const draftKey = templateDraftKey ?? launchTaskKey;
-        if (storageText(draftKey) === (draftPrompt ?? input.initialPrompt ?? ""))
+        const submitted = draftPrompt ?? input.initialPrompt ?? "";
+        if (storageText(draftKey) === (templateDraftKey ? `!${submitted}` : submitted))
           saveText(draftKey, "");
       }
       setSessions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
