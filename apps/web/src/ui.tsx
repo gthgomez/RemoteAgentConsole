@@ -22,6 +22,7 @@ import {
 import { platformPresentation, presentation, useAppearance } from "./appearance";
 import { cloudPreferencesKey } from "./cloud-ui";
 import { Dashboard } from "./dashboard";
+import { useDelivery } from "./inbox";
 import { useSessionActivity } from "./session-activity";
 import {
   type LauncherIntent,
@@ -121,6 +122,7 @@ export function App() {
   const theme = platformPresentation(settings, systemScheme);
   const chromeColor = theme.style["--background"];
   useSessionActivity(sessions, hostOnline && !pairingRequired);
+  useDelivery(hostOnline && !pairingRequired && !loading);
 
   useEffect(() => {
     for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {

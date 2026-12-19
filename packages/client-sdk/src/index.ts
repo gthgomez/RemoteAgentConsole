@@ -33,14 +33,17 @@ import {
   executionControlsHeader,
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
+  inboxSchema,
   type Mission,
   type MissionAction,
   type MissionInput,
   missionSchema,
   modelCatalogSchema,
   type NativeSessionSummary,
+  type NoticeAction,
   nativeResumeAvailabilityHeader,
   nativeSessionSummarySchema,
+  noticeResultSchema,
   type ProjectRegistryResponse,
   type ProjectSummary,
   type PromptRequest,
@@ -283,6 +286,16 @@ export class HostClient {
       body: JSON.stringify(action),
     });
     return parseContract(missionSchema, value, "mission update");
+  }
+  async inbox() {
+    return parseContract(inboxSchema, await this.request("/api/v1/inbox"), "inbox");
+  }
+  async notify(input: NoticeAction) {
+    return parseContract(
+      noticeResultSchema,
+      await this.request("/api/v1/inbox", { method: "POST", body: JSON.stringify(input) }),
+      "notification update",
+    );
   }
   async getSessions(): Promise<SessionSummary[]> {
     return (await this.getSessionDirectory()).sessions;
@@ -532,9 +545,17 @@ export class HostClient {
     permissionId: string,
     requestId: string,
     optionId: string,
+    expected?: { sessionId: string; turnId: string; requestedAt: string },
   ): Promise<AcceptedResponse> {
     return this.request(`/api/v1/permissions/${encodeURIComponent(permissionId)}/respond`, {
       method: "POST",
+      ...(expected && {
+        headers: {
+          "x-rac-decision": encodeURIComponent(
+            JSON.stringify([expected.sessionId, expected.turnId, expected.requestedAt]),
+          ),
+        },
+      }),
       body: JSON.stringify({ requestId, optionId }),
     });
   }
