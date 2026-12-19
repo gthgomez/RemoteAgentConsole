@@ -39,6 +39,47 @@ function session(id: string, status: Session["status"], title: string): Session 
   };
 }
 
+test("three working sessions and one decision produce a badge of one", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "setAppBadge", {
+      value: async (count: number) => {
+        document.documentElement.dataset.decisions = String(count);
+      },
+    });
+  });
+  const sessions = [
+    ...[1, 2, 3].map((n) => session(String(n), "running", `Work ${n}`)),
+    {
+      ...session("decision", "waiting_permission", "Review request"),
+      activeTurnId: "pending",
+      activity: {
+        approvals: 1,
+        latest: { kind: "permission.requested", sequence: 4, timestamp: date },
+      },
+    },
+  ];
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions } });
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-decisions", "1");
+  const filters = page.getByRole("group", { name: "Session activity" });
+  await filters.getByRole("button", { name: "Needs you 1" }).click();
+  await expect(page.getByText("Review request")).toBeVisible();
+  await expect(page.getByText("Work 1")).toHaveCount(0);
+  await filters.getByRole("button", { name: "Working 3" }).click();
+  await expect(page.getByText("Review request")).toHaveCount(0);
+  await expect(page.getByText("Work 1")).toBeVisible();
+  await filters.getByRole("button", { name: "Unread 1" }).click();
+  await expect(page.getByText("Review request")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("Codex launches with Auto and a lost response reuses the same request and selection", async ({
   page,
 }) => {

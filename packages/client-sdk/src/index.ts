@@ -44,8 +44,10 @@ import {
   type RuntimeSummary,
   runtimeSummarySchema,
   type Session,
+  type SessionActivity,
   type SessionControls,
   type SessionSnapshot,
+  sessionActivitySchema,
   sessionConfigurationHeader,
   sessionControlsSchema,
   sessionSchema,
@@ -75,6 +77,7 @@ export type {
 };
 
 export interface SessionSummary extends Session {
+  activity?: SessionActivity;
   projectDisplayName?: string;
 }
 
@@ -258,15 +261,20 @@ export class HostClient {
   }
 
   async getSessions(): Promise<SessionSummary[]> {
-    const value = await this.request<{ sessions?: unknown }>("/api/v1/sessions");
+    const value = await this.request<{ sessions?: unknown }>("/api/v1/sessions", {
+      headers: { [activityPresentationHeader]: "2" },
+    });
     if (!Array.isArray(value?.sessions))
       throw new HostApiError("Host returned an invalid session list.", 502, "invalid_response");
     return value.sessions.map((item: unknown) => {
       if (!item || typeof item !== "object")
         throw new HostApiError("Host returned an invalid session entry.", 502, "invalid_response");
-      const { projectDisplayName, ...session } = item as Record<string, unknown>;
+      const { projectDisplayName, activity, ...session } = item as Record<string, unknown>;
       return {
         ...parseContract(sessionSchema, session, "session entry"),
+        ...(activity !== undefined && {
+          activity: parseContract(sessionActivitySchema, activity, "session activity"),
+        }),
         ...(typeof projectDisplayName === "string" ? { projectDisplayName } : {}),
       };
     });

@@ -110,6 +110,13 @@ function SessionRow({
           {title}
         </strong>
         <span className="quiet-session-meta">
+          {entry.unread && <span>Unread</span>}
+          {item.status === "idle" && item.activity?.latest?.kind === "turn.completed" && (
+            <span>Turn completed</span>
+          )}
+          {hostOnline && Boolean(item.activity?.approvals) && (
+            <span>{item.activity?.approvals} pending</span>
+          )}
           <span>{agent}</span>
           <span>{project}</span>
           <span>{entry.execution}</span>

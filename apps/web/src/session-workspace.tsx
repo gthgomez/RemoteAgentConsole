@@ -45,6 +45,7 @@ import {
 import { ActivityItem } from "./conversation";
 import type { ReviewConfiguration } from "./conversation-data";
 import { ConversationExport, CopyText, ResponseActions } from "./conversation-export";
+import { useObservedActivity } from "./session-activity";
 import {
   getCachedSession,
   loadPersistedSession,
@@ -155,6 +156,7 @@ export function SessionWorkspace({
     setConversation,
   ] = useState<Conversation>(() => cachedInitial?.conversation ?? emptyConversation(initial));
   const [hiddenPermissionId, setHiddenPermissionId] = useState("");
+  const [observedSequence, setObservedSequence] = useState(0);
   const [prompt, setPrompt] = useState(() => cachedInitial?.draft || draftText(draftKey));
   const [draftAttachments, setDraftAttachments] = useState<AttachmentSummary[]>([]);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
@@ -223,6 +225,11 @@ export function SessionWorkspace({
   }, [activity]);
   const desktopNavigation = useWideLayout("(min-width: 900px)");
   const desktopInspector = useWideLayout("(min-width: 1180px)");
+  useObservedActivity(
+    session,
+    observedSequence,
+    modalOpen || (!desktopNavigation && navigationOpen) || (!desktopInspector && inspectorOpen),
+  );
   const searchResults = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
     return term ? activity.filter((item) => item.text.toLocaleLowerCase().includes(term)) : [];
@@ -287,6 +294,7 @@ export function SessionWorkspace({
       const batch = pendingEvents;
       pendingEvents = [];
       const batchHighWater = batch.at(-1)?.sequence ?? lastSequence;
+      setObservedSequence(batchHighWater);
       setConversation((current) => {
         const next = applyEventsBatch(current, batch);
         const machineId = next.session?.machineId ?? initial?.machineId ?? "";
@@ -367,6 +375,7 @@ export function SessionWorkspace({
             cloudHistoryRef.current = snap.snapshot.cloudHistorySequence;
             setCloudHistorySequence(snap.snapshot.cloudHistorySequence);
             const hydrated = conversationFromSnapshot(snap);
+            setObservedSequence(lastSequence);
             if (kind === "restored") {
               const nextConv: Conversation = {
                 ...hydrated,
@@ -495,6 +504,7 @@ export function SessionWorkspace({
         cloudHistoryRef.current = snap.snapshot.cloudHistorySequence;
         setCloudHistorySequence(snap.snapshot.cloudHistorySequence);
         const hydrated = conversationFromSnapshot(snap);
+        setObservedSequence(lastSequence);
         setConversation(hydrated);
         setReachable(true);
         setReplayReady(true);
