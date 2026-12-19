@@ -40,6 +40,7 @@ import {
   expectedConfigurationRevisionHeader,
   expectedModeRevisionHeader,
   healthResponseSchema,
+  modelCatalogSchema,
   nativeResumeAvailabilityHeader,
   nativeSessionBusyCode,
   nativeSessionSummarySchema,
@@ -1904,6 +1905,23 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         saveIdempotency(key, fingerprint, failure.status, failure.body);
         return reply.code(failure.status).send(failure.body);
       }
+    },
+  );
+
+  app.get<{ Params: { sessionId: string } }>(
+    "/api/v1/sessions/:sessionId/model-catalog",
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const stored = availableSession(request.params.sessionId);
+      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      const runtime = stored.runtimeSession;
+      if (!runtime) return reply.type("application/json").send("null");
+      const catalog = await options.supervisor.readModelCatalog?.(stored.summary.runtimeId);
+      if (!isAuthorized(request))
+        return reply.code(401).send(emptyError("auth_required", "Device access was revoked"));
+      if (runtime !== stored.runtimeSession || !catalog)
+        return reply.type("application/json").send("null");
+      return reply.send(modelCatalogSchema.parse(catalog));
     },
   );
 

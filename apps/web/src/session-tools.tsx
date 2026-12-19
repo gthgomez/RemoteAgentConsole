@@ -156,6 +156,85 @@ function SelectorSurface({
   );
 }
 
+function CatalogNotice({
+  sessionId,
+  model,
+  term,
+}: {
+  sessionId: string;
+  model: Selector | undefined;
+  term: string;
+}) {
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof client.getModelCatalog>>>();
+  const refresh = useRef<() => void>(() => {});
+  useEffect(() => {
+    let request: AbortController | undefined;
+    function read() {
+      request?.abort();
+      setCatalog(undefined);
+      if (document.hidden) return;
+      const controller = new AbortController();
+      request = controller;
+      void client
+        .getModelCatalog(sessionId, controller.signal)
+        .then((value) => {
+          if (!controller.signal.aborted) setCatalog(value);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setCatalog(null);
+        });
+    }
+    refresh.current = read;
+    read();
+    window.addEventListener("online", read);
+    document.addEventListener("visibilitychange", read);
+    const timer = window.setInterval(read, 300_000);
+    return () => {
+      request?.abort();
+      window.clearInterval(timer);
+      window.removeEventListener("online", read);
+      document.removeEventListener("visibilitychange", read);
+    };
+  }, [sessionId]);
+  const available = new Set(model?.choices.map((choice) => choice.value));
+  if (catalog === null) return null;
+  const extra =
+    catalog?.choices.filter(
+      ({ value, label }) =>
+        !available.has(value) &&
+        (value.toLowerCase().includes(term) || label.toLowerCase().includes(term)),
+    ) ?? [];
+  return (
+    <>
+      <p className="selector-note" aria-live="polite">
+        {catalog === undefined
+          ? "Checking for other models…"
+          : `${catalog.source} · ${new Date(catalog.observedAt).toLocaleTimeString()}`}
+        {extra.length > 0 && (
+          <>
+            {" "}
+            {extra
+              .slice(0, 5)
+              .map((choice) => choice.label)
+              .join(", ")}
+            {extra.length > 5 ? ` and ${extra.length - 5} more` : ""} available in the CLI but
+            missing from this session. Try a new session to use a different model. Your current
+            session stays open.
+          </>
+        )}
+      </p>
+      <button
+        type="button"
+        className="quiet-action"
+        disabled={catalog === undefined}
+        onClick={() => refresh.current()}
+      >
+        Check CLI models
+      </button>
+    </>
+  );
+}
+
 export function SessionTools({
   sessionId,
   runtimeId,
@@ -611,6 +690,7 @@ export function SessionTools({
                   }}
                 />
               </label>
+              <CatalogNotice key={sessionId} sessionId={sessionId} model={model} term={term} />
               {matchingModels.length ? (
                 <ul className="selector-rows" aria-label="Available models">
                   {matchingModels.slice(0, limit).map(({ value, label }) => (
@@ -641,7 +721,7 @@ export function SessionTools({
                   ))}
                 </ul>
               ) : (
-                <p className="selector-note">No matching models.</p>
+                <p className="selector-note">No matching models in this session.</p>
               )}
               {controls?.modelCatalogComplete === false && (
                 <p className="selector-note">The runtime returned part of its model catalog.</p>

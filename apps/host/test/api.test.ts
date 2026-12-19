@@ -97,6 +97,38 @@ function harness(
 }
 
 describe("host API", () => {
+  it("keeps model discovery separate from session choices and rejects stale attachments", async () => {
+    const { app, supervisor, store, calls } = harness();
+    const listing = {
+      choices: [{ value: "future", label: "Future" }],
+      source: "CLI",
+      observedAt: new Date().toISOString(),
+    };
+    try {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { projectId: project.id, runtimeId: "fake", requestId: "catalog" },
+      });
+      const id = created.json().session.id;
+      const url = `/api/v1/sessions/${id}/model-catalog`;
+      expect((await app.inject({ method: "GET", url })).json()).toBeNull();
+      supervisor.readModelCatalog = async () => listing;
+      const result = await app.inject({ method: "GET", url });
+      expect(result.headers["cache-control"]).toBe("no-store");
+      expect(result.json()).toEqual(listing);
+      supervisor.readModelCatalog = async () => {
+        const stored = store.sessions.get(id);
+        if (stored) stored.runtimeSession = null;
+        return listing;
+      };
+      expect((await app.inject({ method: "GET", url })).json()).toBeNull();
+      expect(calls.prompts).toHaveLength(0);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("keeps capacity refusals out of history but retains startup failures", async () => {
     const { app, supervisor, store, calls } = harness();
     const create = (requestId: string) =>

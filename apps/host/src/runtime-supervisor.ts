@@ -7,6 +7,7 @@ import type {
   RuntimeSummary,
 } from "@remote-agent-console/contracts";
 import type { RuntimeAdapter } from "@remote-agent-console/runtime-core";
+import { createAccountCatalog } from "./account-catalog.js";
 import { createAntigravityUsageReader, supportsAntigravityUsage } from "./antigravity-usage.js";
 import { createFakeRuntimeSupervisor } from "./fake-runtime.js";
 import { withoutFieldworkEnvironment } from "./fieldwork-environment.js";
@@ -111,6 +112,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   ] as const;
 
   let antigravityUsage: ReturnType<typeof createAntigravityUsageReader> | undefined;
+  let catalog: ReturnType<typeof createAccountCatalog> | undefined;
   let openCodeActivity: ReturnType<typeof createOpenCodeActivityReader> | undefined;
   const adapters = new Map<string, RuntimeAdapter>();
   const summaries = definitions.map(
@@ -126,6 +128,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         openCodeActivity = createOpenCodeActivityReader(launch, childEnv);
       if (id === "antigravity" && supportsAntigravityUsage(version))
         antigravityUsage = createAntigravityUsageReader(launch, childEnv);
+      if (id === "antigravity") catalog = createAccountCatalog(launch, childEnv);
       adapters.set(
         id,
         id === "codex"
@@ -168,6 +171,9 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   }
 
   return {
+    async readModelCatalog(runtimeId) {
+      return runtimeId === "antigravity" && catalog ? catalog.read() : null;
+    },
     async readAccountUsage(runtimeId, refresh) {
       if (runtimeId === "antigravity") return antigravityUsage?.read(refresh);
       const adapter = adapters.get(runtimeId);
@@ -297,6 +303,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       await Promise.all([
         openCodeActivity?.close(),
         antigravityUsage?.close(),
+        catalog?.close(),
         ...[...sessions].map((session) => session.close()),
         ...[...adapters.values()].map((adapter) => adapter.close?.()),
       ]);

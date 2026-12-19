@@ -4,6 +4,7 @@ import type {
   CodexExecutionSettings,
   EventEnvelope,
   LocalUsageActivity,
+  ModelCatalog,
   NativeSessionSummary,
   RuntimeSummary,
   SessionControls,
@@ -38,6 +39,7 @@ export interface RuntimeSessionPort {
 
 /** Narrow seam for a runtime-core adapter; ACP details stay behind this port. */
 export interface RuntimeSupervisorPort {
+  readModelCatalog?(runtimeId: string): Promise<ModelCatalog | null>;
   runtimes(): readonly RuntimeSummary[] | Promise<readonly RuntimeSummary[]>;
   readAccountUsage?(runtimeId: string, refresh: boolean): Promise<AccountUsage | undefined>;
   readUsageActivity?(runtimeId: string): Promise<LocalUsageActivity | undefined>;

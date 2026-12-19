@@ -152,6 +152,15 @@ const sessionSelectorSchema = z
       .max(1500),
   })
   .strict();
+export const modelCatalogSchema = z
+  .object({
+    source: nonEmpty.max(64),
+    observedAt: z.string().datetime(),
+    choices: sessionSelectorSchema.shape.choices.min(1),
+  })
+  .strict();
+export type ModelCatalog = z.infer<typeof modelCatalogSchema>;
+
 export const sessionControlsSchema = z
   .object({
     configurationRevision: z
