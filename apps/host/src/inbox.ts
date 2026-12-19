@@ -370,14 +370,12 @@ export function registerInbox(
         break;
       case "preferences":
         if (!isDeepStrictEqual(inbox.settings(device), data.expected))
-          return reply
-            .code(409)
-            .send({
-              error: {
-                code: "preferences_changed",
-                message: "Refresh notification settings and review the current choices.",
-              },
-            });
+          return reply.code(409).send({
+            error: {
+              code: "preferences_changed",
+              message: "Refresh notification settings and review the current choices.",
+            },
+          });
         inbox.preferences(device, data.preferences);
         break;
       case "receipts":
