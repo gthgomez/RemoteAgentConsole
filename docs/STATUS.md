@@ -1,5 +1,17 @@
 # Status
 
+## Result receipts
+
+Session details separates a recorded turn ending from agent claims, review
+and revision evidence. Public GitHub comparison sends the displayed project
+repository, PR number, full commit ID and browser origin (including a
+private hostname where applicable) to GitHub only on explicit request.
+No browser credentials are sent. The view matches the PR head or merged SHA
+and reports check runs and latest deployment status for that exact revision.
+It cannot establish branch protection, private checks or the running release.
+Registered small text files and PNG or JPEG screenshots can be previewed
+after an authenticated download and comparison to the stored digest.
+
 ## Cross-harness continuation
 
 Choose a different local harness for the same project, then open Queue or

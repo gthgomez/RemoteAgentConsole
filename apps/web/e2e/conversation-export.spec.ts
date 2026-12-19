@@ -9,7 +9,7 @@ const secret = "synthetic-private-credential";
 const task = `Check "D:\\Owner private\\workspace" with api_key=${secret}`;
 const timestamp = "2026-12-05T20:00:00.000Z";
 
-async function openFixture(page: Page, completed = true) {
+async function openFixture(page: Page, completed = true, receipt = false) {
   const session = {
     id: "review-fixture",
     machineId: "desktop-fixture",
@@ -62,7 +62,11 @@ async function openFixture(page: Page, completed = true) {
       eventId: "last",
       sequence: 5,
       eventType: "message.delta",
-      payload: { turnId, messageId: "response", text: lastFragment },
+      payload: {
+        turnId,
+        messageId: "response",
+        text: receipt ? "Success! 48 tests passed. 3 failed deployments" : lastFragment,
+      },
     },
     {
       ...base,
@@ -76,7 +80,15 @@ async function openFixture(page: Page, completed = true) {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/projects"))
       return route.fulfill({
-        json: { projects: [{ id: "project", displayName: "Clipboard fixture" }] },
+        json: {
+          projects: [
+            {
+              id: "project",
+              displayName: "Clipboard fixture",
+              ...(receipt && { cloudRepository: "sample/example" }),
+            },
+          ],
+        },
       });
     if (path.endsWith("/runtimes"))
       return route.fulfill({
@@ -85,6 +97,24 @@ async function openFixture(page: Page, completed = true) {
         },
       });
     if (path.endsWith("/sessions")) return route.fulfill({ json: { sessions: [session] } });
+    if (receipt && path.endsWith("/artifacts"))
+      return route.fulfill({
+        json: {
+          artifacts: [
+            {
+              id: "a4d9ee1f-cc9a-4ee2-af43-49f47fbc1820",
+              sessionId: session.id,
+              projectId: session.projectId,
+              displayName: "report.txt",
+              mimeType: "text/plain",
+              createdAt: timestamp,
+              sizeBytes: 4,
+              sha256: "0".repeat(64),
+            },
+          ],
+        },
+      });
+    if (receipt && path.endsWith("/download")) return route.fulfill({ status: 404 });
     if (path.endsWith("/controls")) return route.fulfill({ json: { commands: [] } });
     if (path.endsWith("/events")) {
       const last = Number(route.request().headers()["last-event-id"] ?? "0");
@@ -110,6 +140,65 @@ async function openFixture(page: Page, completed = true) {
     }),
   ).toBeVisible();
 }
+
+test("keeps agent claims, stale check runs and missing artifacts separate", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sha = "a".repeat(40);
+  let stale = false;
+  let requests = 0;
+  await page.route("https://api.github.com/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    requests++;
+    const headers = { "access-control-allow-origin": "*" };
+    if (path.endsWith("/pulls/11"))
+      return route.fulfill({
+        headers,
+        json: {
+          number: 11,
+          state: "open",
+          merged: false,
+          head: { sha, repo: { full_name: "sample/example" } },
+          base: { repo: { full_name: "sample/example" } },
+        },
+      });
+    if (path.endsWith("/check-runs"))
+      return route.fulfill({
+        headers,
+        json: {
+          total_count: 1,
+          check_runs: [
+            {
+              head_sha: stale ? "b".repeat(40) : sha,
+              conclusion: stale ? "success" : "failure",
+              status: "completed",
+            },
+          ],
+        },
+      });
+    return route.fulfill({ headers, status: 404 });
+  });
+  await openFixture(page, true, true);
+  await page.getByRole("button", { name: "Session details", exact: true }).click();
+  await page.getByText("Last finished turn").click();
+  await expect(page.getByText(/Test counts · Agent-reported/)).not.toContainText("3 failed");
+  await expect(page.getByText(/Test counts · Agent-reported/)).toContainText("48 tests passed");
+  await page.getByText("Compare with public GitHub records").click();
+  await page.getByLabel("Full commit SHA").fill(sha);
+  await page.getByLabel("Pull request number").fill("11");
+  expect(requests).toBe(0);
+  const check = page.getByRole("button", { name: "Check public revision" });
+  await check.click();
+  await expect(page.getByText(/1 failed or blocked/)).toBeVisible();
+  stale = true;
+  await check.click();
+  await expect(page.getByText(/partial or stale check results/)).toBeVisible();
+  await page.getByLabel("Pull request number").fill("12");
+  await expect(page.getByText(/partial or stale check results/)).toHaveCount(0);
+  const artifacts = page.getByRole("region", { name: "Artifacts" });
+  await artifacts.getByRole("button", { name: "Refresh" }).click();
+  await artifacts.getByRole("button", { name: "Preview file" }).click();
+  await expect(artifacts.getByRole("alert")).toContainText("File missing");
+});
 
 test("previews a structured engineering audit without exporting prompts or local identifiers", async ({
   page,

@@ -36,6 +36,7 @@ import {
   presentation,
   runtimeName,
 } from "./appearance";
+import { ArtifactPreview } from "./artifact-preview";
 import {
   CloudExecutionStatus,
   CloudRecovery,
@@ -45,6 +46,7 @@ import {
 import { ActivityItem } from "./conversation";
 import type { ReviewConfiguration } from "./conversation-data";
 import { ConversationExport, CopyText, ResponseActions } from "./conversation-export";
+import { ResultReport } from "./result-report";
 import { useObservedActivity } from "./session-activity";
 import {
   getCachedSession,
@@ -166,6 +168,7 @@ export function SessionWorkspace({
   const [draftAttachments, setDraftAttachments] = useState<AttachmentSummary[]>([]);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
+  const [artifactError, setArtifactError] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [sentPrompt, setSentPrompt] = useState(
     () => storageText(lastPromptKey) || legacyPrompt(id),
@@ -869,6 +872,13 @@ export function SessionWorkspace({
           )}
         </details>
       )}
+      <ResultReport
+        activity={activity}
+        repository={
+          cloud?.repository ?? projects.find((p) => p.id === session?.projectId)?.cloudRepository
+        }
+        review={() => setInspectorOpen(false)}
+      />
       <section className="inspector-section" aria-label="Artifacts">
         <div className="inspector-actions">
           <h3>Artifacts</h3>
@@ -878,15 +888,27 @@ export function SessionWorkspace({
             onClick={() =>
               void client
                 .getSessionArtifacts(id)
-                .then(setArtifacts)
-                .catch(() => {})
+                .then((rows) => {
+                  setArtifactError(false);
+                  setArtifacts(
+                    rows.filter((a) => a.sessionId === id && a.projectId === session?.projectId),
+                  );
+                })
+                .catch(() => {
+                  setArtifactError(true);
+                  setArtifacts([]);
+                })
             }
           >
             Refresh
           </button>
         </div>
         {artifacts.length === 0 ? (
-          <p className="field-help">No artifacts yet.</p>
+          <p className="field-help">
+            {artifactError
+              ? "Could not verify artifact availability."
+              : "Refresh to check for registered files."}
+          </p>
         ) : (
           <ul className="qp-registry-list">
             {artifacts.map((artifact) => (
@@ -903,6 +925,7 @@ export function SessionWorkspace({
                 >
                   {artifact.displayName} ({Math.max(1, Math.round(artifact.sizeBytes / 1024))} KB)
                 </button>
+                <ArtifactPreview artifact={artifact} sessionId={id} />
               </li>
             ))}
           </ul>
