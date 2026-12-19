@@ -13,6 +13,7 @@ import { withoutFieldworkEnvironment } from "./fieldwork-environment.js";
 import type { HostProject } from "./index.js";
 import { createOpenCodeActivityReader, supportsOpenCodeStats } from "./opencode-usage.js";
 import type { RuntimeSessionPort, RuntimeSupervisorPort } from "./ports.js";
+import { runtimeCapacity } from "./runtime-capacity.js";
 import { codexCapabilities, createCodexAdapter } from "./runtime-codex.js";
 import { queryRuntime, resolveRuntimeLaunch } from "./runtime-launch.js";
 import { createRuntimeSessionPort } from "./runtime-session-port.js";
@@ -32,7 +33,19 @@ export interface RuntimeSupervisorOptions {
   verifyProjectIdentity?: boolean;
 }
 
-export class RuntimeCapacityError extends Error {}
+export class RuntimeCapacityError extends Error {
+  constructor(
+    readonly occupancy?: {
+      connected: number;
+      starting: number;
+      limit: number;
+      ceiling: number;
+      reason: string;
+    },
+  ) {
+    super("Runtime capacity reached");
+  }
+}
 
 const acpCapabilities: RuntimeCapabilities = {
   sessions: { create: true, resume: true, list: true },
@@ -71,7 +84,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   const activeNative = new Map<string, Set<string>>();
   const nativeLists = new Map<string, Promise<NativeSessionSummary[]>>();
   let pendingStarts = 0;
-  const maxOpenSessions = 4;
+  const capacity = runtimeCapacity(env);
   const definitions = [
     {
       id: "command-code",
@@ -216,7 +229,16 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
 
       const adapter = adapters.get(input.runtimeId);
       if (!adapter) throw new Error("Runtime is not installed");
-      if (sessions.size + pendingStarts >= maxOpenSessions) throw new RuntimeCapacityError();
+      const { limit, ceiling, reason } = capacity.current();
+      if (sessions.size + pendingStarts >= limit) {
+        throw new RuntimeCapacityError({
+          connected: sessions.size,
+          starting: pendingStarts,
+          limit,
+          ceiling,
+          reason,
+        });
+      }
       const busy = activeNative.get(input.runtimeId) ?? new Set<string>();
       activeNative.set(input.runtimeId, busy);
       let nativeId = input.nativeSessionId;
@@ -268,6 +290,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       }
     },
     async close() {
+      capacity.close();
       await Promise.all([
         openCodeActivity?.close(),
         antigravityUsage?.close(),

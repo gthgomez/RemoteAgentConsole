@@ -1545,12 +1545,19 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
             body: emptyError(nativeSessionBusyCode, "Open in another Codex app."),
           };
         } else if (error instanceof RuntimeCapacityError) {
+          const slots = error.occupancy;
+          const action =
+            slots && slots.reason !== "ceiling"
+              ? "Wait for host resources to recover."
+              : "Disconnect an idle session or wait for a slot.";
           result = {
             fingerprint,
             statusCode: 503,
             body: emptyError(
               "runtime_capacity",
-              "Disconnect an idle session before opening another",
+              slots
+                ? `${slots.connected} connected, ${slots.starting} starting. Limit ${slots.limit} of ${slots.ceiling}. ${action}`
+                : action,
             ),
           };
         } else {
