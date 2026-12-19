@@ -143,6 +143,13 @@ test("queue a local mission from a full phone dashboard and inspect its receipt"
   await dialog.getByPlaceholder("Describe what you want the agent to do").fill("Review tests");
   await dialog.getByText("Queue or schedule").click();
   await expect(dialog.getByRole("button", { name: "Start Codex" })).toBeDisabled();
+  await page.evaluate(() =>
+    Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true }),
+  );
+  await dialog.getByRole("button", { name: "Add to mission queue" }).click();
+  await expect(dialog.getByText(/Cannot create a request ID/)).toBeVisible();
+  expect(missions).toHaveLength(0);
+  await page.evaluate(() => Reflect.deleteProperty(crypto, "randomUUID"));
   await dialog.getByRole("button", { name: "Add to mission queue" }).click();
   await expect(dialog).toHaveCount(0);
   await page.getByText("Missions and queue").click();

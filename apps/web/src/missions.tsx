@@ -109,10 +109,18 @@ export function QueueForm({
   async function queue() {
     if (busy || uncertain || storageText("rac-mission-attempt") || disabled || !objective.trim())
       return;
+    let attempt: string;
+    try {
+      attempt = crypto.randomUUID();
+    } catch {
+      setNotice(
+        "Cannot create a request ID. Use the secure Fieldwork address in a supported browser.",
+      );
+      return;
+    }
     setBusy(true);
     onLock(true);
     let sending = false;
-    const attempt = crypto.randomUUID();
     function clear() {
       if (storageText("rac-mission-attempt") === attempt) saveText("rac-mission-attempt", "");
     }
