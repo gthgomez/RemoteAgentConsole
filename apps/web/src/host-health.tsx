@@ -52,13 +52,20 @@ function compare(next: Snapshot, previous: Snapshot | undefined) {
   return changes;
 }
 
-export function HostHealth() {
+export function HostHealth({ online }: { online: boolean }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [updates, setUpdates] = useState<string[]>([]);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => {
+    if (!online) {
+      active.current?.abort();
+      setLoading(false);
+      setFailed(true);
+    }
+  }, [online]);
   async function read() {
     active.current?.abort();
     const request = new AbortController();
@@ -67,7 +74,8 @@ export function HostHealth() {
     try {
       const current = await client.getHostSnapshot(request.signal);
       if (request.signal.aborted) return;
-      setUpdates(compare(current, snapshot));
+      const changes = compare(current, snapshot);
+      if (changes.length || current.hostStartedAt !== snapshot?.hostStartedAt) setUpdates(changes);
       setSnapshot(current);
       setFailed(false);
     } catch {
@@ -80,11 +88,16 @@ export function HostHealth() {
     <details
       className="host-health slot-status"
       onToggle={(event) => {
-        if (event.currentTarget.open) void read();
+        if (online && event.target === event.currentTarget && event.currentTarget.open) void read();
       }}
     >
       <summary>Host and harness health</summary>
-      <button className="quiet-action" type="button" onClick={() => void read()} disabled={loading}>
+      <button
+        className="quiet-action"
+        type="button"
+        onClick={() => void read()}
+        disabled={loading || !online}
+      >
         {loading ? "Checking host…" : "Refresh workload"}
       </button>
       {failed && (

@@ -42,8 +42,10 @@ function session(id: string, status: Session["status"], title: string): Session 
 test("checks host load on demand and compares versions on a small screen", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   let samples = 0;
+  let offline = false;
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (offline && path.endsWith("/projects")) return route.fulfill({ status: 503 });
     if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
     if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
     if (path.endsWith("/sessions"))
@@ -66,7 +68,7 @@ test("checks host load on demand and compares versions on a small screen", async
       samples++;
       return route.fulfill({
         json: {
-          hostStartedAt: date,
+          hostStartedAt: samples === 1 ? "2026-12-05T00:00:00.000Z" : date,
           observedAt: date,
           cpuPercent: null,
           totalMiB: 16384,
@@ -86,8 +88,18 @@ test("checks host load on demand and compares versions on a small screen", async
   expect(samples).toBe(0);
   await health.click();
   await expect(page.getByText(/CPU unknown/)).toContainText("2.0 GiB");
+  offline = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  const refresh = page.getByRole("button", { name: "Refresh workload" });
+  await expect(refresh).toBeDisabled();
+  offline = false;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(refresh).toBeEnabled();
   await page.getByRole("button", { name: "Refresh workload" }).click();
   await expect(page.getByText(/version 2.0 → 1.0/)).toBeVisible();
+  await page.getByText(/Codex · 1.0 · 0 connected/).click();
+  await expect(page.getByText(/Adapter features ·/)).toBeVisible();
+  expect(samples).toBe(2);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });
 

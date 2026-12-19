@@ -309,7 +309,7 @@ export function Dashboard({
         {hostOnline && capacity && (
           <SlotStatus slots={capacity} sessions={sessions} refresh={onRetry} />
         )}
-        {hostOnline && capacity && <HostHealth />}
+        {capacity && <HostHealth key={hostname} online={hostOnline} />}
         {hostOnline && capacity && <MissionBoard select={onSelect} />}
         <InboxPanel online={hostOnline} select={onSelect} sessions={sessions} />
         <SessionBrowser
