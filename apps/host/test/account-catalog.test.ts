@@ -1,5 +1,26 @@
 import { expect, it } from "vitest";
-import { advertisesModels, parseAccountModels } from "../src/account-catalog.js";
+import { advertisesModels, parseAccountModels, parseNativeModels } from "../src/account-catalog.js";
+
+it("keeps provider-qualified OpenCode IDs and rejects mixed diagnostics", () => {
+  expect(parseNativeModels("opencode", "one/family~fast\ntwo/family~fast").choices).toHaveLength(2);
+  for (const output of ["", "one/model\none/model", "warning\ntwo/model"])
+    expect(() => parseNativeModels("opencode", output)).toThrow();
+});
+
+it("checks Command Code interactive totals and excludes decision-only models", () => {
+  const output =
+    "Available models · 2 models\nVendor\nalpha  First\nbeta  Second\nPass the full id with --model\njudge  Headless";
+  expect(parseNativeModels("command-code", output).choices.map((c) => c.value)).toEqual([
+    "alpha",
+    "beta",
+  ]);
+  for (const invalid of [
+    output.replace("2 models", "3 models"),
+    output.replace("beta", "alpha"),
+    output.replace("Pass", "Use"),
+  ])
+    expect(() => parseNativeModels("command-code", invalid)).toThrow();
+});
 
 it("requires an explicit model listing command", () => {
   expect(

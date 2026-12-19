@@ -53,7 +53,12 @@ import {
   updateCachedDraft,
   updateCachedScroll,
 } from "./session-store";
-import { type ObservedExecutionMode, type ObservedModel, SessionTools } from "./session-tools";
+import {
+  type ObservedExecutionMode,
+  type ObservedModel,
+  recentModels,
+  SessionTools,
+} from "./session-tools";
 import {
   applyEventsBatch,
   type Conversation,
@@ -184,17 +189,23 @@ export function SessionWorkspace({
   const configuration = useRef<{
     revision?: string | undefined;
     modeRevision?: number | undefined;
+    availableModel?: string | undefined;
   }>({});
   const settingPending = useRef(false);
   const [configurationPending, setConfigurationPending] = useState(false);
+  const [pinBlocked, setPinBlocked] = useState(() => recentModels(`rac-choice:${id}`)[0] === "pin");
   const [configurationRefreshKey, setConfigurationRefreshKey] = useState(0);
   const onConfigurationPending = useCallback((pending: boolean) => {
     settingPending.current = pending;
     setConfigurationPending(pending);
   }, []);
   const onConfigurationRevision = useCallback(
-    (revision: string | undefined, modeRevision: number | undefined) => {
-      configuration.current = { revision, modeRevision };
+    (
+      revision: string | undefined,
+      modeRevision: number | undefined,
+      availableModel: string | undefined,
+    ) => {
+      configuration.current = { revision, modeRevision, availableModel };
     },
     [],
   );
@@ -645,6 +656,7 @@ export function SessionWorkspace({
     session &&
       reachable &&
       !configurationPending &&
+      !pinBlocked &&
       !activeTurn &&
       !stopped &&
       (!cloud ||
@@ -1034,6 +1046,19 @@ export function SessionWorkspace({
       (pending ? !canCheckPrompt : !canSend || settingPending.current)
     )
       return;
+    if (!pending && !cloud) {
+      const [policy, model] = recentModels(`rac-choice:${id}`);
+      if (
+        policy === "pin" &&
+        (!configuration.current.revision ||
+          !model ||
+          configuration.current.availableModel !== model)
+      ) {
+        setConfigurationRefreshKey((key) => key + 1);
+        setError("Review the pinned model before sending.");
+        return;
+      }
+    }
     const requestId = pending?.requestId ?? makeRequestId();
     if (
       !pending &&
@@ -2004,6 +2029,7 @@ export function SessionWorkspace({
                 onMode={setObservedMode}
                 onModel={setSelectedModel}
                 onPending={onConfigurationPending}
+                onPinBlocked={setPinBlocked}
                 onConfigurationRevision={onConfigurationRevision}
                 refreshKey={configurationRefreshKey}
                 onCommand={(command) => {

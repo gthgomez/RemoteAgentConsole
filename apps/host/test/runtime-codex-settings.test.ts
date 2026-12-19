@@ -259,6 +259,21 @@ it("follows native model pages and preserves the selected model and remembered e
   );
 });
 
+it("coalesces Codex model refresh and expires the session catalog", async () => {
+  const clock = vi.spyOn(Date, "now");
+  try {
+    const session = await start();
+    await Promise.all([session.getControls?.(), session.getControls?.()]);
+    const reads = () => rpc.request.mock.calls.filter(([method]) => method === "model/list").length;
+    expect(reads()).toBe(1);
+    clock.mockReturnValue(Date.now() + 300001);
+    await Promise.all([session.getControls?.(), session.getControls?.()]);
+    expect(reads()).toBe(2);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it("reports a partial catalog when a native pagination cursor repeats", async () => {
   const fixtures = rpc.request.getMockImplementation();
   rpc.request.mockImplementation(async (method, params) =>

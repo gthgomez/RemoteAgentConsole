@@ -1,5 +1,19 @@
 # Status
 
+## Model discovery and selection
+
+The model picker compares active ACP choices with help-gated Antigravity,
+OpenCode standalone and Command Code interactive listings. Account identity
+is unknown, so the host discards completed CLI snapshots. A listed ID gives
+no assurance of access. Codex refreshes its native list on demand after five
+minutes or a settings event. Selection reads session controls again after a
+write. Runtime settings and next-turn requests do not prove which model served a turn.
+
+Favorites, recents and preferences are scoped to a session in this browser.
+Remember selection offers explicit restoration. Pin model holds manual sends
+on a mismatch until the user restores the model or changes the preference.
+Scheduled tasks keep their own reviewed settings.
+
 ## Device inbox and private alerts
 
 Paired devices on the SQLite host receive new local approvals, turn failures and

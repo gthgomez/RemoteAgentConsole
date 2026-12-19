@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AcpRuntimeOptions } from "@remote-agent-console/acp-client";
@@ -14,7 +14,8 @@ const executableName = process.platform === "win32" ? "command-code.exe" : "comm
 
 async function makeFakeExecutable(directory: string, name = executableName): Promise<string> {
   const path = join(directory, name);
-  await copyFile(process.execPath, path);
+  // Discovery checks file metadata. Only the version test executes a binary.
+  await writeFile(path, "");
   await chmod(path, 0o755);
   return path;
 }
@@ -102,9 +103,7 @@ describe("Command Code discovery and ACP wrapper", () => {
   });
 
   it("reads a bounded version string without exposing stderr", async () => {
-    const directory = await makeDirectory();
-    const executable = await makeFakeExecutable(directory);
-    expect(readCommandCodeVersion(executable)).toMatch(/^v\d+\.\d+\.\d+/);
+    expect(readCommandCodeVersion(process.execPath)).toMatch(/^v\d+\.\d+\.\d+/);
   });
 
   it("wraps the discovered executable with the ACP subcommand and allowlisted projects", async () => {

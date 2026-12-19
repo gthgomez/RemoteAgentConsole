@@ -128,6 +128,7 @@ test("shows confirmed model and effort and inserts an advertised slash command",
     rejectMode = resolve;
   });
   const controls = {
+    configurationRevision: "a".repeat(64),
     mode: {
       current: "build",
       choices: [
@@ -348,6 +349,22 @@ test("shows confirmed model and effort and inserts an advertised slash command",
 
   await page.getByRole("button", { name: /Deep model.*High/i }).click();
   await expect(settings).toBeVisible();
+  await settings.getByRole("button", { name: "Favorite current model" }).click();
+  await settings.getByLabel("Model preference").selectOption("pin");
+  await expect(settings.getByText(/Pinned for manual sends/)).toContainText("provider/deep");
+  controls.model.current = "provider/fast";
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(settings.getByRole("button", { name: "Apply saved model" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/Pinned model unavailable/)).toBeVisible();
+  await expect(composer).toHaveValue("/compact");
+  await page.getByRole("button", { name: /Fast model.*High/i }).click();
+  await settings.getByRole("button", { name: "Apply saved model" }).click();
+  await expect(settings.getByRole("button", { name: /Deep model/ })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Favorite current model" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   await page.evaluate((fixture) => {
     const events = [
       { eventType: "turn.started", payload: { turnId: "active" } },
