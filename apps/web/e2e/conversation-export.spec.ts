@@ -65,7 +65,7 @@ async function openFixture(page: Page, completed = true, receipt = false) {
       payload: {
         turnId,
         messageId: "response",
-        text: receipt ? "Success! 48 tests passed" : lastFragment,
+        text: receipt ? "Success! 48 tests passed. 3 failed deployments" : lastFragment,
       },
     },
     {
@@ -179,7 +179,8 @@ test("keeps agent claims, stale check runs and missing artifacts separate", asyn
   });
   await openFixture(page, true, true);
   await page.getByRole("button", { name: "Session details", exact: true }).click();
-  await page.getByText("Latest turn report").click();
+  await page.getByText("Last finished turn").click();
+  await expect(page.getByText(/Test counts · Agent-reported/)).not.toContainText("3 failed");
   await expect(page.getByText(/Test counts · Agent-reported/)).toContainText("48 tests passed");
   await page.getByText("Compare with public GitHub records").click();
   await page.getByLabel("Full commit SHA").fill(sha);

@@ -155,8 +155,9 @@ function GitHubReceipt({ repository }: { repository: string }) {
     <details className="mission-panel">
       <summary>Compare with public GitHub records</summary>
       <p>
-        Send {repository}, PR number and commit ID directly to GitHub without sign-in. Check only
-        public revisions you intend to share.
+        GitHub receives {repository}, PR number, commit ID and this site's origin including its
+        private hostname. Continue only if you intend to share those details. This lookup uses
+        public data without sign-in.
       </p>
       <label>
         Pull request number
@@ -242,9 +243,7 @@ export function ResultReport({
   if (!last?.turnId) return null;
   const events = activity.filter((a) => a.turnId === last.turnId);
   const message = [...events].reverse().find((a) => a.kind === "message")?.text;
-  const tests = message
-    ?.match(/\b\d{1,7}\s+(?:tests?\s+)?(?:passed|failed|skipped)\b/gi)
-    ?.slice(-4);
+  const tests = message?.match(/\b\d{1,7}\s+tests?\s+(?:passed|failed|skipped)\b/gi)?.slice(-4);
   const failures = events.filter((a) => a.kind === "tool" && a.status === "failed").length;
   const edits = events.filter(
     (a) =>
@@ -257,7 +256,8 @@ export function ResultReport({
       className="inspector-section inspector-disclosure"
       style={{ overflowWrap: "anywhere" }}
     >
-      <summary>Latest turn report</summary>
+      <summary>Last finished turn</summary>
+      {"timestamp" in last && last.timestamp && <p>{new Date(last.timestamp).toLocaleString()}</p>}
       <p>
         Recorded locally ·{" "}
         {last.kind === "complete"

@@ -4,7 +4,8 @@
 
 Session details separates a recorded turn ending from agent claims, review
 and revision evidence. Public GitHub comparison sends the displayed project
-repository, PR number and full commit ID to GitHub only on explicit request.
+repository, PR number, full commit ID and browser origin (including a
+private hostname where applicable) to GitHub only on explicit request.
 No browser credentials are sent. The view matches the PR head or merged SHA
 and reports check runs and latest deployment status for that exact revision.
 It cannot establish branch protection, private checks or the running release.
