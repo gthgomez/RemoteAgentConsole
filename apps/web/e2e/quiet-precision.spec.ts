@@ -50,20 +50,25 @@ test("slot release skips local drafts and targets the exact idle revision", asyn
     if (path.endsWith("/sessions"))
       return route.fulfill({
         json: {
-          sessions: [session("old", "idle", "Protected"), session("next", "idle", "Second")],
+          sessions: [
+            session("old", "idle", "Protected"),
+            session("next", "idle", "Second"),
+            session("last", "idle", "Third"),
+          ],
           capacity: {
-            connected: 2,
+            connected: requests.length ? 2 : 3,
             reserved: 1,
             running: 0,
-            idle: 2,
-            limit: 3,
+            idle: requests.length ? 2 : 3,
+            limit: 4,
             ceiling: 4,
             reason: "pressure",
             releasable: requests.length
-              ? []
+              ? [{ sessionId: "last", revision: "three" }]
               : [
                   { sessionId: "old", revision: "one" },
                   { sessionId: "next", revision: "two" },
+                  { sessionId: "last", revision: "three" },
                 ],
           },
         },
@@ -75,9 +80,14 @@ test("slot release skips local drafts and targets the exact idle revision", asyn
     return route.fulfill({ status: 404 });
   });
   await page.goto("/");
-  await page.getByText(/3 of 3 local slots/).click();
+  await page.getByText(/4 of 4 local slots/).click();
   await page.getByRole("button", { name: /Disconnect oldest idle.*Second/ }).click();
-  await expect(page.getByText(/No idle session/)).toBeVisible();
+  const slots = page.getByText(/3 of 4 local slots/);
+  await expect(slots).toBeVisible();
+  await expect(page.getByRole("button", { name: /Disconnect oldest idle/ })).toHaveCount(0);
+  await slots.click();
+  await slots.click();
+  await expect(page.getByRole("button", { name: /Disconnect oldest idle.*Third/ })).toBeVisible();
   expect(requests).toEqual([["/api/v1/sessions/next/release-idle", { revision: "two" }]]);
   expect(await page.evaluate(() => localStorage.getItem("rac-draft:old"))).toBe("unsent");
 });

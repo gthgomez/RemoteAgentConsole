@@ -166,11 +166,14 @@ function SlotStatus({
 }) {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
-  const target = slots.releasable.find((item) => canRelease(item.sessionId));
+  const [target, setTarget] = useState<Capacity["releasable"][number]>();
+  const current = slots.releasable.some(
+    (item) => item.sessionId === target?.sessionId && item.revision === target.revision,
+  );
   const session = sessions.find((s) => s.id === target?.sessionId);
   const occupied = slots.connected + slots.reserved;
   async function release() {
-    if (pending || !target) return;
+    if (pending || !target || !current || message) return;
     setPending(true);
     try {
       if (!canRelease(target.sessionId)) throw new Error();
@@ -184,7 +187,15 @@ function SlotStatus({
     }
   }
   return (
-    <details className="slot-status">
+    <details
+      className="slot-status"
+      onToggle={(event) => {
+        if (event.currentTarget.open && !pending) {
+          setMessage("");
+          setTarget(slots.releasable.find((item) => canRelease(item.sessionId)));
+        }
+      }}
+    >
       <summary>
         {occupied} of {slots.limit} local slots occupied · {slots.running} running · {slots.idle}{" "}
         idle · {slots.reserved} starting
@@ -199,7 +210,9 @@ function SlotStatus({
               : "Resource readings unavailable."}
         </p>
       )}
-      {session ? (
+      {message ? (
+        <p role="status">{message} Close and reopen local slots to check again.</p>
+      ) : session && current ? (
         <button type="button" className="quiet-action" disabled={pending} onClick={release}>
           Disconnect oldest idle · {session.projectDisplayName} ·{" "}
           {session.title || session.runtimeId}
@@ -207,7 +220,6 @@ function SlotStatus({
       ) : (
         <p>No idle session is safe to release. Only inactive, resumable sessions qualify.</p>
       )}
-      {message && <p role="status">{message}</p>}
     </details>
   );
 }
