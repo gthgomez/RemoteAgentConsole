@@ -19,12 +19,14 @@ import {
 } from "./appearance";
 import { CloudCreation, CloudResume } from "./cloud-ui";
 import { QueueForm } from "./missions";
+import { VoiceDraft } from "./voice-draft";
 import {
   client,
   draftText,
   errorMessage,
   formatDate,
   RuntimeMark,
+  saveDraft,
   saveText,
   statusText,
   storageText,
@@ -46,6 +48,7 @@ export function launchExecutionKey(hostname: string) {
 export const launchTaskKey = "rac-new-session-task";
 
 export type LaunchRequest = {
+  templateDraftKey?: string;
   projectId: string;
   runtimeId: string;
   nativeSessionId?: string;
@@ -134,12 +137,24 @@ export function SessionLauncher({
   const [location, setLocation] = useState<"local" | "cloud">(() =>
     rememberCloud ? "cloud" : "local",
   );
-  const [task, setTask] = useState(() => (resume ? "" : storageText(launchTaskKey)));
+  const [typed, setTask] = useState(() => (resume ? "" : storageText(launchTaskKey)));
+  const [scoped, setScoped] = useState<Record<string, string>>({});
+  const templateKey = JSON.stringify(["rac-template-draft", projectId, agent, location]);
+  // A cleared template remains scoped, even if another destination has a typed draft.
+  const savedTemplate = storageText(templateKey);
+  const scopedText = resume
+    ? undefined
+    : (scoped[templateKey] ?? (savedTemplate.startsWith("!") ? savedTemplate.slice(1) : undefined));
+  const task = scopedText ?? typed;
   const [explicitProject, setExplicitProject] = useState(false);
   const [pickProject, setPickProject] = useState(
     () => history.state?.fieldworkProjectPicker === true,
   );
   const [projectSearch, setProjectSearch] = useState("");
+  const bookmarkKey = (project: string) => JSON.stringify(["rac-project-star", hostname, project]);
+  const [bookmarks, setBookmarks] = useState(
+    () => new Set(projects.filter((p) => draftText(bookmarkKey(p.id)) === "1").map((p) => p.id)),
+  );
   const projectTrigger = useRef<HTMLButtonElement>(null);
   const projectField = useRef<HTMLInputElement>(null);
   const agentRows = useRef<HTMLDivElement>(null);
@@ -210,7 +225,12 @@ export function SessionLauncher({
     closeProject();
   }
 
+  function applyTemplateDraft(text: string) {
+    setScoped((drafts) => ({ ...drafts, [templateKey]: text }));
+    saveText(templateKey, `!${text}`);
+  }
   function updateTask(text: string) {
+    if (scopedText !== undefined) return applyTemplateDraft(text);
     setTask(text);
     saveText(launchTaskKey, text);
   }
@@ -254,11 +274,28 @@ export function SessionLauncher({
                 onChange={(event) => setProjectSearch(event.currentTarget.value)}
               />
             </label>
+            {project && (
+              <button
+                className="quiet-action"
+                type="button"
+                aria-pressed={bookmarks.has(project.id)}
+                onClick={() => {
+                  const next = new Set(bookmarks);
+                  if (next.has(project.id)) next.delete(project.id);
+                  else next.add(project.id);
+                  saveDraft(bookmarkKey(project.id), next.has(project.id) ? "1" : "");
+                  setBookmarks(next);
+                }}
+              >
+                Bookmark current project
+              </button>
+            )}
             <div className="qp-choice-list">
               {projects
                 .filter((item) =>
                   includes(projectSearch, item.displayName, item.id, item.cloudRepository ?? ""),
                 )
+                .sort((a, b) => Number(bookmarks.has(b.id)) - Number(bookmarks.has(a.id)))
                 .map((item) => (
                   <button
                     type="button"
@@ -269,6 +306,7 @@ export function SessionLauncher({
                   >
                     <span>
                       {item.displayName}
+                      {bookmarks.has(item.id) && <small>Bookmarked</small>}
                       {cloud && item.cloudRepository && <small>{item.cloudRepository}</small>}
                     </span>
                     <span aria-hidden="true">{projectId === item.id ? "✓" : "›"}</span>
@@ -471,7 +509,7 @@ export function SessionLauncher({
                 projectId={project.id}
                 hostname={hostname}
                 online={online}
-                pending={pending}
+                pending={pending || !!storageText("rac-mission-attempt")}
                 task={task}
                 onTask={updateTask}
                 error={error}
@@ -484,6 +522,11 @@ export function SessionLauncher({
                   })
                 }
               />
+            )}
+            {!resume && cloud && !!storageText("rac-mission-attempt") && (
+              <p role="alert">
+                Check the previous mission receipt in the local queue before launching.
+              </p>
             )}
             {!resume && (!cloud || !project) && (
               <label className="qp-task-composer">
@@ -498,6 +541,13 @@ export function SessionLauncher({
               </label>
             )}
             {!resume && !cloud && project && (
+              <VoiceDraft
+                key={JSON.stringify(["voice", project.id, agent])}
+                disabled={pending || !enabled || pickProject}
+                insert={(text) => updateTask([task, text].filter(Boolean).join("\n"))}
+              />
+            )}
+            {!resume && !cloud && project && (
               <QueueForm
                 key={JSON.stringify([project.id, agent])}
                 projectId={project.id}
@@ -507,9 +557,11 @@ export function SessionLauncher({
                 disabled={pending || !enabled}
                 onLock={setQueueBusy}
                 onExpand={setQueueOpen}
-                onTemplate={updateTask}
+                onTemplate={applyTemplateDraft}
                 onQueued={() => {
-                  if (storageText(launchTaskKey) === task) saveText(launchTaskKey, "");
+                  const key = scopedText !== undefined ? templateKey : launchTaskKey;
+                  if (storageText(key) === (scopedText !== undefined ? `!${task}` : task))
+                    saveText(key, "");
                   onClose();
                 }}
               />
@@ -532,6 +584,7 @@ export function SessionLauncher({
                   void onLaunch({
                     projectId: project.id,
                     runtimeId: agent,
+                    ...(scopedText !== undefined && { templateDraftKey: templateKey }),
                     ...(task.trim() && { initialPrompt: task }),
                   });
               }}

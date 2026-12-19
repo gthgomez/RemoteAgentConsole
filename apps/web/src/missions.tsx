@@ -9,6 +9,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { client, saveText, storageText } from "./workspace";
 import "./missions.css";
+import { Handoff, invalidFiles, packet, type Transfer, unsafeText } from "./handoff";
 
 function useMissions(open: boolean) {
   const [rows, setRows] = useState<Mission[]>([]);
@@ -85,10 +86,61 @@ export function QueueForm({
   const [after, setAfter] = useState("");
   const [target, setTarget] = useState("");
   const [readOnly, setReadOnly] = useState(true);
+  const [transfer, setTransfer] = useState<Transfer>({ source: "", notes: {}, reviewed: "" });
+  useLayoutEffect(() => {
+    onExpand(open || !!transfer.source);
+  }, [onExpand, open, transfer.source]);
+  const sources = sessions.filter(
+    (s) => s.projectId === projectId && !s.cloud && s.runtimeId !== runtimeId,
+  );
+  const source = sources.find((s) => s.id === transfer.source);
+  const text = source ? packet(source, objective, transfer) : objective;
+  const reviewKey = JSON.stringify([
+    projectId,
+    runtimeId,
+    transfer.source,
+    target,
+    text,
+    pin,
+    readOnly,
+    after,
+    scheduled,
+    runLate,
+  ]);
+  const invalidTransfer =
+    !!transfer.source &&
+    (!source ||
+      !!target ||
+      unsafeText(text) ||
+      invalidFiles(transfer) ||
+      transfer.reviewed !== reviewKey ||
+      text.length > 16000);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [uncertain, setUncertain] = useState(() => storageText("rac-mission-attempt"));
-  const [template, setTemplate] = useState(() => storageText("rac-mission-template"));
+  const templateKey = JSON.stringify(["rac-templates", projectId]);
+  const [templates, setTemplates] = useState<string[]>(() => {
+    try {
+      const parsed: unknown = JSON.parse(storageText(templateKey) || "[]");
+      return Array.isArray(parsed)
+        ? parsed
+            .filter((item): item is string => typeof item === "string" && !!item.trim())
+            .slice(0, 10)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const legacy = storageText("rac-mission-template");
+  function storeTemplates(next: string[]) {
+    const value = JSON.stringify(next);
+    saveText(templateKey, value);
+    if (storageText(templateKey) !== value) {
+      setNotice("Could not save templates in this tab.");
+      return;
+    }
+    setTemplates(next);
+  }
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -107,6 +159,7 @@ export function QueueForm({
       ["idle", "running", "waiting_permission"].includes(s.status),
   );
   async function queue() {
+    if (invalidTransfer) return;
     if (busy || uncertain || storageText("rac-mission-attempt") || disabled || !objective.trim())
       return;
     let attempt: string;
@@ -133,7 +186,7 @@ export function QueueForm({
         id: attempt,
         projectId,
         runtimeId,
-        objective,
+        objective: text,
         timezone: zone,
         dueAt: instant(scheduled),
         missed: scheduled && !runLate ? "pause" : "run",
@@ -171,6 +224,10 @@ export function QueueForm({
       }
       sending = true;
       saveText("rac-mission-attempt", request.id);
+      if (storageText("rac-mission-attempt") !== request.id) {
+        setNotice("Cannot preserve the queue receipt in this tab. Check browser storage.");
+        return;
+      }
       setUncertain(request.id);
       await client.enqueue(request);
       if (!mounted.current) return;
@@ -203,7 +260,6 @@ export function QueueForm({
       className="mission-panel"
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
-        onExpand(event.currentTarget.open);
       }}
     >
       <summary>Queue or schedule</summary>
@@ -230,7 +286,11 @@ export function QueueForm({
       <fieldset disabled={busy || disabled || !!uncertain}>
         <label>
           Destination
-          <select value={target} onChange={(e) => setTarget(e.target.value)}>
+          <select
+            value={target}
+            disabled={!!transfer.source}
+            onChange={(e) => setTarget(e.target.value)}
+          >
             <option value="">New local session</option>
             {choices.map((s) => (
               <option key={s.id} value={s.id}>
@@ -292,26 +352,61 @@ export function QueueForm({
             </select>
           </label>
         )}
+        {!target && (
+          <Handoff
+            sources={sources}
+            value={transfer}
+            change={setTransfer}
+            text={text}
+            destination={runtimeId}
+            reviewKey={reviewKey}
+          />
+        )}
+        {transfer.source && text.length > 16000 && (
+          <p role="alert">Shorten the handoff to 16,000 characters.</p>
+        )}
         <p>
           {target ? "Uses this session’s current settings." : "Uses local harness settings."} Starts
           automatically when eligible, even with the phone closed. Provider usage may apply.
         </p>
-        <button type="button" disabled={!objective.trim() || !!error} onClick={queue}>
+        <button
+          type="button"
+          disabled={!objective.trim() || !!error || invalidTransfer}
+          onClick={queue}
+        >
           Add to mission queue
         </button>
         <button
           type="button"
-          disabled={!objective.trim()}
+          disabled={!objective.trim() || templates.includes(objective) || templates.length >= 10}
           onClick={() => {
-            setTemplate(objective);
-            saveText("rac-mission-template", objective);
+            storeTemplates([...templates, objective]);
           }}
         >
           Save as tab template
         </button>
-        {template && (
-          <button type="button" disabled={!!objective} onClick={() => onTemplate(template)}>
-            Use saved template
+        {templates.length > 0 && (
+          <details>
+            <summary>Project templates in this tab ({templates.length}/10)</summary>
+            {templates.map((text, index) => (
+              <article key={text}>
+                <p>{text.slice(0, 120)}</p>
+                <button type="button" disabled={!!objective} onClick={() => onTemplate(text)}>
+                  Use template {index + 1}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => storeTemplates(templates.filter((t) => t !== text))}
+                >
+                  Remove template {index + 1}
+                </button>
+              </article>
+            ))}
+          </details>
+        )}
+        {legacy && (
+          <button type="button" disabled={!!objective} onClick={() => onTemplate(legacy)}>
+            Use saved template from earlier version
           </button>
         )}
       </fieldset>

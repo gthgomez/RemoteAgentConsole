@@ -1476,6 +1476,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     async start(input, key, allowed) {
       const project = projects.get(input.projectId);
       if (!project || !allowed()) return { reason: "Check project and device access." };
+      const destination = (await options.supervisor.runtimes()).find(
+        (r) => r.id === input.runtimeId,
+      );
+      if (
+        !destination?.installed ||
+        destination.authentication === "required" ||
+        (!input.followUp && !destination.capabilities.sessions.create) ||
+        !allowed()
+      ) {
+        return { reason: "Check the destination harness, sign-in and session support." };
+      }
       if (createInFlight.size) return { reason: "Waiting for local starts.", retry: true };
       let sessionId = input.followUp?.sessionId;
       if (!sessionId) {
@@ -1528,7 +1539,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           await runtime.setControl({ kind: "model", value: input.pin });
           controls = await runtime.getControls?.();
         }
-        if (input.pin && controls?.model?.current !== input.pin)
+        if (
+          input.pin &&
+          (controls?.model?.current !== input.pin ||
+            !controls.model.choices.some((c) => c.value === input.pin))
+        )
           return { reason: "Pinned model unconfirmed. Check settings." };
         if (controls?.modelEffortState === "unconfirmed")
           return { reason: "Settings unconfirmed. Review before launching." };

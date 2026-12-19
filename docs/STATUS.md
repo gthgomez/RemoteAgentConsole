@@ -1,5 +1,23 @@
 # Status
 
+## Cross-harness continuation
+
+Choose a different local harness for the same project, then open Queue or
+schedule and Continue from another harness. Assemble a summary and review
+the new destination, permission settings and exact prompt. Project files
+are references only. The source transcript, credentials and permission
+records are never imported. Manually entered text needs human review.
+Closing the launcher discards unqueued handoff notes. An uncertain queue
+receipt requires checking mission history before further submissions.
+
+## Phone launcher
+
+The launcher offers editable dictation only with on-device recognition.
+Typed input remains available. A preview requires an explicit insert and
+a separate launch. Installed PWA shortcuts open the new or resume sheet.
+The project picker can bookmark the current project. Up to ten task texts
+per project can be reused in one tab without copying permissions or schedules.
+
 ## Host and harness health
 
 Expand the dashboard health section to measure host CPU, RAM and storage
