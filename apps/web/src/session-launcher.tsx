@@ -48,6 +48,7 @@ export function launchExecutionKey(hostname: string) {
 export const launchTaskKey = "rac-new-session-task";
 
 export type LaunchRequest = {
+  templateDraftKey?: string;
   projectId: string;
   runtimeId: string;
   nativeSessionId?: string;
@@ -136,7 +137,11 @@ export function SessionLauncher({
   const [location, setLocation] = useState<"local" | "cloud">(() =>
     rememberCloud ? "cloud" : "local",
   );
-  const [task, setTask] = useState(() => (resume ? "" : storageText(launchTaskKey)));
+  const [typed, setTask] = useState(() => (resume ? "" : storageText(launchTaskKey)));
+  const [scoped, setScoped] = useState<Record<string, string>>({});
+  const templateKey = JSON.stringify(["rac-template-draft", projectId, agent, location]);
+  const scopedText = resume ? "" : (scoped[templateKey] ?? storageText(templateKey));
+  const task = scopedText || typed;
   const [explicitProject, setExplicitProject] = useState(false);
   const [pickProject, setPickProject] = useState(
     () => history.state?.fieldworkProjectPicker === true,
@@ -216,7 +221,12 @@ export function SessionLauncher({
     closeProject();
   }
 
+  function applyTemplateDraft(text: string) {
+    setScoped((drafts) => ({ ...drafts, [templateKey]: text }));
+    saveText(templateKey, text);
+  }
   function updateTask(text: string) {
+    if (scopedText) return applyTemplateDraft(text);
     setTask(text);
     saveText(launchTaskKey, text);
   }
@@ -495,7 +505,7 @@ export function SessionLauncher({
                 projectId={project.id}
                 hostname={hostname}
                 online={online}
-                pending={pending}
+                pending={pending || !!storageText("rac-mission-attempt")}
                 task={task}
                 onTask={updateTask}
                 error={error}
@@ -508,6 +518,11 @@ export function SessionLauncher({
                   })
                 }
               />
+            )}
+            {!resume && cloud && !!storageText("rac-mission-attempt") && (
+              <p role="alert">
+                Check the previous mission receipt in the local queue before launching.
+              </p>
             )}
             {!resume && (!cloud || !project) && (
               <label className="qp-task-composer">
@@ -523,8 +538,8 @@ export function SessionLauncher({
             )}
             {!resume && !cloud && project && (
               <VoiceDraft
-                key={JSON.stringify([project.id, agent])}
-                disabled={pending || !enabled}
+                key={JSON.stringify(["voice", project.id, agent])}
+                disabled={pending || !enabled || pickProject}
                 insert={(text) => updateTask([task, text].filter(Boolean).join("\n"))}
               />
             )}
@@ -538,9 +553,10 @@ export function SessionLauncher({
                 disabled={pending || !enabled}
                 onLock={setQueueBusy}
                 onExpand={setQueueOpen}
-                onTemplate={updateTask}
+                onTemplate={applyTemplateDraft}
                 onQueued={() => {
-                  if (storageText(launchTaskKey) === task) saveText(launchTaskKey, "");
+                  const key = scopedText ? templateKey : launchTaskKey;
+                  if (storageText(key) === task) saveText(key, "");
                   onClose();
                 }}
               />
@@ -563,6 +579,7 @@ export function SessionLauncher({
                   void onLaunch({
                     projectId: project.id,
                     runtimeId: agent,
+                    ...(scopedText && { templateDraftKey: templateKey }),
                     ...(task.trim() && { initialPrompt: task }),
                   });
               }}

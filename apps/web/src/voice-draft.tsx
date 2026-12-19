@@ -25,6 +25,13 @@ export function VoiceDraft({
   const [listening, setListening] = useState(false);
   const active = useRef<Recognition | null>(null);
   useEffect(() => {
+    if (!disabled) return;
+    const current = active.current;
+    active.current = null;
+    current?.abort();
+    setListening(false);
+  }, [disabled]);
+  useEffect(() => {
     function stop() {
       const current = active.current;
       active.current = null;

@@ -173,8 +173,12 @@ test("opens a shortcut and lets the user edit on-device dictation without dispat
       onresult = (_event: unknown) => {};
       onerror = (_event: unknown) => {};
       onend = () => {};
-      abort() {}
+      abort() {
+        document.documentElement.dataset.aborted = "yes";
+        this.onresult({ results: [[{ transcript: "Late result" }]] });
+      }
       start() {
+        if (attempts >= 2) return;
         if (!attempts++) this.onerror({ error: "not-allowed" });
         else this.onresult({ results: [[{ transcript: "Review changes" }]] });
         this.onend();
@@ -212,6 +216,15 @@ test("opens a shortcut and lets the user edit on-device dictation without dispat
   await task.clear();
   await dialog.getByText(/Project templates in this tab/).click();
   await dialog.getByText("Use template 1").click();
+  await expect(task).toHaveValue("Keep this\nReview tests");
+  await dictate.click();
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-aborted", "yes");
+  await page.getByRole("button", { name: "Target project" }).click();
+  await expect(task).toHaveValue("");
+  await expect(preview).toHaveCount(0);
+  await dialog.getByRole("button", { name: /^Project/ }).click();
+  await page.getByRole("button", { name: "First project" }).click();
   await expect(task).toHaveValue("Keep this\nReview tests");
   expect(writes.filter((path) => path.endsWith("/missions") || path.endsWith("/sessions"))).toEqual(
     [],

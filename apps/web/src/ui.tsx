@@ -260,7 +260,7 @@ export function App() {
       Boolean(dialogId) &&
       launchOverlay.current === dialogId &&
       history.state?.fieldworkOverlayId === dialogId;
-    const { draftPrompt: explicitDraft, ...selection } = input;
+    const { draftPrompt: explicitDraft, templateDraftKey, ...selection } = input;
     const legacyDraft = !input.execution && !launchWithPrompt ? input.initialPrompt : undefined;
     const draftPrompt = explicitDraft ?? legacyDraft;
     const request = { ...selection, ...(legacyDraft && { initialPrompt: undefined }) };
@@ -314,8 +314,9 @@ export function App() {
           saveDraft(launchPreferenceKey(result.machineId, "local"), input.projectId);
           saveDraft(launchExecutionKey(result.machineId), "local");
         }
-        if (storageText(launchTaskKey) === (draftPrompt ?? input.initialPrompt ?? ""))
-          saveText(launchTaskKey, "");
+        const draftKey = templateDraftKey ?? launchTaskKey;
+        if (storageText(draftKey) === (draftPrompt ?? input.initialPrompt ?? ""))
+          saveText(draftKey, "");
       }
       setSessions((items) => [result, ...items.filter((item) => item.id !== result.id)]);
       if (stillOpen()) openSession(result.id);
