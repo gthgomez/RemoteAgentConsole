@@ -17,6 +17,7 @@ import {
   type RuntimeSupervisorPort,
 } from "../src/index.js";
 import { NativeSessionBusyError } from "../src/ports.js";
+import { RuntimeCapacityError } from "../src/runtime-supervisor.js";
 
 const project = { id: "project-1", displayName: "Demo project", path: "/private/demo" };
 
@@ -96,6 +97,35 @@ function harness(
 }
 
 describe("host API", () => {
+  it("keeps capacity refusals out of history but retains startup failures", async () => {
+    const { app, supervisor, store, calls } = harness();
+    const create = (requestId: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { projectId: project.id, runtimeId: "fake", requestId, initialPrompt: "work" },
+      });
+    vi.mocked(supervisor.createSession)
+      .mockRejectedValueOnce(new RuntimeCapacityError())
+      .mockRejectedValueOnce(new Error("startup failed"));
+    try {
+      const refused = await create("full");
+      expect(refused.statusCode).toBe(503);
+      expect(refused.json().error.code).toBe("runtime_capacity");
+      expect((await create("full")).statusCode).toBe(503);
+      expect(supervisor.createSession).toHaveBeenCalledTimes(1);
+      expect(store.sessions.size).toBe(0);
+      expect(calls.prompts).toHaveLength(0);
+      expect((await create("broken")).statusCode).toBe(502);
+      expect([...store.sessions.values()].map((s) => s.summary.status)).toEqual(["failed"]);
+      expect((await create("retry")).statusCode).toBe(201);
+      expect(store.sessions.size).toBe(2);
+      expect(calls.prompts.map((prompt) => prompt.text)).toEqual(["work"]);
+    } finally {
+      await app.close();
+    }
+  });
+
   it("negotiates busy native rows and leaves the dashboard clean after a writer conflict", async () => {
     const { app, supervisor, store } = harness();
     const available = {

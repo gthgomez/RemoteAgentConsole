@@ -1,5 +1,13 @@
 # Status
 
+## Session capacity
+
+New local sessions publish their first event after the runtime accepts the connection.
+A full supervisor returns a replayable 503 without adding a failed conversation or
+dispatching the initial prompt. Actual startup errors still appear in history. Retry
+with a new request ID after freeing a slot. Idle connections and pending starts count
+toward the existing four slots. Device qualification and workload sizing remain open.
+
 ## Session inspection panels
 
 Usage and Session details use the existing session presentation and a shared mobile sheet header.
