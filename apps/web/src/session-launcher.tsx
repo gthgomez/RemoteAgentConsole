@@ -18,6 +18,7 @@ import {
   runtimeName,
 } from "./appearance";
 import { CloudCreation, CloudResume } from "./cloud-ui";
+import { QueueForm } from "./missions";
 import {
   client,
   draftText,
@@ -92,12 +93,15 @@ export function SessionLauncher({
   settings,
   systemScheme,
   error,
-  pending,
+  pending: opening,
   onClose,
   onOpen,
   onLaunch,
 }: LauncherProps) {
   const resume = intent === "resume";
+  const [queueBusy, setQueueBusy] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const pending = opening || queueBusy;
   const title = resume ? "Resume session" : "New session";
   const canChoose = (runtime: RuntimeSummary) =>
     Boolean(
@@ -216,6 +220,7 @@ export function SessionLauncher({
       title={title}
       className={resume ? "qp-sheet qp-launcher" : "qp-sheet qp-launcher qp-task-launcher"}
       onClose={() => {
+        if (queueBusy) return;
         if (pickProject) closeProject();
         else onClose();
       }}
@@ -231,6 +236,7 @@ export function SessionLauncher({
             type="button"
             className="qp-icon-button"
             aria-label={pickProject ? "Back to launcher" : "Close"}
+            disabled={queueBusy}
             onClick={pickProject ? closeProject : onClose}
           >
             <span aria-hidden="true">{pickProject ? "‹" : "×"}</span>
@@ -491,6 +497,23 @@ export function SessionLauncher({
                 />
               </label>
             )}
+            {!resume && !cloud && project && (
+              <QueueForm
+                key={JSON.stringify([project.id, agent])}
+                projectId={project.id}
+                runtimeId={agent}
+                objective={task}
+                sessions={sessions}
+                disabled={pending || !enabled}
+                onLock={setQueueBusy}
+                onExpand={setQueueOpen}
+                onTemplate={updateTask}
+                onQueued={() => {
+                  if (storageText(launchTaskKey) === task) saveText(launchTaskKey, "");
+                  onClose();
+                }}
+              />
+            )}
             {!resume && (!cloud || !project) && error && (
               <p role="alert" className="error-banner">
                 {error}
@@ -503,7 +526,7 @@ export function SessionLauncher({
             <button
               type="button"
               className="primary"
-              disabled={pending || !enabled}
+              disabled={pending || queueOpen || !enabled || !!storageText("rac-mission-attempt")}
               onClick={() => {
                 if (project && enabled)
                   void onLaunch({
