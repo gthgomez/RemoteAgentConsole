@@ -293,6 +293,90 @@ export const capacitySchema = z
   })
   .strict();
 export type Capacity = z.infer<typeof capacitySchema>;
+const pushSubscriptionSchema = z
+  .object({
+    endpoint: z
+      .string()
+      .max(4096)
+      .refine((v) =>
+        /^https:\/\/(?:fcm\.googleapis\.com\/(?:fcm\/send|wp)\/|updates\.push\.services\.mozilla\.com\/wpush\/v[12]\/|web\.push\.apple\.com\/)[a-zA-Z0-9_:=.-]+$/.test(
+          v,
+        ),
+      ),
+    keys: z
+      .object({ auth: z.string().regex(/^[\w-]{22}$/), p256dh: z.string().regex(/^[\w-]{87}$/) })
+      .strict(),
+    expirationTime: z.number().nullable().optional(),
+  })
+  .strict();
+export type PushTarget = z.infer<typeof pushSubscriptionSchema>;
+export const alertPreferencesSchema = z
+  .object({
+    finished: z.boolean(),
+    mutedProjects: z.array(nonEmpty.max(256)).max(100),
+    mutedSessions: z.array(nonEmpty.max(256)).max(100),
+    quiet: z
+      .object({
+        from: z.number().int().min(0).max(23),
+        until: z.number().int().min(0).max(23),
+        zone: nonEmpty.max(128).refine((zone) => {
+          try {
+            new Intl.DateTimeFormat("en", { timeZone: zone });
+            return true;
+          } catch {
+            return false;
+          }
+        }),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+export type AlertPreferences = z.infer<typeof alertPreferencesSchema>;
+export const noticeSchema = z
+  .object({
+    id: z.string().uuid(),
+    kind: z.enum(["permission.requested", "turn.completed", "turn.failed", "test"]),
+    sessionId: nonEmpty.nullable(),
+    turnId: nonEmpty.nullable(),
+    permissionId: nonEmpty.nullable(),
+    at: z.number(),
+    state: z.enum(["pending", "resolved", "expired", "event"]),
+    delivery: z.enum(["inbox", "pending", "accepted", "unavailable"]),
+    opened: z.number().nullable(),
+    displayed: z.number().nullable(),
+  })
+  .strict();
+export type Notice = z.infer<typeof noticeSchema>;
+export const inboxSchema = z
+  .object({
+    items: z.array(noticeSchema),
+    enabled: z.boolean(),
+    preferences: alertPreferencesSchema,
+    contact: z.number(),
+  })
+  .strict();
+export type Inbox = z.infer<typeof inboxSchema>;
+export const noticeActionSchema = z.discriminatedUnion("action", [
+  z
+    .object({ action: z.enum(["subscribe", "renew"]), subscription: pushSubscriptionSchema })
+    .strict(),
+  z
+    .object({
+      action: z.literal("preferences"),
+      preferences: alertPreferencesSchema,
+      expected: alertPreferencesSchema,
+    })
+    .strict(),
+  z.object({ action: z.literal("receipts"), ids: z.array(z.string().uuid()).max(100) }).strict(),
+  z.object({ action: z.enum(["test", "unsubscribe", "key"]) }).strict(),
+  z.object({ action: z.enum(["opened", "displayed"]), id: z.string().uuid() }).strict(),
+]);
+export type NoticeAction = z.infer<typeof noticeActionSchema>;
+export const noticeResultSchema = z
+  .object({ publicKey: z.string().optional(), item: noticeSchema.optional() })
+  .strict();
+
 const missionId = z.string().uuid();
 export const missionInputSchema = z
   .object({

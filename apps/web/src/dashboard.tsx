@@ -24,6 +24,7 @@ import {
   storageText,
 } from "./workspace";
 import "./dashboard.css";
+import { InboxPanel } from "./inbox";
 import { MissionBoard } from "./missions";
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
@@ -308,6 +309,7 @@ export function Dashboard({
           <SlotStatus slots={capacity} sessions={sessions} refresh={onRetry} />
         )}
         {hostOnline && capacity && <MissionBoard select={onSelect} />}
+        <InboxPanel online={hostOnline} select={onSelect} sessions={sessions} />
         <SessionBrowser
           browserState={browserState}
           projects={projects}

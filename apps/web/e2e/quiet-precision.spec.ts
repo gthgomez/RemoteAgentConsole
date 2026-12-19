@@ -168,6 +168,59 @@ test("queue a local mission from a full phone dashboard and inspect its receipt"
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("a resolved notification stays in the inbox and denied push leaves review available", async ({
+  page,
+}) => {
+  const id = "3a2a5615-c487-4429-b519-059793f0ddd1";
+  const item = {
+    id,
+    sessionId: "earlier",
+    turnId: "t",
+    permissionId: "p",
+    at: Date.now(),
+    kind: "permission.requested",
+    state: "resolved",
+    delivery: "accepted",
+    opened: Date.now(),
+    displayed: null,
+  };
+  const actions: string[] = [];
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.addInitScript(() => {
+    Object.defineProperty(Notification, "requestPermission", { value: async () => "denied" });
+  });
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
+    if (path.endsWith("/runtimes")) return route.fulfill({ json: { runtimes } });
+    if (path.endsWith("/sessions"))
+      return route.fulfill({ json: { sessions: [session("earlier", "idle", "Prior work")] } });
+    if (path.endsWith("/inbox")) {
+      if (route.request().method() === "POST") {
+        actions.push(route.request().postDataJSON().action);
+        return route.fulfill({ json: { item } });
+      }
+      return route.fulfill({
+        json: {
+          items: [item],
+          contact: Date.now(),
+          enabled: false,
+          preferences: { finished: false, quiet: null, mutedProjects: [], mutedSessions: [] },
+        },
+      });
+    }
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto(`/#notice=${id}`);
+  await expect(page.getByText(/no longer pending/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Approval · resolved/ })).toBeVisible();
+  await page.getByRole("button", { name: /Enable push/ }).click();
+  await expect(page.getByText(/inbox works without push/)).toBeVisible();
+  expect(actions.every((action) => action === "opened")).toBe(true);
+  expect(actions.length).toBeGreaterThan(0);
+  expect(new URL(page.url()).pathname).toBe("/");
+});
+
 test("three working sessions and one decision produce a badge of one", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await page.addInitScript(() => {

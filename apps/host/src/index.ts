@@ -84,6 +84,7 @@ import {
 } from "./auth/device-auth.js";
 import { canReadCloud, createCloudSessions } from "./cloud-sessions.js";
 import { CloudError, type CommandCloud } from "./command-cloud.js";
+import { registerInbox } from "./inbox.js";
 import { registerMissions } from "./missions.js";
 import {
   NativeSessionBusyError,
@@ -184,7 +185,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       return reply.code(404).send({ statusCode: 404, error: "Not Found", message: "Not Found" });
     });
   }
-  const store = options.store ?? new InMemoryHostStore();
+  const store: HostStore = options.store ?? new InMemoryHostStore();
   const vault = new AttachmentVault(
     options.vaultDirectory ?? mkdtempSync(join(tmpdir(), "rac-vault-")),
     store,
@@ -435,7 +436,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       if (
         rateLimited(
           rateLimiter.consume(
-            `mutation:${device.id}`,
+            request.routeOptions.url === "/api/v1/inbox"
+              ? `inbox:${device.id}`
+              : `mutation:${device.id}`,
             mutationRateLimit.limit,
             mutationRateLimit.windowMs,
           ),
@@ -447,6 +450,26 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     }
   });
 
+  if (store.inbox && options.pairingAuth)
+    registerInbox(
+      app,
+      store.inbox,
+      (device) => options.pairingAuth?.hasCurrentDevice(device) === true,
+      (id) => availableSession(id)?.summary,
+      (item) => {
+        const request = item.permissionId && store.permissions.get(item.permissionId);
+        const stored = item.sessionId ? store.sessions.get(item.sessionId) : undefined;
+        return !!(
+          request &&
+          stored?.runtimeSession &&
+          !request.resolved &&
+          request.sessionId === item.sessionId &&
+          request.turnId === item.turnId &&
+          stored.summary.activeTurnId === item.turnId
+        );
+      },
+      () => !!(options.admission?.draining || options.admission?.activationHold),
+    );
   const expirePendingPermissions = (sessionId: string, turnId: string) => {
     for (const permission of store.permissions.values()) {
       if (
@@ -2738,6 +2761,31 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         return reply
           .code(404)
           .send(emptyError("permission_not_found", "Permission is not pending"));
+      const expected = request.headers["x-rac-decision"];
+      if (expected !== undefined) {
+        const event = store.events
+          .get(permission.sessionId)
+          ?.slice()
+          .reverse()
+          .find(
+            (e) =>
+              e.eventType === "permission.requested" &&
+              e.payload.permissionId === permissionId &&
+              e.payload.turnId === permission.turnId,
+          );
+        if (
+          !event ||
+          expected !==
+            encodeURIComponent(
+              JSON.stringify([permission.sessionId, permission.turnId, event.timestamp]),
+            )
+        )
+          return reply
+            .code(409)
+            .send(
+              emptyError("decision_changed", "This decision changed. Check the current session."),
+            );
+      }
       if (!permission.options.some((option) => option.optionId === parsed.data.optionId)) {
         return reply
           .code(400)

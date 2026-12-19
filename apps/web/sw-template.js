@@ -1,5 +1,37 @@
 const CACHE_NAME = `rac-app-shell-${__RAC_CACHE_VERSION__}`;
 const CACHE_PREFIX = "rac-app-shell-";
+const noticeId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+self.addEventListener("push", (event) => {
+  event.waitUntil(
+    (async () => {
+      let id;
+      try {
+        id = event.data?.json()?.id;
+      } catch {
+        /* Use a generic destination. */
+      }
+      if (typeof id !== "string" || !noticeId.test(id)) id = "";
+      const tag = `fieldwork-${id}`;
+      if ((await self.registration.getNotifications({ tag })).length) return;
+      await self.registration.showNotification("Fieldwork", {
+        body: "Open your private inbox for an update.",
+        tag,
+        renotify: false,
+        data: { id },
+      });
+      if (id)
+        for (const client of await self.clients.matchAll({ type: "window" }))
+          client.postMessage({ type: "fieldwork-displayed", id });
+    })(),
+  );
+});
+self.addEventListener("notificationclick", (event) => {
+  const id = event.notification.data?.id;
+  event.notification.close();
+  const target = new URL("/", self.location.origin);
+  if (typeof id === "string" && noticeId.test(id)) target.hash = `notice=${id}`;
+  event.waitUntil(self.clients.openWindow(target.href));
+});
 const PRECACHE_URLS = ["/", "/manifest.webmanifest", ...__RAC_BUILD_ASSETS__];
 const PRECACHE_PATHS = new Set(PRECACHE_URLS);
 const DEV_ASSET_PATHS = ["/src/", "/node_modules/.vite/", "/@vite/", "/@react-refresh"];

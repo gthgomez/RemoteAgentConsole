@@ -12,6 +12,7 @@ import {
 } from "@remote-agent-console/contracts";
 import Database from "better-sqlite3";
 import type { AuthStore, DeviceRecord, PairingRecord } from "./auth/device-auth.js";
+import { DeviceInbox } from "./inbox.js";
 import type { MissionRecord } from "./missions.js";
 import type { RuntimeSessionPort } from "./ports.js";
 
@@ -66,6 +67,7 @@ export type StoreReceipt = {
 };
 
 export interface HostStore {
+  readonly inbox?: DeviceInbox;
   readonly missions: Map<string, MissionRecord>;
   saveMission(record: MissionRecord): void;
   readonly projects: Map<string, HostProject>;
@@ -243,6 +245,7 @@ function positiveInteger(value: number, name: string): number {
 
 /** Local durable store. Persisted transcripts remain a remote-control event log, not runtime authority. */
 export class SQLiteHostStore extends BaseHostStore implements AuthStore {
+  readonly inbox: DeviceInbox;
   private readonly database: Database.Database;
   private readonly maxEventsPerSession: number;
   private readonly idempotencyRetentionMs: number;
@@ -340,6 +343,7 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
       );
       CREATE INDEX IF NOT EXISTS artifacts_session_idx ON artifacts(session_id);
     `);
+    this.inbox = new DeviceInbox(this.database);
     this.ensureIdempotencyTimestampColumn();
     this.purgeExpiredIdempotency(Date.now());
     this.load();
@@ -599,6 +603,7 @@ export class SQLiteHostStore extends BaseHostStore implements AuthStore {
           );
         }
       }
+      if (storedSession) this.inbox.capture(event, storedSession.summary);
       prunedThrough = this.pruneSessionEvents(sessionId, event);
       const resolvedReceipt = receipt ? (receipt.buildResult?.() ?? receipt.result) : undefined;
       if (receipt && resolvedReceipt) this.writeIdempotency(receipt.key, resolvedReceipt, now);

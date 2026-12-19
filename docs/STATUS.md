@@ -1,5 +1,29 @@
 # Status
 
+## Device inbox and private alerts
+
+Paired devices on the SQLite host receive new local approvals, turn failures and
+finished turns in Inbox and notifications. The inbox shows up to 200 recent
+events with pending requests first. The host expires stale approvals on restart
+and removes settled items older than 30 days at startup. It does not replay old
+sessions into the inbox. Approval responses still require authenticated review.
+
+Push is off until enabled on the device. On the secure PWA origin, grant browser
+permission, select Enable push and use Send test notification. Chrome, Firefox
+and Safari push routes are restricted to recognized service endpoints. Delivery
+uses the browser provider over the internet. Only an opaque notice ID goes in the
+encrypted payload. A tap opens Fieldwork and resolves the item on the paired
+connection. Host acceptance, browser display reports, opens and permission
+resolution are distinct. A closed app may leave display evidence unknown.
+The host cannot report its own outage. Browser support, private connectivity
+and operating-system background restrictions affect delivery.
+
+Completed-turn push is optional. Quiet hours and project or session mutes affect
+push only. Turn off push before changing hosts. Unpairing deletes the device’s
+alert records and subscription. Browser permission remains under browser control.
+Treat the local database and its backups as private, including push keys and
+subscription data. No physical delivery or production activation is implied.
+
 ## Local mission queue
 
 Use New session, select a local harness and project, enter a task and expand Queue

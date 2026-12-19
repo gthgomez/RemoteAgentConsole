@@ -254,7 +254,14 @@ export function SessionWorkspace({
     cachedInitial?.cloudHistorySequence ?? 0,
   );
   const cloud = session?.cloud;
-  const permission = permissions[0];
+  const [requested, setRequested] = useState(() =>
+    history.state?.reviewPermission
+      ? { id: history.state.reviewPermission, turn: history.state.reviewTurn }
+      : null,
+  );
+  const permission = requested
+    ? permissions.find((p) => p.permissionId === requested.id && p.turnId === requested.turn)
+    : permissions[0];
   const showApproval = Boolean(
     !cloud &&
       replayReady &&
@@ -1106,7 +1113,12 @@ export function SessionWorkspace({
     setBusy(true);
     setError("");
     try {
-      await client.respondToPermission(permission.permissionId, makeRequestId(), optionId);
+      await client.respondToPermission(permission.permissionId, makeRequestId(), optionId, {
+        sessionId: id,
+        turnId: permission.turnId,
+        requestedAt: permission.requestedAt,
+      });
+      setRequested(null);
       setConversation((current) => settlePermission(current, permission.permissionId));
     } catch (reason) {
       setError(errorMessage(reason, "Could not respond to the approval request"));
@@ -1392,7 +1404,10 @@ export function SessionWorkspace({
               <button
                 type="button"
                 className="text-button"
-                onClick={() => setHiddenPermissionId("")}
+                onClick={() => {
+                  setRequested(null);
+                  setHiddenPermissionId("");
+                }}
               >
                 Review
               </button>
