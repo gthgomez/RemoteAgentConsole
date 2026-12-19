@@ -35,7 +35,7 @@ function codexPermissionLabel(id: string, label: string) {
   return label;
 }
 
-function recentModels(key: string): string[] {
+export function recentModels(key: string): string[] {
   try {
     const values: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
     return Array.isArray(values)
@@ -197,7 +197,6 @@ function CatalogNotice({
     };
   }, [sessionId]);
   const available = new Set(model?.choices.map((choice) => choice.value));
-  if (catalog === null) return null;
   const extra =
     catalog?.choices.filter(
       ({ value, label }) =>
@@ -209,7 +208,9 @@ function CatalogNotice({
       <p className="selector-note" aria-live="polite">
         {catalog === undefined
           ? "Checking for other models…"
-          : `${catalog.source} · ${new Date(catalog.observedAt).toLocaleTimeString()}`}
+          : catalog === null
+            ? "CLI comparison unavailable. Only session choices can be selected."
+            : `${catalog.source} · ${new Date(catalog.observedAt).toLocaleTimeString()}`}
         {extra.length > 0 && (
           <>
             {" "}
@@ -244,6 +245,7 @@ export function SessionTools({
   onMode,
   onModel,
   onPending,
+  onPinBlocked,
   onConfigurationRevision,
   refreshKey,
 }: {
@@ -255,10 +257,25 @@ export function SessionTools({
   onMode(mode: ObservedExecutionMode | undefined): void;
   onModel(model: ObservedModel | undefined): void;
   onPending(pending: boolean): void;
+  onPinBlocked(blocked: boolean): void;
   onConfigurationRevision(revision: string | undefined, modeRevision: number | undefined): void;
   refreshKey: number;
 }) {
-  const recentKey = `rac-recent-models:${runtimeId}`;
+  const recentKey = `rac-recent-models:${runtimeId}:${sessionId}`;
+  const preferenceKey = `rac-choice:${sessionId}`;
+  const favoritesKey = `rac-favorites:${sessionId}`;
+  const [favorites, setFavorites] = useState(() => recentModels(favoritesKey));
+  const [preference, setPreference] = useState(() => recentModels(preferenceKey));
+  const [policy = "follow", preferred] = preference;
+  function saveChoices(key: string, values: string[]) {
+    if (key === favoritesKey) setFavorites(values);
+    else setPreference(values);
+    try {
+      localStorage.setItem(key, JSON.stringify(values));
+    } catch {
+      setError("Changes will last only until this view closes.");
+    }
+  }
   const [recent, setRecent] = useState(() => recentModels(recentKey));
   const [controls, setControls] = useState<SessionControls>();
   const [surface, setSurface] = useState<{
@@ -322,10 +339,12 @@ export function SessionTools({
     void refresh();
     const interval = window.setInterval(resume, 8_000);
     window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
     return () => {
       controller.abort();
       window.clearInterval(interval);
       window.removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", resume);
     };
   }, [sessionId, onPending, acceptControls, refreshKey]);
 
@@ -338,18 +357,26 @@ export function SessionTools({
     if (input.kind === "effort") setPendingEffort(input.value);
     setError("");
     try {
-      const result = await client.setSessionControl(
+      const applied = await client.setSessionControl(
         sessionId,
         input,
         controls.configurationRevision,
       );
+      const result =
+        input.kind === "model" || input.kind === "effort"
+          ? await client.getSessionControls(sessionId)
+          : applied;
       acceptControls(result);
       setLoadError("");
       if (input.kind === "mode" && result.mode?.current !== input.value) {
         setError("The runtime retained a different mode.");
         return false;
       }
-      if (input.kind === "effort" && result.effort?.current !== input.value) {
+      if (
+        input.kind === "effort" &&
+        (result.effort?.current !== input.value ||
+          result.model?.current !== controls.model?.current)
+      ) {
         setError("The runtime retained a different reasoning effort.");
         return false;
       }
@@ -358,6 +385,7 @@ export function SessionTools({
           setError("The runtime returned a different model.");
           return false;
         }
+        if (policy === "remember") saveChoices(preferenceKey, ["remember", input.value]);
         const next = [input.value, ...recent.filter((id) => id !== input.value)].slice(0, 5);
         setRecent(next);
         try {
@@ -410,6 +438,24 @@ export function SessionTools({
         ? "Runtime mode"
         : "Permissions";
   const model = controls?.model;
+  const drift =
+    preferred &&
+    (preferred !== model?.current || !model?.choices.some((c) => c.value === preferred));
+  const blocked =
+    policy === "pin" &&
+    Boolean(
+      drift ||
+        loadError ||
+        !controls?.configurationRevision ||
+        controls.modelEffortState === "unconfirmed",
+    );
+  useEffect(() => onPinBlocked(blocked), [blocked, onPinBlocked]);
+  const labels = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const c of model?.choices ?? []) {
+    if (labels.has(c.label)) duplicates.add(c.label);
+    labels.add(c.label);
+  }
   const effort = controls?.effort;
   const modelLabel = selectedLabel(model);
   const effortLabel = selectedLabel(effort);
@@ -446,7 +492,13 @@ export function SessionTools({
   );
   if (!term && model) {
     const rank = (value: string) =>
-      value === model.current ? -1 : recent.includes(value) ? recent.indexOf(value) : recent.length;
+      value === model.current
+        ? -2
+        : favorites.includes(value)
+          ? -1
+          : recent.includes(value)
+            ? recent.indexOf(value)
+            : recent.length;
     matchingModels.sort((a, b) => rank(a.value) - rank(b.value));
   }
 
@@ -607,6 +659,11 @@ export function SessionTools({
           </button>
         )}
       </div>
+      {!panel && blocked && (
+        <p role="alert" className="selector-error">
+          Pinned model unavailable or unconfirmed. Review model settings before sending.
+        </p>
+      )}
       {!panel && (error || loadError) && (
         <p className="selector-error" role="alert">
           {loadError || error}
@@ -648,6 +705,16 @@ export function SessionTools({
                   <span aria-hidden="true">›</span>
                 </button>
               )}
+              {model && (
+                <p className="selector-note" style={{ overflowWrap: "anywhere" }}>
+                  {controls?.modelEffortState === "runtime"
+                    ? "Runtime setting"
+                    : controls?.modelEffortState === "next-turn"
+                      ? "Next turn"
+                      : "Session setting"}{" "}
+                  · {model.current} · {effort?.current ?? "effort unknown"}. Served model unknown.
+                </p>
+              )}
               {effort ? (
                 <LiquidEffort
                   key={model?.current}
@@ -664,6 +731,68 @@ export function SessionTools({
               )}
               {controls?.modelEffortState === "unconfirmed" && (
                 <p className="selector-note">The runtime has not confirmed this configuration.</p>
+              )}
+              {(model || preferred) && (
+                <>
+                  <label className="selector-note">
+                    On this device for this session{" "}
+                    <select
+                      aria-label="Model preference"
+                      disabled={!!saving}
+                      value={policy}
+                      onChange={(event) =>
+                        saveChoices(
+                          preferenceKey,
+                          model && event.target.value !== "follow"
+                            ? [event.target.value, model.current]
+                            : [],
+                        )
+                      }
+                    >
+                      <option value="follow">Follow harness</option>
+                      <option value="remember" disabled={!model}>
+                        Remember selection
+                      </option>
+                      <option value="pin" disabled={!model || !controls?.configurationRevision}>
+                        Pin model
+                      </option>
+                    </select>
+                  </label>
+                  {preferred && (
+                    <p className="selector-note" style={{ overflowWrap: "anywhere" }}>
+                      {policy === "pin" ? "Pinned for manual sends" : "Remembered"} · {preferred}
+                      {drift ? ". Selection changed or unavailable. Review before applying." : ""}
+                    </p>
+                  )}
+                  {drift && preferred && model?.choices.some((c) => c.value === preferred) && (
+                    <button
+                      type="button"
+                      className="quiet-action"
+                      disabled={unavailable}
+                      onClick={() => void update({ kind: "model", value: preferred })}
+                    >
+                      Apply saved model
+                    </button>
+                  )}
+                  {model && (
+                    <button
+                      type="button"
+                      className="quiet-action"
+                      aria-pressed={favorites.includes(model.current)}
+                      disabled={!!saving}
+                      onClick={() =>
+                        saveChoices(
+                          favoritesKey,
+                          favorites.includes(model.current)
+                            ? favorites.filter((value) => value !== model.current)
+                            : [model.current, ...favorites].slice(0, 5),
+                        )
+                      }
+                    >
+                      Favorite current model
+                    </button>
+                  )}
+                </>
               )}
               {controls?.modelEffortState === "next-turn" && !notice && (
                 <p className="selector-note">Applies to the next prompt.</p>
@@ -690,7 +819,9 @@ export function SessionTools({
                   }}
                 />
               </label>
-              <CatalogNotice key={sessionId} sessionId={sessionId} model={model} term={term} />
+              {runtimeId !== "codex" && (
+                <CatalogNotice key={sessionId} sessionId={sessionId} model={model} term={term} />
+              )}
               {matchingModels.length ? (
                 <ul className="selector-rows" aria-label="Available models">
                   {matchingModels.slice(0, limit).map(({ value, label }) => (
@@ -707,6 +838,8 @@ export function SessionTools({
                       >
                         <span>
                           <strong>{label}</strong>
+                          {duplicates.has(label) && <small>{value}</small>}
+                          {favorites.includes(value) && <small>Favorite</small>}
                           {!term && value !== model?.current && recent.includes(value) && (
                             <small>Recent</small>
                           )}

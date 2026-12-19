@@ -112,7 +112,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   ] as const;
 
   let antigravityUsage: ReturnType<typeof createAntigravityUsageReader> | undefined;
-  let catalog: ReturnType<typeof createAccountCatalog> | undefined;
+  const catalogs = new Map<string, ReturnType<typeof createAccountCatalog>>();
   let openCodeActivity: ReturnType<typeof createOpenCodeActivityReader> | undefined;
   const adapters = new Map<string, RuntimeAdapter>();
   const summaries = definitions.map(
@@ -128,7 +128,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         openCodeActivity = createOpenCodeActivityReader(launch, childEnv);
       if (id === "antigravity" && supportsAntigravityUsage(version))
         antigravityUsage = createAntigravityUsageReader(launch, childEnv);
-      if (id === "antigravity") catalog = createAccountCatalog(launch, childEnv);
+      if (id !== "codex") catalogs.set(id, createAccountCatalog(launch, childEnv, id));
       adapters.set(
         id,
         id === "codex"
@@ -179,7 +179,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       };
     },
     async readModelCatalog(runtimeId) {
-      return runtimeId === "antigravity" && catalog ? catalog.read() : null;
+      return catalogs.get(runtimeId)?.read() ?? null;
     },
     async readAccountUsage(runtimeId, refresh) {
       if (runtimeId === "antigravity") return antigravityUsage?.read(refresh);
@@ -311,7 +311,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
       await Promise.all([
         openCodeActivity?.close(),
         antigravityUsage?.close(),
-        catalog?.close(),
+        ...Array.from(catalogs.values(), (catalog) => catalog.close()),
         ...[...sessions].map((session) => session.close()),
         ...[...adapters.values()].map((adapter) => adapter.close?.()),
       ]);

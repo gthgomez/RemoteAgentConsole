@@ -489,6 +489,8 @@ function codexSession(
   const preferredEfforts = new Map<string, string>();
   let overrides: { model?: string; effort?: string | null } = {};
   let catalog: Promise<CodexModelCatalog> | undefined;
+  let refreshCatalogAt = 0;
+  let retryCatalogAt = 0;
   let requestedCollaboration: string | undefined;
   let confirmedCollaboration = result.collaborationMode?.mode;
   let collaborationRevision = 0;
@@ -521,10 +523,21 @@ function codexSession(
           );
         })
         .catch(() => []);
-    catalog ??= listModels(rpc).catch((error) => {
-      catalog = undefined;
-      throw error;
-    });
+    if (!catalog || Date.now() >= refreshCatalogAt) {
+      if (Date.now() < retryCatalogAt)
+        throw new Error("Model discovery is temporarily unavailable");
+      refreshCatalogAt = Number.POSITIVE_INFINITY;
+      catalog = listModels(rpc)
+        .then((result) => {
+          refreshCatalogAt = Date.now() + 300_000;
+          return result;
+        })
+        .catch((error) => {
+          catalog = undefined;
+          retryCatalogAt = Date.now() + 15_000;
+          throw error;
+        });
+    }
     collaborationCatalog ??= rpc
       .request<{ data: { mode?: string | null; name: string }[] }>("collaborationMode/list", {})
       .then(({ data }) =>
@@ -705,6 +718,7 @@ function codexSession(
       }
     }
     if (message.method === "thread/settings/updated") {
+      if (Number.isFinite(refreshCatalogAt)) refreshCatalogAt = 0;
       const settings = (
         message.params as {
           threadSettings?: {

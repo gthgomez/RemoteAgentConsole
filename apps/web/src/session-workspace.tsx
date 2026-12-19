@@ -53,7 +53,12 @@ import {
   updateCachedDraft,
   updateCachedScroll,
 } from "./session-store";
-import { type ObservedExecutionMode, type ObservedModel, SessionTools } from "./session-tools";
+import {
+  type ObservedExecutionMode,
+  type ObservedModel,
+  recentModels,
+  SessionTools,
+} from "./session-tools";
 import {
   applyEventsBatch,
   type Conversation,
@@ -187,6 +192,7 @@ export function SessionWorkspace({
   }>({});
   const settingPending = useRef(false);
   const [configurationPending, setConfigurationPending] = useState(false);
+  const [pinBlocked, setPinBlocked] = useState(() => recentModels(`rac-choice:${id}`)[0] === "pin");
   const [configurationRefreshKey, setConfigurationRefreshKey] = useState(0);
   const onConfigurationPending = useCallback((pending: boolean) => {
     settingPending.current = pending;
@@ -645,6 +651,7 @@ export function SessionWorkspace({
     session &&
       reachable &&
       !configurationPending &&
+      !pinBlocked &&
       !activeTurn &&
       !stopped &&
       (!cloud ||
@@ -2004,6 +2011,7 @@ export function SessionWorkspace({
                 onMode={setObservedMode}
                 onModel={setSelectedModel}
                 onPending={onConfigurationPending}
+                onPinBlocked={setPinBlocked}
                 onConfigurationRevision={onConfigurationRevision}
                 refreshKey={configurationRefreshKey}
                 onCommand={(command) => {

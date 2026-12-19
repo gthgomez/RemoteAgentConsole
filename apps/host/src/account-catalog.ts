@@ -33,7 +33,40 @@ export function parseAccountModels(output: string) {
   });
 }
 
-export function createAccountCatalog(launch: Launch, env: NodeJS.ProcessEnv) {
+type CatalogRuntime = "antigravity" | "command-code" | "opencode";
+export function parseNativeModels(id: CatalogRuntime, output: string) {
+  if (id === "antigravity") return parseAccountModels(output);
+  const rows = output.replace(/\r\n/g, "\n").trim().split("\n");
+  const ids = new Set<string>();
+  if (id === "opencode") {
+    for (const line of rows) {
+      if (!/^[\w.-]+\/[\w.:~/-]+$/.test(line) || ids.has(line))
+        throw new Error("Invalid provider model ID");
+      ids.add(line);
+    }
+  } else {
+    const count = /^Available models\s+·\s+(\d+) models?$/.exec(rows.shift() ?? "")?.[1];
+    const end = rows.findIndex((line) => line.startsWith("Pass the full id"));
+    if (!count || end < 0) throw new Error("Unrecognized model listing");
+    for (const line of rows.slice(0, end)) {
+      if (!line || /^[A-Z][a-zA-Z0-9 ]*$/.test(line) || line === "xAI") continue;
+      const value = /^([a-z0-9][\w.:~/-]*)\s+\S/.exec(line)?.[1];
+      if (!value || ids.has(value)) throw new Error("Invalid model ID");
+      ids.add(value);
+    }
+    if (ids.size !== Number(count)) throw new Error("Incomplete model listing");
+  }
+  return modelCatalogSchema.parse({
+    source: id === "command-code" ? "Command Code --list-models" : "OpenCode models",
+    observedAt: new Date().toISOString(),
+    choices: [...ids].map((value) => ({ value, label: value })),
+  });
+}
+export function createAccountCatalog(
+  launch: Launch,
+  env: NodeJS.ProcessEnv,
+  id: CatalogRuntime = "antigravity",
+) {
   const controller = new AbortController();
   let pending: Promise<ModelCatalog | null> | undefined;
   let retryAt = 0;
@@ -47,8 +80,8 @@ export function createAccountCatalog(launch: Launch, env: NodeJS.ProcessEnv) {
       if (pending) return pending;
       if (controller.signal.aborted || Date.now() < retryAt) return Promise.resolve(null);
       // The CLI does not supply a stable account key. Never retain a successful catalog.
-      const run = (argument: string) =>
-        exec(launch.command, [...launch.args, argument], {
+      const run = (...args: string[]) =>
+        exec(launch.command, [...launch.args, ...args], {
           env,
           shell: false,
           windowsHide: true,
@@ -59,13 +92,28 @@ export function createAccountCatalog(launch: Launch, env: NodeJS.ProcessEnv) {
         });
       pending = run("--help")
         .then(({ stdout, stderr }) => {
+          const help = `${stdout}\n${stderr}`;
+          if (id === "opencode") {
+            if (!/^\s+models\s+List all available models\s*$/m.test(help))
+              throw Error("Unsupported model listing");
+            return run("models", "--help").then((result) => {
+              if (!/^\s+--standalone\s+/m.test(result.stdout + result.stderr))
+                throw Error("Standalone mode unavailable");
+              return run("models", "--standalone");
+            });
+          }
+          if (id === "command-code") {
+            if (!/^\s+--list-models\s+List the models available for use\s*$/m.test(help))
+              throw Error("Unsupported model listing");
+            return run("--list-models");
+          }
           if (!advertisesModels(stdout) && !advertisesModels(stderr)) {
             throw new Error("Model listing unsupported");
           }
           return run("models");
         })
         .then(({ stdout }) => {
-          const result = parseAccountModels(stdout);
+          const result = parseNativeModels(id, stdout);
           failures = 0;
           return result;
         })
