@@ -1109,6 +1109,13 @@ describe("host API", () => {
     expect(retry.json()).toEqual(good.json());
     expect(calls.permissions).toHaveLength(1);
     callbacks.get(id)?.({
+      eventType: "permission.resolved",
+      payload: { permissionId: "permission-1", optionId: "deny" },
+    });
+    expect(store.events.get(id)?.filter((e) => e.eventType === "permission.resolved")).toHaveLength(
+      1,
+    );
+    callbacks.get(id)?.({
       eventType: "permission.requested",
       payload: {
         turnId,

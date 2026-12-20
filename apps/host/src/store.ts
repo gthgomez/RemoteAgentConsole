@@ -43,6 +43,7 @@ export interface StoredPermission {
   turnId: string;
   options: readonly { optionId: string }[];
   resolved: boolean;
+  outcomeRecorded?: boolean;
 }
 
 export interface IdempotencyResult {

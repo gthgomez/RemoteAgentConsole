@@ -522,6 +522,7 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       const approval = store.permissions.get(event.payload.permissionId);
       if (
         !approval ||
+        approval.outcomeRecorded ||
         approval.sessionId !== sessionId ||
         approval.turnId !== stored.summary.activeTurnId
       )
@@ -550,7 +551,10 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       event.eventType === "permission.expired"
     ) {
       const permission = store.permissions.get(event.payload.permissionId);
-      if (permission) permission.resolved = true;
+      if (permission) {
+        permission.resolved = true;
+        permission.outcomeRecorded = true;
+      }
       if (
         permission &&
         permission.turnId === stored.summary.activeTurnId &&

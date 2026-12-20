@@ -410,3 +410,30 @@ it("keeps Inherited effort aligned with native undefined effort and withholds un
     expect(req?.title).toContain("without a displayable command");
   });
 });
+
+it("ignores a replayed start and completion while waiting for the next turn", async () => {
+  const session = await start();
+  const receive = vi.fn();
+  session.subscribe(receive);
+  const complete = (id: string) =>
+    rpc.onEvent({
+      method: "turn/completed",
+      params: { threadId: "thread", turn: { id, status: "completed" } },
+    });
+  rpc.request.mockResolvedValueOnce({ turn: { id: "a" } });
+  await session.prompt("one");
+  complete("a");
+  let confirm!: () => void;
+  const pending = new Promise((resolve) => {
+    confirm = () => resolve({ turn: { id: "b" } });
+  });
+  rpc.request.mockReturnValueOnce(pending);
+  await session.prompt("two");
+  rpc.onEvent({ method: "turn/started", params: { threadId: "thread", turn: { id: "a" } } });
+  complete("a");
+  confirm();
+  await pending;
+  complete("b");
+  expect(receive.mock.calls.map(([event]) => event.turnId)).toEqual(["a", "b"]);
+  await session.close();
+});
