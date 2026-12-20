@@ -1,5 +1,11 @@
 # Status
 
+## Windows qualification
+
+Remote branch parsing runs separately from the real Git integration test.
+The latter has a 30-second fixture budget for repository setup and all three
+inspections. Production command deadlines are unchanged.
+
 ## Retry and cancellation behavior
 
 Local terminal events require the same running turn and session.

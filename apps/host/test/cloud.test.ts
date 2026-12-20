@@ -677,7 +677,7 @@ it("records an accepted fast follow-up as unconfirmed when its native status nev
   expect(remote.submit).toHaveBeenCalledOnce();
 });
 
-it("parses remote branches accurately and verifies real Git remote state independently of local branch checkout", async () => {
+it("parses the default remote branch independently of the current checkout", () => {
   const parsed = parseRemoteBranches(
     [
       "ref: refs/heads/main\tHEAD",
@@ -691,7 +691,11 @@ it("parses remote branches accurately and verifies real Git remote state indepen
   expect(parsed.branches.map((b) => b.name)).toEqual(["main", "feature/active", "zeta"]);
   expect(parsed.branches[0]).toMatchObject({ name: "main", isDefault: true });
   expect(parsed.branches[1]).toMatchObject({ name: "feature/active", isLocalCurrent: true });
+});
 
+// Nine Git setup commands and three independent inspections spawn many processes on Windows.
+// Bound the integration fixture separately from the production per-command deadlines.
+it("verifies remote state against real Git independently of the checkout", async () => {
   const root = await temp();
   const bareDir = join(root, "bare.git");
   const seedDir = join(root, "seed");
@@ -818,7 +822,7 @@ it("parses remote branches accurately and verifies real Git remote state indepen
     available: true,
     sync: { localOnlyBranch: true, remoteBranchMissing: true, remoteVerified: true },
   });
-});
+}, 30_000);
 
 it("serves enriched projects with opt-in, cloud readiness, atomic initialPrompt launch, and reconcile recovery", async () => {
   const remote = provider();
