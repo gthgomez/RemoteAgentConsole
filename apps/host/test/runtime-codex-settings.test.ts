@@ -410,3 +410,53 @@ it("keeps Inherited effort aligned with native undefined effort and withholds un
     expect(req?.title).toContain("without a displayable command");
   });
 });
+
+it("ignores a replayed start and completion while waiting for the next turn", async () => {
+  const session = await start();
+  const receive = vi.fn();
+  session.subscribe(receive);
+  const complete = (id: string) =>
+    rpc.onEvent({
+      method: "turn/completed",
+      params: { threadId: "thread", turn: { id, status: "completed" } },
+    });
+  rpc.request.mockResolvedValueOnce({ turn: { id: "a" } });
+  await session.prompt("one");
+  complete("a");
+  let confirm!: () => void;
+  const pending = new Promise((resolve) => {
+    confirm = () => resolve({ turn: { id: "b" } });
+  });
+  rpc.request.mockReturnValueOnce(pending);
+  await session.prompt("two");
+  rpc.onEvent({ method: "turn/started", params: { threadId: "thread", turn: { id: "a" } } });
+  complete("a");
+  confirm();
+  await pending;
+  complete("b");
+  expect(receive.mock.calls.map(([event]) => event.turnId)).toEqual(["a", "b"]);
+  await session.close();
+});
+
+it("retires the native ID when a start notification precedes RPC failure", async () => {
+  const session = await start();
+  const receive = vi.fn();
+  session.subscribe(receive);
+  const started = { method: "turn/started", params: { threadId: "thread", turn: { id: "a" } } };
+  rpc.request.mockImplementationOnce(async () => {
+    rpc.onEvent(started);
+    throw new Error("lost response");
+  });
+  await session.prompt("one");
+  expect(receive).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "turn.failed", turnId: "a" }),
+  );
+  rpc.request.mockImplementationOnce(async () => {
+    rpc.onEvent(started);
+    rpc.onEvent({ method: "turn/completed", params: started.params });
+    return { turn: { id: "b" } };
+  });
+  await session.prompt("two");
+  expect(receive).toHaveBeenCalledTimes(1);
+  await session.close();
+});

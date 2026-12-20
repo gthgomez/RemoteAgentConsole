@@ -1108,6 +1108,30 @@ describe("host API", () => {
     expect(retry.statusCode).toBe(200);
     expect(retry.json()).toEqual(good.json());
     expect(calls.permissions).toHaveLength(1);
+    callbacks.get(id)?.({
+      eventType: "permission.resolved",
+      payload: { permissionId: "permission-1", optionId: "deny" },
+    });
+    expect(store.events.get(id)?.filter((e) => e.eventType === "permission.resolved")).toHaveLength(
+      1,
+    );
+    callbacks.get(id)?.({
+      eventType: "permission.requested",
+      payload: {
+        turnId,
+        permissionId: "permission-1",
+        title: "Run?",
+        options: [{ optionId: "allow-once", name: "Allow once" }],
+      },
+    });
+    expect((await activity()).approvals).toBe(0);
+    const repeated = await app.inject({
+      method: "POST",
+      url: "/api/v1/permissions/permission-1/respond",
+      payload: { requestId: "answer-laptop", optionId: "allow-once" },
+    });
+    expect(repeated.statusCode).toBe(404);
+    expect(calls.permissions).toHaveLength(1);
     const canceled = await app.inject({
       method: "POST",
       url: `/api/v1/sessions/${id}/cancel`,
@@ -1143,6 +1167,9 @@ describe("host API", () => {
       eventType: "session.error",
       payload: { message: "ACP process exited unexpectedly" },
     });
+    emitRuntimeEvent({ eventType: "turn.completed", payload: { turnId } });
+    expect(store.turns.get(turnId)?.status).toBe("failed");
+    expect(store.events.get(sessionId)?.some((e) => e.eventType === "turn.completed")).toBe(false);
 
     const detail = await app.inject({ method: "GET", url: `/api/v1/sessions/${sessionId}` });
     expect(detail.json().session).toMatchObject({ status: "failed", activeTurnId: null });

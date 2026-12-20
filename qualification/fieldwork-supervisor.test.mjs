@@ -598,7 +598,9 @@ test("an exited Windows launcher is complete while its detached child retains in
     const owned = realpathSync(workspace);
     assert.equal(owned, workspace);
     assert.equal(dirname(owned), parent);
-    rmSync(owned, { recursive: true, maxRetries: 5, retryDelay: 50 });
+    // Windows can retain the child's working directory briefly after PID exit.
+    // Retry only cleanup, keeping the launcher and process exit deadlines intact.
+    rmSync(owned, { recursive: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

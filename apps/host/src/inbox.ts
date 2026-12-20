@@ -167,6 +167,8 @@ export class DeviceInbox {
         );
       return;
     }
+    // A user stop settles any pending decision, but does not need a failure alert.
+    if (event.eventType === "turn.failed" && event.payload.message === "Turn cancelled") return;
     if (
       event.eventType !== "permission.requested" &&
       event.eventType !== "turn.completed" &&

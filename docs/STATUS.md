@@ -1,5 +1,14 @@
 # Status
 
+## Retry and cancellation behavior
+
+Local terminal events require the same running turn and session.
+Repeated permission IDs cannot reopen a settled approval. Explicit
+turn cancellation expires outstanding requests without a failure push.
+The recorded cancellation stays in conversation history.
+The native bridge discards delayed completions from settled turns and
+records only the first approval outcome, even during response delivery.
+
 ## Result receipts
 
 Session details separates a recorded turn ending from agent claims, review

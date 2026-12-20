@@ -613,6 +613,7 @@ function codexSession(
   const seenRequests = new Set<string | number>();
   let active = false;
   let activeId: string | undefined;
+  const settledTurns = new Set(thread.turns?.map((turn) => turn.id));
   let compactedTurn: string | undefined;
   let starting: Promise<unknown> | undefined;
   let lost = false;
@@ -779,6 +780,7 @@ function codexSession(
     }
     const turnId = update.turnId ?? update.turn?.id;
     if (!turnId || (activeId ? activeId !== turnId : message.method !== "turn/started")) return;
+    if (settledTurns.has(turnId)) return;
     activeId = turnId;
     if (message.method === "item/agentMessage/delta" && typeof update.delta === "string") {
       emit({
@@ -793,6 +795,7 @@ function codexSession(
       if (tool) emit(tool);
     }
     if (message.method === "turn/completed") {
+      settledTurns.add(turnId);
       active = false;
       activeId = undefined;
       approvals.clear();
@@ -995,12 +998,14 @@ function codexSession(
         },
         () => {
           if (starting !== request || !active) return;
+          const turnId = activeId ?? randomUUID();
+          settledTurns.add(turnId);
           active = false;
           activeId = undefined;
           approvals.clear();
           emit({
             type: "turn.failed",
-            turnId: "codex-turn",
+            turnId,
             message: "Codex could not start this turn. Check its local authentication.",
           });
         },

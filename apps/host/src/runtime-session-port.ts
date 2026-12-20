@@ -103,10 +103,19 @@ export async function createRuntimeSessionPort(
         return { eventType: "session.error", payload: { message: event.message } };
     }
   };
+  const settledTurns = new Set<string>();
+  const forward = (event: AcpRuntimeEvent) => {
+    if ("turnId" in event && settledTurns.has(event.turnId)) return;
+    if (event.type === "turn.completed" || event.type === "turn.failed")
+      settledTurns.add(event.turnId);
+    if (event.type === "permission.resolved" && !permissionIds.has(event.permissionId)) return;
+    input.onEvent(toHostEvent(event));
+  };
   for (const event of runtimeSession.history ?? []) {
-    if (!input.retainHistory || event.type === "usage.updated") input.onEvent(toHostEvent(event));
+    if (!input.retainHistory || event.type === "usage.updated") forward(event);
+    else if ("turnId" in event) settledTurns.add(event.turnId);
   }
-  const unsubscribe = runtimeSession.subscribe((event) => input.onEvent(toHostEvent(event)));
+  const unsubscribe = runtimeSession.subscribe(forward);
 
   return {
     nativeSessionId: runtimeSession.id,
