@@ -437,3 +437,26 @@ it("ignores a replayed start and completion while waiting for the next turn", as
   expect(receive.mock.calls.map(([event]) => event.turnId)).toEqual(["a", "b"]);
   await session.close();
 });
+
+it("retires the native ID when a start notification precedes RPC failure", async () => {
+  const session = await start();
+  const receive = vi.fn();
+  session.subscribe(receive);
+  const started = { method: "turn/started", params: { threadId: "thread", turn: { id: "a" } } };
+  rpc.request.mockImplementationOnce(async () => {
+    rpc.onEvent(started);
+    throw new Error("lost response");
+  });
+  await session.prompt("one");
+  expect(receive).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "turn.failed", turnId: "a" }),
+  );
+  rpc.request.mockImplementationOnce(async () => {
+    rpc.onEvent(started);
+    rpc.onEvent({ method: "turn/completed", params: started.params });
+    return { turn: { id: "b" } };
+  });
+  await session.prompt("two");
+  expect(receive).toHaveBeenCalledTimes(1);
+  await session.close();
+});

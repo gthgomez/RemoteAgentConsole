@@ -998,12 +998,14 @@ function codexSession(
         },
         () => {
           if (starting !== request || !active) return;
+          const turnId = activeId ?? randomUUID();
+          settledTurns.add(turnId);
           active = false;
           activeId = undefined;
           approvals.clear();
           emit({
             type: "turn.failed",
-            turnId: randomUUID(),
+            turnId,
             message: "Codex could not start this turn. Check its local authentication.",
           });
         },
