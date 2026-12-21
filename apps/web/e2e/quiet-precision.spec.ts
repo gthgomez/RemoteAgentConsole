@@ -107,6 +107,7 @@ test("slot release skips local drafts and targets the exact idle revision", asyn
   await page.setViewportSize({ width: 320, height: 640 });
   await page.addInitScript(() => localStorage.setItem("rac-draft:old", "unsent"));
   const requests: unknown[] = [];
+  let starting = 1;
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/projects")) return route.fulfill({ json: { projects } });
@@ -121,7 +122,7 @@ test("slot release skips local drafts and targets the exact idle revision", asyn
           ],
           capacity: {
             connected: requests.length ? 2 : 3,
-            reserved: 1,
+            reserved: starting,
             running: 0,
             idle: requests.length ? 2 : 3,
             limit: 4,
@@ -144,9 +145,11 @@ test("slot release skips local drafts and targets the exact idle revision", asyn
     return route.fulfill({ status: 404 });
   });
   await page.goto("/");
-  await page.getByText(/4 of 4 local slots/).click();
+  await expect(page.getByText(/1 of 4 local slots.*3 idle/)).toBeVisible();
+  starting = 0;
+  await page.getByText(/0 of 4 local slots.*3 idle/).click({ timeout: 6500 });
   await page.getByRole("button", { name: /Disconnect oldest idle.*Second/ }).click();
-  const slots = page.getByText(/3 of 4 local slots/);
+  const slots = page.getByText(/0 of 4 local slots.*2 idle/);
   await expect(slots).toBeVisible();
   await expect(page.getByRole("button", { name: /Disconnect oldest idle/ })).toHaveCount(0);
   await slots.click();

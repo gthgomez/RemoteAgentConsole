@@ -1291,6 +1291,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         runtimeId: runtime.id,
         ...(localNativeId && { nativeSessionId: localNativeId }),
         ...(retained && { retainHistory: true }),
+        // Hold the startup slot through handoff, including an atomic initial prompt.
+        isActive: () => !opened || Boolean(stored.summary.activeTurnId),
         ...(codexExecution && { codexExecution }),
         onEvent(event) {
           if (attachmentTokens.get(stored) !== token) return;
@@ -1404,16 +1406,18 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       } else if (error instanceof RuntimeCapacityError) {
         const slots = error.occupancy;
         const action =
-          slots && slots.reason !== "ceiling"
-            ? "Wait for host resources to recover."
-            : "Disconnect an idle session or wait for a slot.";
+          slots?.reason === "connections"
+            ? "Connection limit reached. Reuse a connected session or disconnect an idle one."
+            : slots && slots.reason !== "ceiling"
+              ? "Wait for host resources to recover."
+              : "Wait for an active turn to finish or queue your work.";
         result = {
           fingerprint,
           statusCode: 503,
           body: emptyError(
             "runtime_capacity",
             slots
-              ? `${slots.connected} connected, ${slots.starting} starting. Limit ${slots.limit} of ${slots.ceiling}. ${action}`
+              ? `${slots.running} active, ${slots.connected} connected, ${slots.starting} starting. Limit ${slots.limit} of ${slots.ceiling}. ${action}`
               : action,
           ),
         };
@@ -1435,6 +1439,11 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     attachmentIds: string[],
     requestId: string,
   ) {
+    // Check after asynchronous control reads and before pinning files or recording a turn.
+    if (!stored.summary.cloud && stored.summary.runtimeId !== "fake") {
+      const slots = options.supervisor.capacity?.();
+      if (slots && slots.running + slots.reserved >= slots.limit) throw new RuntimeCapacityError();
+    }
     const sessionId = stored.summary.id;
     const turnId = makeId("turn");
     let pinnedAttachments: StoredAttachmentRecord[] = [];
@@ -1591,12 +1600,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         }
         if (
           !allowed() ||
-          createInFlight.size ||
           stored.runtimeSession !== runtime ||
           stored.summary.status !== "idle" ||
           stored.summary.activeTurnId
         )
           return { reason: "Session or project changed. Check before starting." };
+        if (createInFlight.size) return { reason: "Waiting for local starts.", retry: true };
         const { turnId, pinnedAttachments } = beginPrompt(
           stored,
           input.objective,
@@ -1621,6 +1630,8 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
           });
         return { sessionId, turnId };
       } catch (error) {
+        if (error instanceof RuntimeCapacityError)
+          return { reason: "Waiting for local capacity.", retry: true };
         if (error instanceof AttachmentVaultError)
           return { reason: "Check the attachments and queue again." };
         throw error;
@@ -1759,7 +1770,6 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         capacity: capacitySchema.parse({
           ...slots,
           ...(request.headers["x-rac-missions"] === "1" && { queued: missions.queued() }),
-          running: attached.filter((s) => s.summary.status === "running").length,
           idle: attached.filter((s) => s.summary.status === "idle").length,
           releasable: eligibleIdle().map((s) => ({
             sessionId: s.summary.id,
@@ -2694,6 +2704,15 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
       try {
         started = beginPrompt(stored, parsed.data.text, attachmentIds, parsed.data.requestId);
       } catch (error) {
+        if (error instanceof RuntimeCapacityError)
+          return reply
+            .code(503)
+            .send(
+              emptyError(
+                "runtime_capacity",
+                "No active slot available. Wait or queue this prompt.",
+              ),
+            );
         if (error instanceof AttachmentVaultError)
           return reply.code(error.statusCode).send(emptyError(error.code, error.message));
         throw error;

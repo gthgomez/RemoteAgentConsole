@@ -36,7 +36,7 @@ function fixture(filename = ":memory:") {
     string,
     Parameters<RuntimeSupervisorPort["createSession"]>[0]["onEvent"]
   >();
-  const slots = { limit: 4, connected: 0, ceiling: 4, reserved: 0, reason: "ceiling" };
+  const slots = { limit: 4, running: 0, connected: 0, ceiling: 4, reserved: 0, reason: "ceiling" };
   const supervisor: RuntimeSupervisorPort = {
     runtimes: () => [
       {
@@ -79,7 +79,7 @@ function fixture(filename = ":memory:") {
       url: `/api/v1/missions/${row.input.id}`,
       payload: { action, revision: row.revision },
     });
-  return { app, store, slots, prompt, callbacks, enqueue, list, action };
+  return { app, store, supervisor, slots, prompt, callbacks, enqueue, list, action };
 }
 describe("mission admission", () => {
   beforeEach(() => {
@@ -140,7 +140,7 @@ describe("mission admission", () => {
     const filename = join(dir, "state.db");
     let f = fixture(filename);
     try {
-      f.slots.connected = 4;
+      f.slots.running = 4;
       const request = input();
       expect((await f.enqueue(request)).statusCode).toBe(201);
       expect((await f.enqueue(request)).statusCode).toBe(200);
@@ -270,6 +270,67 @@ describe("mission admission", () => {
       await f.app.close();
     }
   });
+  it("keeps a follow-up queued if another project starts during the settings read", async () => {
+    const f = fixture();
+    let release!: () => void;
+    const pause = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const open = (projectId: string) =>
+      f.app
+        .inject({
+          method: "POST",
+          url: "/api/v1/sessions",
+          payload: { projectId, runtimeId: "test", requestId: projectId },
+        })
+        .then((response) => response);
+    try {
+      const id = (await open("one")).json().session.id;
+      const controls = await f.app.inject({
+        url: `/api/v1/sessions/${id}/controls`,
+        headers: { [sessionConfigurationHeader]: "1" },
+      });
+      const runtime = f.store.sessions.get(id)?.runtimeSession;
+      if (!runtime) throw Error();
+      let entered!: () => void;
+      const creating = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const create = f.supervisor.createSession;
+      f.supervisor.createSession = async (request) => {
+        entered();
+        await pause;
+        return create(request);
+      };
+      let other: ReturnType<typeof open> | undefined;
+      runtime.getControls = async () => {
+        other ??= open("two");
+        await creating;
+        return { commands: [] };
+      };
+      await f.enqueue(
+        input({
+          followUp: {
+            sessionId: id,
+            configurationRevision: controls.json().configurationRevision,
+            attachmentIds: [],
+          },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(4000);
+      await creating;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await f.list()).toMatchObject([{ status: "queued" }]);
+      expect(f.prompt).not.toHaveBeenCalled();
+      release();
+      expect((await other)?.statusCode).toBe(201);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(f.prompt).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      await f.app.close();
+    }
+  });
   it("guards ordered follow-ups through reconnects and a changed configuration", async () => {
     const f = fixture();
     try {
@@ -300,6 +361,11 @@ describe("mission admission", () => {
       expect(f.prompt).toHaveBeenCalledOnce();
       f.callbacks.get(id)?.({ eventType: "turn.completed", payload: { turnId: activeTurnId } });
       await f.enqueue(request);
+      f.slots.connected = 6;
+      f.slots.running = 4;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(f.prompt).toHaveBeenCalledOnce();
+      f.slots.running = 3;
       await vi.advanceTimersByTimeAsync(4000);
       const [accepted] = await f.list();
       if (!accepted?.turnId) throw Error("Missing follow-up");
