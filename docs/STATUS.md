@@ -1,5 +1,21 @@
 # Status
 
+## Paired device settings candidate (20 December 2026)
+
+The local candidate adds authenticated paired-device listing and selective
+revocation to Settings using the existing host routes. It shows status,
+last-seen and paired times, and the full stable device ID so devices with the
+same display name remain distinguishable. The browser fixture revoked only
+the selected disposable device and showed the updated state after refresh.
+
+On Windows, the SDK and web typechecks, `pnpm verify` (including 145 host
+tests), `pnpm build`, pairing browser tests (3/3), and fake-ACP host/workflow
+browser tests (10/10) passed. The latter suite first timed out waiting for its
+fixture web server before any test ran; one bounded retry passed. A separate
+source review found and then cleared the duplicate-name ambiguity. These
+checks do not identify the installed host or mobile build. No physical phone
+was attached for qualification, and real runtime operation remains open.
+
 ## Windows qualification
 
 Remote branch parsing runs separately from the real Git integration test.
