@@ -1600,12 +1600,12 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         }
         if (
           !allowed() ||
-          createInFlight.size ||
           stored.runtimeSession !== runtime ||
           stored.summary.status !== "idle" ||
           stored.summary.activeTurnId
         )
           return { reason: "Session or project changed. Check before starting." };
+        if (createInFlight.size) return { reason: "Waiting for local starts.", retry: true };
         const { turnId, pinnedAttachments } = beginPrompt(
           stored,
           input.objective,
