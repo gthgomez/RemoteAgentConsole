@@ -1,5 +1,6 @@
 import type {
   DiscoverProjectsResponse,
+  PairedDeviceSummary,
   ProjectRegistryResponse,
   RuntimeSummary,
 } from "@remote-agent-console/client-sdk";
@@ -456,6 +457,104 @@ function AgentsSettingsPanel() {
   );
 }
 
+function DevicesSettingsPanel() {
+  const [devices, setDevices] = useState<PairedDeviceSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState("");
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setDevices(await client.getDevices());
+      setError("");
+    } catch (reason) {
+      setDevices([]);
+      setError(errorMessage(reason, "Could not load paired devices."));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function revoke(device: PairedDeviceSummary) {
+    if (!window.confirm(`Revoke access for ${device.displayName}?`)) return;
+    setBusyId(device.id);
+    setStatus("");
+    setError("");
+    try {
+      await client.revokeDevice(device.id);
+      await load();
+      setStatus(`Access revoked for ${device.displayName}.`);
+    } catch (reason) {
+      setError(errorMessage(reason, "Could not revoke device access."));
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  return (
+    <div className="qp-settings-section">
+      <p className="field-help">
+        Paired devices can access this host until revoked. Revocation disconnects that device.
+      </p>
+      <button type="button" className="quiet-action" disabled={loading} onClick={() => void load()}>
+        Refresh devices
+      </button>
+      {loading && <p role="status">Loading devices…</p>}
+      {error && (
+        <p role="alert" className="selector-error">
+          {error}
+        </p>
+      )}
+      {status && (
+        <p role="status" className="selector-note">
+          {status}
+        </p>
+      )}
+      {!loading && !error && devices.length === 0 && <p>No paired devices.</p>}
+      {!loading && !error && devices.length > 0 && (
+        <ul className="qp-registry-list">
+          {devices.map((device) => (
+            <li key={device.id} className="qp-registry-item">
+              <div>
+                <strong>{device.displayName}</strong>
+                <span className="qp-muted">
+                  {" · "}
+                  {device.revokedAt === null ? "Active" : "Revoked"}
+                  {" · Last seen: "}
+                  {device.lastSeenAt === null
+                    ? "Never"
+                    : formatDate.format(new Date(device.lastSeenAt))}
+                  {" · Paired: "}
+                  {formatDate.format(new Date(device.createdAt))}
+                  {" · ID: "}
+                  <code>{device.id}</code>
+                </span>
+              </div>
+              {device.revokedAt === null && (
+                <button
+                  type="button"
+                  className="quiet-action"
+                  disabled={busyId !== ""}
+                  onClick={() => void revoke(device)}
+                  aria-label={`Revoke access for ${device.displayName}, device ID ${device.id}`}
+                >
+                  {busyId === device.id ? "Revoking…" : "Revoke access"}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function WorkspaceSettings({
   theme,
   settings,
@@ -468,6 +567,7 @@ export function WorkspaceSettings({
   onClose(): void;
 }) {
   const [cloudOpen, setCloudOpen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
   return (
     <WorkspaceSheet title="Settings" className="qp-sheet" onClose={onClose}>
       <div
@@ -494,6 +594,10 @@ export function WorkspaceSettings({
           <details>
             <summary>Agents &amp; connections</summary>
             <AgentsSettingsPanel />
+          </details>
+          <details onToggle={(event) => setDevicesOpen(event.currentTarget.open)}>
+            <summary>Paired devices</summary>
+            {devicesOpen && <DevicesSettingsPanel />}
           </details>
           <details>
             <summary>Updates</summary>

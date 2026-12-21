@@ -10,6 +10,8 @@ function authRequired() {
 function requirePairingApi(page: import("@playwright/test").Page, invalidPairing = false) {
   const protectedRequests: string[] = [];
   let credentialAccepted = true;
+  let tabletRevoked = false;
+  const pairedAt = Date.parse("2026-12-20T12:00:00Z");
   return {
     protectedRequests,
     rejectCredential: () => {
@@ -56,12 +58,72 @@ function requirePairingApi(page: import("@playwright/test").Page, invalidPairing
         await route.fulfill({ json: { runtimes: [] } });
       } else if (url.pathname === "/api/v1/sessions") {
         await route.fulfill({ json: { sessions: [] } });
+      } else if (url.pathname === "/api/v1/devices" && request.method() === "GET") {
+        await route.fulfill({
+          json: {
+            devices: [
+              {
+                id: "device-1",
+                displayName: "Android phone",
+                createdAt: pairedAt,
+                lastSeenAt: pairedAt,
+                revokedAt: null,
+              },
+              {
+                id: "device-2",
+                displayName: "Disposable tablet",
+                createdAt: pairedAt,
+                lastSeenAt: null,
+                revokedAt: tabletRevoked ? pairedAt + 1000 : null,
+              },
+            ],
+          },
+        });
+      } else if (url.pathname === "/api/v1/devices/device-2" && request.method() === "DELETE") {
+        tabletRevoked = true;
+        await route.fulfill({ status: 204, body: "" });
       } else {
         await route.fulfill({ json: { accepted: true } });
       }
     }),
   };
 }
+
+test("shows paired status and revokes only the chosen disposable device", async ({ page }) => {
+  const { protectedRequests } = requirePairingApi(page);
+  await page.goto("/");
+  await page.getByLabel("Pairing code").fill("QWER-TY23");
+  await page.getByLabel("Device name").fill("Android phone");
+  await page.getByRole("button", { name: "Pair device" }).click();
+  await expect(page.getByRole("heading", { name: "Your sessions" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByText("Paired devices", { exact: true }).click();
+  await expect(page.getByText("Disposable tablet")).toBeVisible();
+  await expect(page.getByText("Android phone")).toBeVisible();
+  await expect(page.getByText("device-2", { exact: true })).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page
+    .getByRole("button", { name: "Revoke access for Disposable tablet, device ID device-2" })
+    .click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Access revoked for Disposable tablet." }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Revoke access for Disposable tablet, device ID device-2" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Revoke access for Android phone, device ID device-1" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Refresh devices" }).click();
+  await expect(page.getByText("Disposable tablet")).toBeVisible();
+  expect(
+    protectedRequests.some((request) => request.startsWith("DELETE /api/v1/devices/device-2 ")),
+  ).toBe(true);
+  expect(
+    protectedRequests.some((request) => request.startsWith("DELETE /api/v1/devices/device-1 ")),
+  ).toBe(false);
+});
 
 async function readStoredCredential(page: import("@playwright/test").Page) {
   return page.evaluate(

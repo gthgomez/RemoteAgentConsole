@@ -137,6 +137,14 @@ export interface DeviceCredentialStore {
   clearIfMatches(credential: string): Promise<boolean>;
 }
 
+export interface PairedDeviceSummary {
+  id: string;
+  displayName: string;
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+}
+
 export interface HostClientOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
@@ -592,6 +600,36 @@ export class HostClient {
     }
     await this.credentialStore.set(credential);
     return { id: device.id, displayName: device.displayName };
+  }
+
+  async getDevices(): Promise<PairedDeviceSummary[]> {
+    const value = await this.request<{ devices?: unknown }>("/api/v1/devices");
+    if (
+      !Array.isArray(value.devices) ||
+      !value.devices.every(
+        (device): device is PairedDeviceSummary =>
+          device !== null &&
+          typeof device === "object" &&
+          typeof device.id === "string" &&
+          device.id.length > 0 &&
+          typeof device.displayName === "string" &&
+          typeof device.createdAt === "number" &&
+          Number.isFinite(device.createdAt) &&
+          (device.lastSeenAt === null ||
+            (typeof device.lastSeenAt === "number" && Number.isFinite(device.lastSeenAt))) &&
+          (device.revokedAt === null ||
+            (typeof device.revokedAt === "number" && Number.isFinite(device.revokedAt))),
+      )
+    ) {
+      throw new HostApiError("The host returned an invalid device list", 502, "invalid_response");
+    }
+    return value.devices;
+  }
+
+  async revokeDevice(deviceId: string): Promise<void> {
+    await this.request<void>(`/api/v1/devices/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+    });
   }
 
   subscribe(
