@@ -36,7 +36,7 @@ function fixture(filename = ":memory:") {
     string,
     Parameters<RuntimeSupervisorPort["createSession"]>[0]["onEvent"]
   >();
-  const slots = { limit: 4, connected: 0, ceiling: 4, reserved: 0, reason: "ceiling" };
+  const slots = { limit: 4, running: 0, connected: 0, ceiling: 4, reserved: 0, reason: "ceiling" };
   const supervisor: RuntimeSupervisorPort = {
     runtimes: () => [
       {
@@ -140,7 +140,7 @@ describe("mission admission", () => {
     const filename = join(dir, "state.db");
     let f = fixture(filename);
     try {
-      f.slots.connected = 4;
+      f.slots.running = 4;
       const request = input();
       expect((await f.enqueue(request)).statusCode).toBe(201);
       expect((await f.enqueue(request)).statusCode).toBe(200);
@@ -300,6 +300,11 @@ describe("mission admission", () => {
       expect(f.prompt).toHaveBeenCalledOnce();
       f.callbacks.get(id)?.({ eventType: "turn.completed", payload: { turnId: activeTurnId } });
       await f.enqueue(request);
+      f.slots.connected = 6;
+      f.slots.running = 4;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(f.prompt).toHaveBeenCalledOnce();
+      f.slots.running = 3;
       await vi.advanceTimersByTimeAsync(4000);
       const [accepted] = await f.list();
       if (!accepted?.turnId) throw Error("Missing follow-up");

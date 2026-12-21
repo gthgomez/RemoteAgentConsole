@@ -61,7 +61,11 @@ async function makeRuntimeFixtures() {
   };
 }
 
-function createFakeAcpFactory(received: AcpRuntimeOptions[], cancelled: string[] = []) {
+function createFakeAcpFactory(
+  received: AcpRuntimeOptions[],
+  cancelled: string[] = [],
+  completions?: Array<() => void>,
+) {
   return (options: AcpRuntimeOptions): RuntimeAdapter => {
     received.push(options);
     return {
@@ -78,6 +82,10 @@ function createFakeAcpFactory(received: AcpRuntimeOptions[], cancelled: string[]
             return () => listeners.delete(listener);
           },
           async prompt(text) {
+            completions?.push(() => {
+              for (const listener of listeners)
+                listener({ type: "turn.completed", turnId: "adapter-generated" });
+            });
             for (const listener of listeners) {
               listener({ type: "message.delta", turnId: "adapter-generated", text });
               listener({
@@ -116,7 +124,70 @@ afterEach(async () => {
 });
 
 describe("general runtime supervisor", () => {
-  it("counts idle and approval-blocked connections and reserves the last slot once", async () => {
+  it("keeps idle sessions connected and admits exactly four concurrent prompts including approvals", async () => {
+    const executables = await makeRuntimeFixtures();
+    const project = { id: "repo", displayName: "Repo", path: tmpdir() };
+    const completions: Array<() => void> = [];
+    let free = 2800;
+    const supervisor = createRuntimeSupervisor({
+      projects: [project],
+      env: { PATH: "", RAC_OPENCODE_EXECUTABLE: executables.openCode },
+      freeMemory: () => free * 1024 ** 2,
+      adapterFactory: createFakeAcpFactory([], [], completions),
+    });
+    const app = createHostApp({ machineId: "test", projects: [project], supervisor });
+    const open = (requestId: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId, runtimeId: "opencode", projectId: project.id },
+      });
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 4; i++) ids.push((await open(`open-${i}`)).json().session.id);
+      expect(supervisor.capacity?.()).toMatchObject({ running: 0, reason: "connection_memory" });
+      expect((await open("pressure")).statusCode).toBe(503);
+      free = 8000;
+      ids.push((await open("extra")).json().session.id);
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 0 });
+      const replies = await Promise.all(
+        ids.map((id) =>
+          app.inject({
+            method: "POST",
+            url: `/api/v1/sessions/${id}/prompts`,
+            payload: { requestId: `run-${id}`, text: "work" },
+          }),
+        ),
+      );
+      expect(replies.map((r) => r.statusCode).sort()).toEqual([202, 202, 202, 202, 503]);
+      expect(replies.find((r) => r.statusCode === 503)?.json().error.code).toBe("runtime_capacity");
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 4, reserved: 0 });
+      expect((await open("full")).statusCode).toBe(503);
+      expect(completions).toHaveLength(4);
+      completions[0]?.();
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 3 });
+      const retry = await app.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${ids[replies.findIndex((r) => r.statusCode === 503)]}/prompts`,
+        payload: { requestId: "retry", text: "work" },
+      });
+      expect(retry.statusCode).toBe(202);
+      expect(completions).toHaveLength(5);
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 4 });
+      for (const finish of completions.slice(1)) finish();
+      for (let i = 5; i < 12; i++) expect((await open(`idle-${i}`)).statusCode).toBe(201);
+      expect((await open("thirteen")).statusCode).toBe(503);
+      expect(supervisor.capacity?.()).toMatchObject({
+        connected: 12,
+        running: 0,
+        reason: "connections",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("conservatively reserves connections without a host activity signal", async () => {
     const executables = await makeRuntimeFixtures();
     const project = { id: "repo", displayName: "Repo", path: tmpdir() };
     let release = () => {};

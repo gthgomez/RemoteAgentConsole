@@ -164,6 +164,7 @@ describe("host API", () => {
       close,
     });
     supervisor.capacity = () => ({
+      running: [...store.sessions.values()].filter((s) => s.summary.activeTurnId).length,
       connected: 1,
       reserved: 1,
       limit: 4,

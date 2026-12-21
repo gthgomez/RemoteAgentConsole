@@ -1,4 +1,5 @@
 import { realpath } from "node:fs/promises";
+import { freemem } from "node:os";
 import { isAbsolute } from "node:path";
 import { type AcpRuntimeOptions, createAcpRuntimeAdapter } from "@remote-agent-console/acp-client";
 import type {
@@ -31,6 +32,7 @@ export interface RuntimeSupervisorOptions {
   adapterFactory?: HostAcpAdapterFactory;
   fakeSupervisor?: RuntimeSupervisorPort;
   includeFake?: boolean;
+  freeMemory?: () => number;
   verifyProjectIdentity?: boolean;
 }
 
@@ -38,6 +40,7 @@ export class RuntimeCapacityError extends Error {
   constructor(
     readonly occupancy?: {
       connected: number;
+      running: number;
       starting: number;
       limit: number;
       ceiling: number;
@@ -87,11 +90,31 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
     options.includeFake === false
       ? undefined
       : (options.fakeSupervisor ?? createFakeRuntimeSupervisor({ projects: options.projects }));
-  const sessions = new Set<RuntimeSessionPort & { close(): Promise<void> }>();
+  const sessions = new Map<RuntimeSessionPort & { close(): Promise<void> }, () => boolean>();
   const activeNative = new Map<string, Set<string>>();
   const nativeLists = new Map<string, Promise<NativeSessionSummary[]>>();
   let pendingStarts = 0;
   const capacity = runtimeCapacity(env);
+  function snapshot() {
+    let running = 0;
+    for (const active of sessions.values()) if (active()) running++;
+    const state = capacity.current(running + pendingStarts, pendingStarts);
+    // Idle children still cost memory. Only new connections need this headroom.
+    if (running + pendingStarts < state.limit && sessions.size + pendingStarts >= state.ceiling) {
+      if (sessions.size + pendingStarts >= 12) state.reason = "connections";
+      else {
+        const free = (options.freeMemory ?? freemem)() / 1024 ** 2;
+        if (!Number.isFinite(free) || free < 2560 + 512 * (pendingStarts + 1))
+          state.reason = "connection_memory";
+      }
+    }
+    return {
+      connected: sessions.size,
+      running,
+      reserved: pendingStarts,
+      ...state,
+    };
+  }
   const definitions = [
     {
       id: "command-code",
@@ -177,13 +200,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
   }
 
   return {
-    capacity() {
-      return {
-        connected: sessions.size,
-        reserved: pendingStarts,
-        ...capacity.current(sessions.size + pendingStarts, pendingStarts),
-      };
-    },
+    capacity: snapshot,
     async readModelCatalog(runtimeId) {
       return catalogs.get(runtimeId)?.read() ?? null;
     },
@@ -248,13 +265,15 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
 
       const adapter = adapters.get(input.runtimeId);
       if (!adapter) throw new Error("Runtime is not installed");
-      const { limit, ceiling, reason } = capacity.current(
-        sessions.size + pendingStarts,
-        pendingStarts,
-      );
-      if (sessions.size + pendingStarts >= limit) {
+      const { running, connected, limit, ceiling, reason } = snapshot();
+      if (
+        running + pendingStarts >= limit ||
+        reason === "connections" ||
+        reason === "connection_memory"
+      ) {
         throw new RuntimeCapacityError({
-          connected: sessions.size,
+          connected,
+          running,
           starting: pendingStarts,
           limit,
           ceiling,
@@ -302,7 +321,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
           },
         };
         session = owned;
-        sessions.add(owned);
+        sessions.set(owned, input.isActive ?? (() => true));
         return owned;
       } catch (error) {
         if (input.nativeSessionId) busy.delete(input.nativeSessionId);
@@ -318,7 +337,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
         openCodeActivity?.close(),
         antigravityUsage?.close(),
         ...Array.from(catalogs.values(), (catalog) => catalog.close()),
-        ...[...sessions].map((session) => session.close()),
+        ...[...sessions.keys()].map((session) => session.close()),
         ...[...adapters.values()].map((adapter) => adapter.close?.()),
       ]);
       sessions.clear();

@@ -159,8 +159,13 @@ account identity. Other runtimes continue to use session controls.
 New local sessions publish their first event after the runtime accepts the connection.
 A full supervisor returns a replayable 503 without adding a failed conversation or
 dispatching the initial prompt. Actual startup errors still appear in history. Retry
-with a new request ID after freeing a slot. Idle connections and pending starts count
-toward the default four slots. Device qualification and workload sizing remain open.
+with a new request ID after freeing a slot. The default four slots cover starts and active
+turns, including approval waits. Idle connections use no execution slots.
+Direct prompts and queued follow-ups share the limit. The legacy variable below
+sets the active ceiling. Separate safeguards cap connected plus starting local
+runtimes at 12 and require 2.5 GiB free plus 512 MiB per pending or proposed
+start when expanding beyond the ceiling. These are admission safeguards.
+Native workload sizing and physical device qualification remain open.
 
 For isolated host testing, set `RAC_MAX_OPEN_SESSIONS` to an integer from 1 through 12.
 `RAC_ADMISSION_MODE` defaults to `fixed`. Opt into `adaptive` to start with at most two
