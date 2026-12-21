@@ -8,6 +8,12 @@ last-seen and paired times, and the full stable device ID so devices with the
 same display name remain distinguishable. The browser fixture revoked only
 the selected disposable device and showed the updated state after refresh.
 
+Draft PR CI exposed a narrow-screen regression: the added Settings section
+pushed Updates out of the initial viewport. Paired devices now follows Updates.
+The focused 320px responsive check passed locally. Pairing fixture route
+registration is awaited before navigation after a local startup race; the
+pairing suite passed 3/3 after that repair.
+
 On Windows, the SDK and web typechecks, `pnpm verify` (including 145 host
 tests), `pnpm build`, pairing browser tests (3/3), and fake-ACP host/workflow
 browser tests (10/10) passed. The latter suite first timed out waiting for its

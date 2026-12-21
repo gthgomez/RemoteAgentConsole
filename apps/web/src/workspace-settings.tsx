@@ -595,13 +595,13 @@ export function WorkspaceSettings({
             <summary>Agents &amp; connections</summary>
             <AgentsSettingsPanel />
           </details>
-          <details onToggle={(event) => setDevicesOpen(event.currentTarget.open)}>
-            <summary>Paired devices</summary>
-            {devicesOpen && <DevicesSettingsPanel />}
-          </details>
           <details>
             <summary>Updates</summary>
             <UpdatesPanel />
+          </details>
+          <details onToggle={(event) => setDevicesOpen(event.currentTarget.open)}>
+            <summary>Paired devices</summary>
+            {devicesOpen && <DevicesSettingsPanel />}
           </details>
         </div>
       </div>

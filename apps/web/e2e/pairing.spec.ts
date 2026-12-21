@@ -90,7 +90,8 @@ function requirePairingApi(page: import("@playwright/test").Page, invalidPairing
 }
 
 test("shows paired status and revokes only the chosen disposable device", async ({ page }) => {
-  const { protectedRequests } = requirePairingApi(page);
+  const { protectedRequests, route } = requirePairingApi(page);
+  await route;
   await page.goto("/");
   await page.getByLabel("Pairing code").fill("QWER-TY23");
   await page.getByLabel("Device name").fill("Android phone");
@@ -151,7 +152,8 @@ async function readStoredCredential(page: import("@playwright/test").Page) {
 }
 
 test("pairs a device, stores its credential, and restores it after reload", async ({ page }) => {
-  const { protectedRequests, rejectCredential } = requirePairingApi(page);
+  const { protectedRequests, rejectCredential, route } = requirePairingApi(page);
+  await route;
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "Connect this device" })).toBeVisible();
@@ -177,7 +179,7 @@ test("pairs a device, stores its credential, and restores it after reload", asyn
 });
 
 test("shows an invalid pairing code without saving a credential", async ({ page }) => {
-  requirePairingApi(page, true);
+  await requirePairingApi(page, true).route;
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "Connect this device" })).toBeVisible();
