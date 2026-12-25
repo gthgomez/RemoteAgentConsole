@@ -305,6 +305,30 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
           },
         });
         if (failed) throw new Error("Runtime disconnected during startup");
+        if (
+          input.runtimeId === "antigravity" &&
+          !input.nativeSessionId &&
+          session.getControls &&
+          session.setControl
+        ) {
+          const controls = await session.getControls();
+          const mode = controls.mode;
+          if (
+            mode &&
+            mode.current !== "auto" &&
+            mode.choices.some((choice) => choice.value === "auto")
+          ) {
+            const updated = await session.setControl({
+              kind: "mode",
+              value: "auto",
+              expectedRevision: mode.revision,
+            });
+            if (failed) throw new Error("Runtime disconnected during startup");
+            if (updated.mode?.current !== "auto") {
+              throw new Error("Antigravity did not confirm Auto mode");
+            }
+          }
+        }
         nativeId = session.nativeSessionId;
         if (nativeId) busy.add(nativeId);
         const connection = session;
