@@ -1,5 +1,11 @@
 # Status
 
+## Antigravity default mode
+
+New Antigravity sessions started from Fieldwork switch from the CLI's `default` ACP mode to
+`auto` when the runtime advertises it. Resumed sessions and other runtimes keep their existing
+modes. If the runtime does not confirm `auto`, startup closes the session and frees its slot.
+
 ## Windows qualification
 
 Remote branch parsing runs separately from the real Git integration test.
