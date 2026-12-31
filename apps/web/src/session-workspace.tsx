@@ -929,7 +929,7 @@ export function SessionWorkspace({
         </p>
         <CopyText
           label="Copy file request"
-          text={`Provide your finished outputs to Fieldwork session ${id} using the installed scripts/provide-files.mjs with --session. Include only files you created for this task.`}
+          text={`Provide your finished outputs to Fieldwork session ${id} using the installed release command: node scripts/provide-files.mjs "<vault beside the host database>" --session "${id}" "<output file>". Substitute the verified vault and only files you created for this task.`}
         />
         {artifacts.length > 1 && (
           <input

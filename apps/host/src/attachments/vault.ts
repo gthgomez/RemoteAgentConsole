@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, realpathSync, statSync } from "node:fs";
+import { constants, mkdirSync, realpathSync, statSync } from "node:fs";
 import { mkdir, open, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import {
@@ -225,6 +225,7 @@ export class AttachmentVault {
   private readonly store: HostStore | undefined;
 
   constructor(rootDir: string, store?: HostStore) {
+    mkdirSync(rootDir, { recursive: true, mode: 0o700 });
     this.attachmentsDir = join(rootDir, "attachments");
     this.artifactsDir = join(rootDir, "agent-outputs");
     this.store = store;

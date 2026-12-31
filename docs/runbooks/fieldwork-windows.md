@@ -281,7 +281,7 @@ in separate checkouts and give full access only to work that needs it.
 ## Provide files to one conversation
 
 Use **Files → Copy file request** to identify the destination session. A trusted local
-agent can run the following from the release directory with the host vault location,
+agent can run the following from the release directory with the host vault location (the vault directory beside the host database),
 the Fieldwork session ID and explicit paths to finished outputs it created.
 
 ```powershell

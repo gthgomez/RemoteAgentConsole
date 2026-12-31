@@ -16,15 +16,19 @@ if (
   );
 }
 const vault = await realpath(root);
-if (vault !== resolve(root)) throw new Error("Use the canonical host vault");
+const samePath = (a, b) =>
+  process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+if (!samePath(vault, resolve(root))) throw new Error("Use the canonical host vault");
 const dir = join(vault, "agent-outputs");
 await mkdir(dir, { recursive: true, mode: 0o700 });
-if ((await realpath(dir)) !== dir) throw new Error("Unexpected output directory");
+if (!samePath(await realpath(dir), dir)) throw new Error("Unexpected output directory");
 for (const file of files) {
   const displayName = basename(file);
   if (
     !/\.(png|jpe?g|txt|md|json|csv|pdf|zip|html)$/i.test(extname(file)) ||
     displayName.length > 200 ||
+    displayName.trim() !== displayName ||
+    /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(displayName) ||
     !/^[\x20-\x7e]+$/.test(displayName) ||
     /[<>:"\\|?*]/.test(displayName)
   )

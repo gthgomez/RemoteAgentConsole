@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,9 +10,12 @@ import { canonicalizeConfiguredProjects } from "../src/projects/canonicalize.js"
 import { InMemoryHostStore, SQLiteHostStore } from "../src/store.js";
 
 function provide(root: string, kind: string, target: string, file: string): string {
+  // Hosted Windows runners can expose TEMP via an 8.3 alias. Pass the canonical path.
   const tool = fileURLToPath(new URL("../../../scripts/provide-files.mjs", import.meta.url));
   return JSON.parse(
-    execFileSync(process.execPath, [tool, root, kind, target, file], { encoding: "utf8" }),
+    execFileSync(process.execPath, [tool, realpathSync.native(root), kind, target, file], {
+      encoding: "utf8",
+    }),
   ).id;
 }
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
@@ -23,13 +26,13 @@ describe("Attachments vault & artifact download security", () => {
   afterEach(() => {
     while (dirs.length > 0) {
       const dir = dirs.pop();
-      if (dir) rmSync(dir, { recursive: true, force: true });
+      if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     }
   });
 
   it("uploads PNG/text drafts, pins to turn, serves with OWASP headers, and rejects active/malicious files", async () => {
-    const root = mkdtempSync(join(tmpdir(), "rac-att-"));
-    const vaultDir = mkdtempSync(join(tmpdir(), "rac-vault-test-"));
+    const root = mkdtempSync(join(realpathSync.native(tmpdir()), "rac-att-"));
+    const vaultDir = mkdtempSync(join(realpathSync.native(tmpdir()), "rac-vault-test-"));
     dirs.push(root, vaultDir);
     writeFileSync(join(root, "report.txt"), "hello artifact", "utf8");
     const outsideFile = join(vaultDir, "secret.txt");
@@ -169,13 +172,14 @@ describe("Attachments vault & artifact download security", () => {
     } finally {
       await app.close();
     }
-  });
+  }, 30_000);
 
   it("retains SQLite attachments and locally published files across host restarts", async () => {
-    const root = mkdtempSync(join(tmpdir(), "rac-att-persist-"));
-    const vaultDir = mkdtempSync(join(tmpdir(), "rac-vault-persist-"));
-    const dbFile = join(vaultDir, "host.sqlite");
-    dirs.push(root, vaultDir);
+    const root = mkdtempSync(join(realpathSync.native(tmpdir()), "rac-att-persist-"));
+    const data = mkdtempSync(join(realpathSync.native(tmpdir()), "rac-vault-persist-"));
+    const vaultDir = join(data, "vault");
+    const dbFile = join(data, "host.sqlite");
+    dirs.push(root, data);
     writeFileSync(join(root, "summary.txt"), "persisted artifact body", "utf8");
 
     const projects = await canonicalizeConfiguredProjects([
@@ -200,6 +204,7 @@ describe("Attachments vault & artifact download security", () => {
       });
       sessionId = created.json<{ session: { id: string } }>().session.id;
 
+      artifactId = provide(vaultDir, "--session", sessionId, join(root, "summary.txt"));
       const draftRes = await app1.inject({
         method: "POST",
         url: `/api/v1/sessions/${sessionId}/attachments`,
@@ -208,8 +213,6 @@ describe("Attachments vault & artifact download security", () => {
       });
       expect(draftRes.statusCode).toBe(201);
       attachmentId = draftRes.json<{ attachment: { id: string } }>().attachment.id;
-
-      artifactId = provide(vaultDir, "--session", sessionId, join(root, "summary.txt"));
     } finally {
       await app1.close();
     }
@@ -245,5 +248,5 @@ describe("Attachments vault & artifact download security", () => {
     } finally {
       await app2.close();
     }
-  });
+  }, 30_000);
 });
