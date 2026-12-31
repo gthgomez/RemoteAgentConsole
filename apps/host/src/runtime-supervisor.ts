@@ -312,6 +312,7 @@ export function createRuntimeSupervisor(options: RuntimeSupervisorOptions): Runt
           session.setControl
         ) {
           const controls = await session.getControls();
+          if (failed) throw new Error("Runtime disconnected during startup");
           const mode = controls.mode;
           if (
             mode &&

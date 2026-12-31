@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, realpathSync, statSync } from "node:fs";
-import { mkdir, open, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { constants, mkdirSync, realpathSync, statSync } from "node:fs";
+import { mkdir, open, readdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join } from "node:path";
 import {
   type ArtifactSummary,
   type AttachmentDisposition,
   type AttachmentSummary,
+  artifactSummarySchema,
   attachmentLimits,
 } from "@remote-agent-console/contracts";
 import type { HostStore } from "../store.js";
@@ -218,24 +219,20 @@ function storedFile(dir: string, record: StoredAttachmentRecord | StoredArtifact
 
 export class AttachmentVault {
   private readonly attachments = new Map<string, StoredAttachmentRecord>();
-  private readonly artifacts = new Map<string, StoredArtifactRecord>();
+
   private readonly attachmentsDir: string;
   private readonly artifactsDir: string;
   private readonly store: HostStore | undefined;
 
   constructor(rootDir: string, store?: HostStore) {
+    mkdirSync(rootDir, { recursive: true, mode: 0o700 });
     this.attachmentsDir = join(rootDir, "attachments");
-    this.artifactsDir = join(rootDir, "artifacts");
+    this.artifactsDir = join(rootDir, "agent-outputs");
     this.store = store;
     if (store) {
       for (const record of store.listAttachmentRecords()) {
         if (storedFile(this.attachmentsDir, record)) {
           this.attachments.set(record.summary.id, { ...record });
-        }
-      }
-      for (const record of store.listArtifactRecords()) {
-        if (storedFile(this.artifactsDir, record)) {
-          this.artifacts.set(record.summary.id, { ...record });
         }
       }
     }
@@ -371,129 +368,93 @@ export class AttachmentVault {
     return record;
   }
 
-  async registerArtifact(input: {
-    sessionId: string;
-    projectId: string;
-    projectRoot: string;
-    requestedPath: string;
-    displayName?: string | undefined;
-  }): Promise<ArtifactSummary> {
-    if (input.requestedPath.includes("\0")) {
-      throw new AttachmentVaultError("invalid_path", "Invalid artifact path", 400);
+  // Only the local publisher writes this directory. Legacy path registrations
+  // stay on disk for rollback but are never a source of agent-provided files.
+  async listArtifacts(sessionId: string, projectId: string) {
+    const entries = await readdir(this.artifactsDir).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return [];
+      throw err;
+    });
+    const result: ArtifactSummary[] = [];
+    for (const file of entries) {
+      if (!file.endsWith(".json")) continue;
+      const record = await this.getArtifact(sessionId, projectId, file.slice(0, -5));
+      if (record) result.push(record.summary);
     }
-    const canonicalRoot = await realpath(input.projectRoot).catch(() => "");
-    if (!sameFilePath(canonicalRoot, resolve(input.projectRoot))) {
-      throw new AttachmentVaultError(
-        "project_changed",
-        "The approved project directory changed",
-        409,
-      );
-    }
-    const candidate = isAbsolute(input.requestedPath)
-      ? resolve(input.requestedPath)
-      : resolve(canonicalRoot, input.requestedPath);
-    let canonicalFile: string;
+    return result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async getArtifact(
+    sessionId: string,
+    projectId: string,
+    id: string,
+  ): Promise<StoredArtifactRecord | undefined> {
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) return;
+    const path = join(this.artifactsDir, `${id}.json`);
     try {
-      canonicalFile = await realpath(candidate);
-    } catch {
-      throw new AttachmentVaultError("artifact_not_found", "Artifact file was not found", 404);
-    }
-    const normRoot = process.platform === "win32" ? canonicalRoot.toLowerCase() : canonicalRoot;
-    const normFile = process.platform === "win32" ? canonicalFile.toLowerCase() : canonicalFile;
-    const rel = relative(normRoot, normFile);
-    if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
-      throw new AttachmentVaultError(
-        "artifact_outside_project",
-        "Artifact path escapes the authorized project directory",
-        403,
-      );
-    }
-    const handle = await open(canonicalFile, readFlags).catch(() => undefined);
-    if (!handle)
-      throw new AttachmentVaultError("artifact_not_found", "Artifact file was not found", 404);
-    let buf: Buffer;
-    try {
-      const info = await handle.stat();
-      const currentPath = await realpath(candidate).catch(() => "");
-      const current = await stat(currentPath).catch(() => undefined);
-      const currentRoot = await realpath(input.projectRoot).catch(() => "");
       if (
-        !sameFilePath(currentRoot, canonicalRoot) ||
-        !sameFilePath(currentPath, canonicalFile) ||
-        !current ||
-        current.dev !== info.dev ||
-        current.ino !== info.ino
-      ) {
-        throw new AttachmentVaultError(
-          "artifact_changed",
-          "Artifact location changed while opening",
-          409,
-        );
+        !sameFilePath(
+          await realpath(path),
+          join(
+            await realpath(dirname(this.artifactsDir)),
+            basename(this.artifactsDir),
+            `${id}.json`,
+          ),
+        )
+      )
+        return;
+      const handle = await open(path, readFlags);
+      let data: Record<string, unknown>;
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.nlink !== 1 || info.size > 4096) return;
+        data = JSON.parse(await handle.readFile("utf8"));
+      } finally {
+        await handle.close();
       }
-      if (!info.isFile() || info.nlink !== 1)
-        throw new AttachmentVaultError(
-          "invalid_artifact",
-          "Artifact must be an ordinary file",
-          400,
-        );
-      if (info.size > attachmentLimits.maxDocumentBytes)
-        throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
-      const chunks: Buffer[] = [];
-      for await (const chunk of handle.createReadStream({
-        end: attachmentLimits.maxDocumentBytes,
-        autoClose: false,
-      }))
-        chunks.push(chunk);
-      buf = Buffer.concat(chunks);
-      if (buf.length > attachmentLimits.maxDocumentBytes)
-        throw new AttachmentVaultError("artifact_too_large", "Artifact exceeds size limit", 413);
-    } finally {
-      await handle.close();
+      if (typeof data.target !== "string") return;
+      if (data.kind === "--attachment") {
+        const a = this.getAttachment(sessionId, data.target)?.summary;
+        if (a?.state !== "accepted" || a.projectId !== projectId) return;
+      } else if (data.kind !== "--session" || data.target !== sessionId) return;
+      const { displayName, sizeBytes, sha256, createdAt } = data;
+      if (
+        typeof displayName !== "string" ||
+        sanitizeFilename(displayName) !== displayName ||
+        !/^[\x20-\x7e]+$/.test(displayName) ||
+        typeof sizeBytes !== "number" ||
+        sizeBytes > attachmentLimits.maxDocumentBytes
+      )
+        return;
+      const types: Record<string, string> = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".txt": "text/plain",
+        ".md": "text/markdown",
+        ".csv": "text/csv",
+        ".json": "application/json",
+        ".pdf": "application/pdf",
+        ".zip": "application/zip",
+        ".html": "application/octet-stream",
+      };
+      const mimeType = types[extname(displayName).toLowerCase()];
+      if (!mimeType) return;
+      const summary = artifactSummarySchema.parse({
+        id,
+        sessionId,
+        projectId,
+        displayName,
+        mimeType,
+        sizeBytes,
+        sha256,
+        createdAt,
+      });
+      const record = { summary, filePath: join(this.artifactsDir, `${id}.bin`) };
+      return storedFile(this.artifactsDir, record) ? record : undefined;
+    } catch {
+      return undefined;
     }
-    const displayName = sanitizeFilename(input.displayName ?? basename(canonicalFile));
-    const ext = extname(displayName).toLowerCase();
-    const mimeType =
-      ext === ".png"
-        ? "image/png"
-        : ext === ".jpg" || ext === ".jpeg"
-          ? "image/jpeg"
-          : ext === ".pdf"
-            ? "application/pdf"
-            : ext === ".zip"
-              ? "application/zip"
-              : "application/octet-stream";
-
-    const id = randomUUID();
-    const sha256 = createHash("sha256").update(buf).digest("hex");
-    await mkdir(this.artifactsDir, { recursive: true });
-    const finalPath = join(this.artifactsDir, `${id}.bin`);
-    await writeFile(finalPath, buf, { mode: 0o600 });
-    const summary: ArtifactSummary = {
-      id,
-      sessionId: input.sessionId,
-      projectId: input.projectId,
-      displayName,
-      mimeType,
-      sizeBytes: buf.length,
-      sha256,
-      createdAt: new Date().toISOString(),
-    };
-    const record = { summary, filePath: finalPath };
-    this.artifacts.set(id, record);
-    this.store?.saveArtifactRecord(record);
-    return summary;
-  }
-
-  listArtifacts(sessionId: string): ArtifactSummary[] {
-    return [...this.artifacts.values()]
-      .filter((item) => item.summary.sessionId === sessionId)
-      .map((item) => item.summary);
-  }
-
-  getArtifact(sessionId: string, artifactId: string): StoredArtifactRecord | undefined {
-    const record = this.artifacts.get(artifactId);
-    if (!record || record.summary.sessionId !== sessionId) return undefined;
-    return record;
   }
 
   async openDownload(record: StoredAttachmentRecord | StoredArtifactRecord) {

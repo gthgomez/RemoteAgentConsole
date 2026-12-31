@@ -1,10 +1,23 @@
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { type Components, defaultUrlTransform } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { CopyText } from "./conversation-export";
 
 const markdownComponents: Components = {
+  img({ alt, src }) {
+    return (
+      <span className="file-reference">
+        {alt || "Image"} <small>{src === "#local-file" ? "On PC" : "Image hidden"}</small>
+      </span>
+    );
+  },
   a({ href, children }) {
+    if (href === "#local-file")
+      return (
+        <span className="file-reference">
+          {children} <small>On PC · Check Files</small>
+        </span>
+      );
     if (!href || !/^https?:\/\//i.test(href)) return <span>{children}</span>;
     return (
       <a href={href} target="_blank" rel="noreferrer">
@@ -62,7 +75,9 @@ export default function MessageMarkdown({ text, streaming }: { text: string; str
   return (
     <Markdown
       skipHtml
-      disallowedElements={["img"]}
+      urlTransform={(url) =>
+        /^(?:[a-z]:[\\/]|file:|sandbox:)/i.test(url) ? "#local-file" : defaultUrlTransform(url)
+      }
       remarkPlugins={gfmPlugins}
       rehypePlugins={streaming ? [] : highlightingPlugins}
       components={streaming ? markdownComponents : completedComponents}
