@@ -2,7 +2,11 @@ import { chmod, copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AcpRuntimeOptions } from "@remote-agent-console/acp-client";
-import type { RuntimeCapabilities } from "@remote-agent-console/contracts";
+import type {
+  ChangeSessionControl,
+  RuntimeCapabilities,
+  SessionControls,
+} from "@remote-agent-console/contracts";
 import type {
   RuntimeAdapter,
   RuntimeEvent,
@@ -61,7 +65,11 @@ async function makeRuntimeFixtures() {
   };
 }
 
-function createFakeAcpFactory(received: AcpRuntimeOptions[], cancelled: string[] = []) {
+function createFakeAcpFactory(
+  received: AcpRuntimeOptions[],
+  cancelled: string[] = [],
+  completions?: Array<() => void>,
+) {
   return (options: AcpRuntimeOptions): RuntimeAdapter => {
     received.push(options);
     return {
@@ -78,6 +86,10 @@ function createFakeAcpFactory(received: AcpRuntimeOptions[], cancelled: string[]
             return () => listeners.delete(listener);
           },
           async prompt(text) {
+            completions?.push(() => {
+              for (const listener of listeners)
+                listener({ type: "turn.completed", turnId: "adapter-generated" });
+            });
             for (const listener of listeners) {
               listener({ type: "message.delta", turnId: "adapter-generated", text });
               listener({
@@ -116,7 +128,70 @@ afterEach(async () => {
 });
 
 describe("general runtime supervisor", () => {
-  it("counts idle and approval-blocked connections and reserves the last slot once", async () => {
+  it("keeps idle sessions connected and admits exactly four concurrent prompts including approvals", async () => {
+    const executables = await makeRuntimeFixtures();
+    const project = { id: "repo", displayName: "Repo", path: tmpdir() };
+    const completions: Array<() => void> = [];
+    let free = 2800;
+    const supervisor = createRuntimeSupervisor({
+      projects: [project],
+      env: { PATH: "", RAC_OPENCODE_EXECUTABLE: executables.openCode },
+      freeMemory: () => free * 1024 ** 2,
+      adapterFactory: createFakeAcpFactory([], [], completions),
+    });
+    const app = createHostApp({ machineId: "test", projects: [project], supervisor });
+    const open = (requestId: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/v1/sessions",
+        payload: { requestId, runtimeId: "opencode", projectId: project.id },
+      });
+    try {
+      const ids: string[] = [];
+      for (let i = 0; i < 4; i++) ids.push((await open(`open-${i}`)).json().session.id);
+      expect(supervisor.capacity?.()).toMatchObject({ running: 0, reason: "connection_memory" });
+      expect((await open("pressure")).statusCode).toBe(503);
+      free = 8000;
+      ids.push((await open("extra")).json().session.id);
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 0 });
+      const replies = await Promise.all(
+        ids.map((id) =>
+          app.inject({
+            method: "POST",
+            url: `/api/v1/sessions/${id}/prompts`,
+            payload: { requestId: `run-${id}`, text: "work" },
+          }),
+        ),
+      );
+      expect(replies.map((r) => r.statusCode).sort()).toEqual([202, 202, 202, 202, 503]);
+      expect(replies.find((r) => r.statusCode === 503)?.json().error.code).toBe("runtime_capacity");
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 4, reserved: 0 });
+      expect((await open("full")).statusCode).toBe(503);
+      expect(completions).toHaveLength(4);
+      completions[0]?.();
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 3 });
+      const retry = await app.inject({
+        method: "POST",
+        url: `/api/v1/sessions/${ids[replies.findIndex((r) => r.statusCode === 503)]}/prompts`,
+        payload: { requestId: "retry", text: "work" },
+      });
+      expect(retry.statusCode).toBe(202);
+      expect(completions).toHaveLength(5);
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 5, running: 4 });
+      for (const finish of completions.slice(1)) finish();
+      for (let i = 5; i < 12; i++) expect((await open(`idle-${i}`)).statusCode).toBe(201);
+      expect((await open("thirteen")).statusCode).toBe(503);
+      expect(supervisor.capacity?.()).toMatchObject({
+        connected: 12,
+        running: 0,
+        reason: "connections",
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("conservatively reserves connections without a host activity signal", async () => {
     const executables = await makeRuntimeFixtures();
     const project = { id: "repo", displayName: "Repo", path: tmpdir() };
     let release = () => {};
@@ -286,5 +361,198 @@ describe("general runtime supervisor", () => {
     expect(created.json().session.runtimeId).toBe("command-code");
     expect(received[0]).toMatchObject({ id: "command-code", command: executables.commandCode });
     await app.close();
+  });
+
+  it("defaults new Antigravity sessions to Auto when advertised and preserves non-AGY or resumed modes", async () => {
+    const executables = await makeRuntimeFixtures();
+    const project = { id: "repo", displayName: "Repo", path: tmpdir() };
+    const modeCalls: Array<{ runtimeId: string; sessionId: string; change: ChangeSessionControl }> =
+      [];
+    const closed: string[] = [];
+    const modesByRuntime = new Map<string, NonNullable<SessionControls["mode"]>>();
+    let rejectAuto = false;
+    let retainDefault = false;
+
+    const makeMode = (
+      current: string,
+      choices: Array<{ value: string; label: string }>,
+      revision = 0,
+    ): NonNullable<SessionControls["mode"]> => ({ current, choices, revision });
+
+    const supervisor = createRuntimeSupervisor({
+      projects: [project],
+      env: {
+        PATH: "",
+        RAC_OPENCODE_EXECUTABLE: executables.openCode,
+        RAC_ANTIGRAVITY_EXECUTABLE: executables.openCode,
+      },
+      adapterFactory(options) {
+        return {
+          id: options.id,
+          displayName: options.displayName,
+          async listSessions() {
+            return [
+              { id: "existing-agy", title: "Existing", updatedAt: new Date(0).toISOString() },
+            ];
+          },
+          async connect() {
+            const state = modesByRuntime.get(options.id) ?? makeMode("default", []);
+            let mode = { ...state, choices: [...state.choices] };
+            let sessionId = `runtime-${options.id}`;
+            return {
+              capabilities: {
+                ...capabilities,
+                sessions: { create: true, resume: true, list: true },
+                modes: mode.choices.length > 0,
+              },
+              async createSession(nativeSessionId) {
+                sessionId = nativeSessionId ?? `new-${options.id}`;
+                return {
+                  id: sessionId,
+                  capabilities: {
+                    ...capabilities,
+                    sessions: { create: true, resume: true, list: true },
+                    modes: mode.choices.length > 0,
+                  },
+                  subscribe() {
+                    return () => {};
+                  },
+                  getControls() {
+                    return {
+                      commands: [],
+                      ...(mode.choices.length > 0 && { mode }),
+                    };
+                  },
+                  async setControl(change) {
+                    modeCalls.push({ runtimeId: options.id, sessionId, change });
+                    if (rejectAuto) throw new Error("mode rejected");
+                    if (change.kind === "mode" && !retainDefault) {
+                      mode = { ...mode, current: change.value, revision: mode.revision + 1 };
+                    }
+                    return { commands: [], mode };
+                  },
+                  async prompt() {},
+                  async cancel() {},
+                  async resolvePermission() {},
+                  async close() {
+                    closed.push(sessionId);
+                  },
+                };
+              },
+              async close() {},
+            };
+          },
+        };
+      },
+    });
+
+    try {
+      modesByRuntime.set(
+        "antigravity",
+        makeMode(
+          "default",
+          [
+            { value: "default", label: "Default" },
+            { value: "auto", label: "Auto" },
+          ],
+          3,
+        ),
+      );
+      modesByRuntime.set(
+        "opencode",
+        makeMode("default", [
+          { value: "default", label: "Default" },
+          { value: "auto", label: "Auto" },
+        ]),
+      );
+
+      const agy = await supervisor.createSession({
+        sessionId: "agy-new",
+        projectId: project.id,
+        projectPath: project.path,
+        runtimeId: "antigravity",
+        onEvent() {},
+      });
+      expect(await agy.getControls?.()).toMatchObject({
+        mode: { current: "auto", revision: 4 },
+      });
+      expect(modeCalls).toEqual([
+        {
+          runtimeId: "antigravity",
+          sessionId: "new-antigravity",
+          change: { kind: "mode", value: "auto", expectedRevision: 3 },
+        },
+      ]);
+
+      await supervisor.createSession({
+        sessionId: "agy-resumed",
+        projectId: project.id,
+        projectPath: project.path,
+        runtimeId: "antigravity",
+        nativeSessionId: "existing-agy",
+        onEvent() {},
+      });
+      expect(modeCalls).toHaveLength(1);
+
+      await supervisor.createSession({
+        sessionId: "opencode-new",
+        projectId: project.id,
+        projectPath: project.path,
+        runtimeId: "opencode",
+        onEvent() {},
+      });
+      expect(modeCalls).toHaveLength(1);
+
+      modesByRuntime.set(
+        "antigravity",
+        makeMode("default", [{ value: "default", label: "Default" }]),
+      );
+      const noAuto = await supervisor.createSession({
+        sessionId: "agy-no-auto",
+        projectId: project.id,
+        projectPath: project.path,
+        runtimeId: "antigravity",
+        onEvent() {},
+      });
+      expect(await noAuto.getControls?.()).toMatchObject({ mode: { current: "default" } });
+      expect(modeCalls).toHaveLength(1);
+      await noAuto.close?.();
+
+      modesByRuntime.set(
+        "antigravity",
+        makeMode("default", [
+          { value: "default", label: "Default" },
+          { value: "auto", label: "Auto" },
+        ]),
+      );
+      retainDefault = true;
+      await expect(
+        supervisor.createSession({
+          sessionId: "agy-unconfirmed",
+          projectId: project.id,
+          projectPath: project.path,
+          runtimeId: "antigravity",
+          onEvent() {},
+        }),
+      ).rejects.toThrow("Antigravity did not confirm Auto mode");
+      retainDefault = false;
+
+      rejectAuto = true;
+      await expect(
+        supervisor.createSession({
+          sessionId: "agy-rejected",
+          projectId: project.id,
+          projectPath: project.path,
+          runtimeId: "antigravity",
+          onEvent() {},
+        }),
+      ).rejects.toThrow("mode rejected");
+      rejectAuto = false;
+
+      expect(closed).toEqual(["new-antigravity", "new-antigravity", "new-antigravity"]);
+      expect(supervisor.capacity?.()).toMatchObject({ connected: 3, reserved: 0 });
+    } finally {
+      await supervisor.close?.();
+    }
   });
 });

@@ -41,7 +41,10 @@ export interface RuntimeSessionPort {
 
 /** Narrow seam for a runtime-core adapter; ACP details stay behind this port. */
 export interface RuntimeSupervisorPort {
-  capacity?(): Pick<Capacity, "connected" | "reserved" | "limit" | "ceiling" | "reason">;
+  capacity?(): Pick<
+    Capacity,
+    "connected" | "running" | "reserved" | "limit" | "ceiling" | "reason"
+  >;
   readModelCatalog?(runtimeId: string): Promise<ModelCatalog | null>;
   runtimes(): readonly RuntimeSummary[] | Promise<readonly RuntimeSummary[]>;
   readAccountUsage?(runtimeId: string, refresh: boolean): Promise<AccountUsage | undefined>;
@@ -59,6 +62,7 @@ export interface RuntimeSupervisorPort {
     runtimeId: string;
     nativeSessionId?: string;
     retainHistory?: boolean;
+    isActive?: () => boolean;
     codexExecution?: CodexExecutionSettings;
     onEvent: (event: RuntimeEvent) => void;
   }): Promise<RuntimeSessionPort>;

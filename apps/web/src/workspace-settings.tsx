@@ -482,14 +482,15 @@ function DevicesSettingsPanel() {
   }, [load]);
 
   async function revoke(device: PairedDeviceSummary) {
-    if (!window.confirm(`Revoke access for ${device.displayName}?`)) return;
+    if (!window.confirm(`Revoke access for ${device.displayName}?\nDevice ID: ${device.id}`))
+      return;
     setBusyId(device.id);
     setStatus("");
     setError("");
     try {
       await client.revokeDevice(device.id);
       await load();
-      setStatus(`Access revoked for ${device.displayName}.`);
+      setStatus(`Access revoked for ${device.displayName} (${device.id}).`);
     } catch (reason) {
       setError(errorMessage(reason, "Could not revoke device access."));
     } finally {
@@ -502,7 +503,12 @@ function DevicesSettingsPanel() {
       <p className="field-help">
         Paired devices can access this host until revoked. Revocation disconnects that device.
       </p>
-      <button type="button" className="quiet-action" disabled={loading} onClick={() => void load()}>
+      <button
+        type="button"
+        className="quiet-action"
+        disabled={loading || busyId !== ""}
+        onClick={() => void load()}
+      >
         Refresh devices
       </button>
       {loading && <p role="status">Loading devices…</p>}

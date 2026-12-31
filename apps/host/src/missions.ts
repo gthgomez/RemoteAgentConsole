@@ -28,7 +28,7 @@ export interface MissionOptions {
   supports: (input: MissionInput) => boolean;
   start: (input: MissionInput, key: string, allowed: () => boolean) => Promise<StartResult>;
 }
-type CapacitySnapshot = Pick<Capacity, "connected" | "reserved" | "limit">;
+type CapacitySnapshot = Pick<Capacity, "running" | "reserved" | "limit" | "reason">;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const editable = new Set(["paused", "queued", "blocked"]);
 const inflight = new Set(["waiting", "working", "starting"]);
@@ -125,8 +125,21 @@ export function registerMissions(app: FastifyInstance, opts: MissionOptions) {
         continue;
       }
       const slots = opts.capacity();
-      if (!input.followUp && slots && slots.connected + slots.reserved >= slots.limit) {
+      if (slots && slots.running + slots.reserved >= slots.limit) {
         state(row, "queued", "Waiting for local capacity.");
+        continue;
+      }
+      if (
+        !input.followUp &&
+        (slots?.reason === "connections" || slots?.reason === "connection_memory")
+      ) {
+        state(
+          row,
+          "queued",
+          slots.reason === "connections"
+            ? "Waiting for a free connection."
+            : "Waiting for memory to open a connection.",
+        );
         continue;
       }
       const id = input.id;

@@ -71,7 +71,7 @@ function requirePairingApi(page: import("@playwright/test").Page, invalidPairing
               },
               {
                 id: "device-2",
-                displayName: "Disposable tablet",
+                displayName: "Android phone",
                 createdAt: pairedAt,
                 lastSeenAt: null,
                 revokedAt: tabletRevoked ? pairedAt + 1000 : null,
@@ -100,24 +100,28 @@ test("shows paired status and revokes only the chosen disposable device", async 
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByText("Paired devices", { exact: true }).click();
-  await expect(page.getByText("Disposable tablet")).toBeVisible();
-  await expect(page.getByText("Android phone")).toBeVisible();
+  await expect(page.getByText("Android phone", { exact: true })).toHaveCount(2);
   await expect(page.getByText("device-2", { exact: true })).toBeVisible();
-  page.once("dialog", (dialog) => void dialog.accept());
+  let confirmation = "";
+  page.once("dialog", (dialog) => {
+    confirmation = dialog.message();
+    void dialog.accept();
+  });
   await page
-    .getByRole("button", { name: "Revoke access for Disposable tablet, device ID device-2" })
+    .getByRole("button", { name: "Revoke access for Android phone, device ID device-2" })
     .click();
+  expect(confirmation).toContain("Device ID: device-2");
   await expect(
-    page.getByRole("status").filter({ hasText: "Access revoked for Disposable tablet." }),
+    page.getByRole("status").filter({ hasText: "Access revoked for Android phone (device-2)." }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Revoke access for Disposable tablet, device ID device-2" }),
+    page.getByRole("button", { name: "Revoke access for Android phone, device ID device-2" }),
   ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "Revoke access for Android phone, device ID device-1" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Refresh devices" }).click();
-  await expect(page.getByText("Disposable tablet")).toBeVisible();
+  await expect(page.getByText("Android phone", { exact: true })).toHaveCount(2);
   expect(
     protectedRequests.some((request) => request.startsWith("DELETE /api/v1/devices/device-2 ")),
   ).toBe(true);

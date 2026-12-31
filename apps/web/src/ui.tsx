@@ -139,6 +139,7 @@ export function App() {
       const next = overlayFromHistory();
       if (history.state?.fieldworkOverlayId !== launchOverlay.current) launchOverlay.current = null;
       setSessionId(sessionIdFromPath());
+      setRefresh((value) => value + 1);
       setOverlay(next);
       setError("");
     };
@@ -155,10 +156,23 @@ export function App() {
     if (pairingRequired) return;
     let alive = true;
     let pending = false;
-    async function update() {
+    let watchingSlots = false;
+    function applyDirectory(s: Awaited<ReturnType<typeof client.getSessionDirectory>>) {
+      setSessions(s.sessions);
+      setCapacity(s.capacity);
+      watchingSlots = Boolean(s.capacity?.running || s.capacity?.reserved || s.capacity?.queued);
+    }
+    async function update(slotsOnly = false) {
       if (pending) return;
       pending = true;
       try {
+        if (slotsOnly) {
+          const s = await client.getSessionDirectory();
+          if (!alive) return;
+          applyDirectory(s);
+          setHostOnline(true);
+          return;
+        }
         const [p, r, s] = await Promise.all([
           client.getProjectDirectory(),
           client.getRuntimes(),
@@ -168,8 +182,7 @@ export function App() {
         setProjects(p.projects);
         setLaunchWithPrompt(p.launchWithPrompt === true);
         setRuntimes(r);
-        setSessions(s.sessions);
-        setCapacity(s.capacity);
+        applyDirectory(s);
         setHostOnline(true);
       } catch (reason) {
         if (!alive) return;
@@ -185,7 +198,11 @@ export function App() {
     };
     const offline = () => setHostOnline(false);
     void update();
-    const timer = window.setInterval(visibleUpdate, 15_000);
+    let tick = 0;
+    const timer = window.setInterval(() => {
+      if (++tick % 5 === 0) visibleUpdate();
+      else if (watchingSlots && !document.hidden && !sessionIdFromPath()) void update(true);
+    }, 3000);
     window.addEventListener("online", visibleUpdate);
     window.addEventListener("offline", offline);
     document.addEventListener("visibilitychange", visibleUpdate);

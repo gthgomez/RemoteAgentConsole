@@ -174,7 +174,7 @@ function SlotStatus({
     (item) => item.sessionId === target?.sessionId && item.revision === target.revision,
   );
   const session = sessions.find((s) => s.id === target?.sessionId);
-  const occupied = slots.connected + slots.reserved;
+  const occupied = slots.running + slots.reserved;
   async function release() {
     if (pending || !target || !current || message) return;
     setPending(true);
@@ -200,17 +200,25 @@ function SlotStatus({
       }}
     >
       <summary>
-        {occupied} of {slots.limit} local slots occupied · {slots.running} running · {slots.idle}{" "}
+        {occupied} of {slots.limit} local slots occupied · {slots.running} active · {slots.idle}{" "}
         idle · {slots.reserved} starting · {slots.queued ?? 0} queued
       </summary>
+      <p>
+        {slots.connected} connected. Idle sessions use no slots. Turns awaiting approval stay
+        active.
+      </p>
       {slots.reason !== "ceiling" && (
         <p>
           Configured limit {slots.ceiling}.{" "}
-          {slots.reason === "pressure"
-            ? "Waiting for host resources."
-            : slots.reason === "recovering"
-              ? "Host capacity is recovering."
-              : "Resource readings unavailable."}
+          {slots.reason === "connections"
+            ? "Connection limit reached. You can still use an idle session."
+            : slots.reason === "connection_memory"
+              ? "Low memory for new connections. You can still use an idle session."
+              : slots.reason === "pressure"
+                ? "Waiting for host resources."
+                : slots.reason === "recovering"
+                  ? "Host capacity is recovering."
+                  : "Resource readings unavailable."}
         </p>
       )}
       {message ? (

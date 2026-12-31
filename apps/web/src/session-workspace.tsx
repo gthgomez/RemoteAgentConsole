@@ -1129,7 +1129,9 @@ export function SessionWorkspace({
         reason instanceof HostApiError &&
         reason.status > 0 &&
         (reason.status < 500 ||
-          ["cloud_rejected", "host_draining", "activation_pending"].includes(reason.code ?? "")) &&
+          ["cloud_rejected", "host_draining", "activation_pending", "runtime_capacity"].includes(
+            reason.code ?? "",
+          )) &&
         reason.code !== "cloud_pending" &&
         reason.code !== "idempotency_conflict" &&
         !missing;

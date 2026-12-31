@@ -2,6 +2,7 @@
 
 ## Paired device settings candidate (20 December 2026)
 
+Confirmation now includes the device ID and refresh waits for revocation.
 The local candidate adds authenticated paired-device listing and selective
 revocation to Settings using the existing host routes. It shows status,
 last-seen and paired times, and the full stable device ID so devices with the
@@ -21,6 +22,12 @@ fixture web server before any test ran; one bounded retry passed. A separate
 source review found and then cleared the duplicate-name ambiguity. These
 checks do not identify the installed host or mobile build. No physical phone
 was attached for qualification, and real runtime operation remains open.
+
+## Antigravity default mode
+
+New Antigravity sessions started from Fieldwork switch from the CLI's `default` ACP mode to
+`auto` when the runtime advertises it. Resumed sessions and other runtimes keep their existing
+modes. If the runtime does not confirm `auto`, startup closes the session and frees its slot.
 
 ## Windows qualification
 
@@ -181,8 +188,13 @@ account identity. Other runtimes continue to use session controls.
 New local sessions publish their first event after the runtime accepts the connection.
 A full supervisor returns a replayable 503 without adding a failed conversation or
 dispatching the initial prompt. Actual startup errors still appear in history. Retry
-with a new request ID after freeing a slot. Idle connections and pending starts count
-toward the default four slots. Device qualification and workload sizing remain open.
+with a new request ID after freeing a slot. The default four slots cover starts and active
+turns, including approval waits. Idle connections use no execution slots.
+Direct prompts and queued follow-ups share the limit. The legacy variable below
+sets the active ceiling. Separate safeguards cap connected plus starting local
+runtimes at 12 and require 2.5 GiB free plus 512 MiB per pending or proposed
+start when expanding beyond the ceiling. These are admission safeguards.
+Native workload sizing and physical device qualification remain open.
 
 For isolated host testing, set `RAC_MAX_OPEN_SESSIONS` to an integer from 1 through 12.
 `RAC_ADMISSION_MODE` defaults to `fixed`. Opt into `adaptive` to start with at most two
