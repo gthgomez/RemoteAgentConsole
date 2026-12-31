@@ -129,6 +129,13 @@ test("shows confirmed model and effort and inserts an advertised slash command",
   });
   const controls = {
     configurationRevision: "a".repeat(64),
+    collaboration: {
+      revision: 0,
+      choices: [
+        { value: "plan", label: "Plan" },
+        { value: "default", label: "Default" },
+      ],
+    },
     mode: {
       current: "build",
       choices: [
@@ -149,10 +156,11 @@ test("shows confirmed model and effort and inserts an advertised slash command",
       ],
     },
     effort: {
-      current: "low",
+      current: "Inherited",
       choices: [
         { value: "low", label: "Low" },
         { value: "high", label: "High" },
+        { value: "fast", label: "Fast variant" },
       ],
     },
     commands: [{ name: "compact", description: "Compact this conversation" }],
@@ -209,11 +217,35 @@ test("shows confirmed model and effort and inserts an advertised slash command",
     return route.fulfill({ status: 404 });
   });
   await page.goto("/sessions/controls-fixture");
-  await page.getByRole("button", { name: /Fast model.*Low/i }).click();
+  await page.getByRole("button", { name: /Fast model.*Inherited/i }).click();
   const settings = page.getByRole("dialog", { name: "Model and effort" });
   await expect(settings.getByLabel("Find a model")).toHaveCount(0);
   const effort = settings.getByRole("slider", { name: "Reasoning effort" });
+  await expect(effort).toHaveAttribute("aria-valuetext", "Inherited");
+  await expect(settings.locator(".liquid-thumb")).toHaveCount(0);
+  expect(effortWrites).toEqual([]);
+  for (const width of [320, 360, 412]) {
+    await page.setViewportSize({ width, height: width === 320 ? 640 : 915 });
+    await expect
+      .poll(() => settings.evaluate((node) => node.scrollWidth - node.clientWidth))
+      .toBe(0);
+    await expect
+      .poll(() =>
+        page
+          .locator(".session-tools-bar .compact-choice > span:first-child")
+          .evaluateAll(
+            (labels) =>
+              labels.length === 2 &&
+              labels.every((label) => label.scrollWidth <= label.clientWidth),
+          ),
+      )
+      .toBe(true);
+  }
+  await settings.getByRole("button", { name: "Fast variant" }).click();
+  await expect(effort).toHaveAttribute("aria-valuetext", "Fast variant");
+  await effort.press("Home");
   await expect(effort).toHaveAttribute("aria-valuetext", "Low");
+  expect(effortWrites.splice(0)).toEqual(["fast", "low"]);
   await page.screenshot({
     path: testInfo.outputPath("adaptive-liquid-412.png"),
     animations: "disabled",

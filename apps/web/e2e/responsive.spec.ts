@@ -39,6 +39,10 @@ const markdown = [
   `+ const value = ${"newValue".repeat(70)};`,
   "\x60\x60\x60",
   "",
+  "![Before](D:/example/before.png)",
+  "",
+  "[Comparison](D:/example/compare.html)",
+  "",
   "![blocked](https://external.invalid/tracker.png)",
   ...Array.from({ length: 12 }, (_, index) => [
     "",
@@ -211,6 +215,10 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   await expect(page.getByRole("heading", { name: "Review complete" })).toBeVisible();
   await expect(page.locator(".hljs-addition")).toHaveCount(1);
   await expect(page.getByRole("table")).toBeVisible();
+  await expect(page.getByText("On PC", { exact: true })).toBeVisible();
+  await expect(page.getByText("On PC · Check Files")).toBeVisible();
+  await expect(page.locator(".markdown img")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Comparison" })).toHaveCount(0);
   expect(seen.has("external.invalid")).toBe(false);
   await expect(page.locator("pre")).toHaveCount(1);
 
@@ -218,6 +226,8 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
   const composer = page.getByLabel("Message the agent");
   await composer.fill("Keep this draft while switching sessions.");
   await screenshot("opencode-cli-dark-412");
+  await page.getByText("On PC · Check Files").scrollIntoViewIfNeeded();
+  await screenshot("pc-references-412");
   const details = page.getByRole("button", { name: "Session details" });
   await details.focus();
   await page.keyboard.press("Enter");
@@ -258,6 +268,11 @@ test("shows distinct runtime themes, preserves a draft and fits phone and deskto
     node.scrollTop = 240;
   });
   await expect.poll(() => transcript.evaluate((node) => node.scrollTop)).toBe(240);
+  const latest = page.getByRole("button", { name: "Jump to latest" });
+  await expect(latest).toBeVisible();
+  expect((await latest.boundingBox())?.y).toBeGreaterThanOrEqual(
+    await transcript.evaluate((node) => node.getBoundingClientRect().bottom),
+  );
   await navigation.click();
   await drawer.getByRole("button", { name: "Settings", exact: true }).click();
   const liveSettings = page.getByRole("dialog", { name: "Settings" });

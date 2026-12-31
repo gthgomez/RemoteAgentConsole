@@ -372,6 +372,7 @@ describe("general runtime supervisor", () => {
     const modesByRuntime = new Map<string, NonNullable<SessionControls["mode"]>>();
     let rejectAuto = false;
     let retainDefault = false;
+    let disconnectOnRead = false;
 
     const makeMode = (
       current: string,
@@ -398,6 +399,7 @@ describe("general runtime supervisor", () => {
           async connect() {
             const state = modesByRuntime.get(options.id) ?? makeMode("default", []);
             let mode = { ...state, choices: [...state.choices] };
+            let notify: ((event: RuntimeEvent) => void) | undefined;
             let sessionId = `runtime-${options.id}`;
             return {
               capabilities: {
@@ -414,10 +416,15 @@ describe("general runtime supervisor", () => {
                     sessions: { create: true, resume: true, list: true },
                     modes: mode.choices.length > 0,
                   },
-                  subscribe() {
-                    return () => {};
+                  subscribe(listener) {
+                    notify = listener;
+                    return () => {
+                      notify = undefined;
+                    };
                   },
                   getControls() {
+                    if (disconnectOnRead)
+                      notify?.({ type: "session.error", message: "disconnected" });
                     return {
                       commands: [],
                       ...(mode.choices.length > 0 && { mode }),
@@ -549,7 +556,18 @@ describe("general runtime supervisor", () => {
       ).rejects.toThrow("mode rejected");
       rejectAuto = false;
 
-      expect(closed).toEqual(["new-antigravity", "new-antigravity", "new-antigravity"]);
+      disconnectOnRead = true;
+      modesByRuntime.set("antigravity", makeMode("auto", [{ value: "auto", label: "Auto" }]));
+      await expect(
+        supervisor.createSession({
+          sessionId: "agy-disconnected",
+          projectId: project.id,
+          projectPath: project.path,
+          runtimeId: "antigravity",
+          onEvent() {},
+        }),
+      ).rejects.toThrow("Runtime disconnected during startup");
+      expect(closed).toEqual(Array(4).fill("new-antigravity"));
       expect(supervisor.capacity?.()).toMatchObject({ connected: 3, reserved: 0 });
     } finally {
       await supervisor.close?.();

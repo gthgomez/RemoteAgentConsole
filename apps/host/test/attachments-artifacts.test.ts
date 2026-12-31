@@ -1,12 +1,20 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createFakeRuntimeSupervisor } from "../src/fake-runtime.js";
 import { createHostApp } from "../src/index.js";
 import { canonicalizeConfiguredProjects } from "../src/projects/canonicalize.js";
 import { InMemoryHostStore, SQLiteHostStore } from "../src/store.js";
 
+function provide(root: string, kind: string, target: string, file: string): string {
+  const tool = fileURLToPath(new URL("../../../scripts/provide-files.mjs", import.meta.url));
+  return JSON.parse(
+    execFileSync(process.execPath, [tool, root, kind, target, file], { encoding: "utf8" }),
+  ).id;
+}
 const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
 
 describe("Attachments vault & artifact download security", () => {
@@ -118,7 +126,7 @@ describe("Attachments vault & artifact download security", () => {
       expect(dlRes.headers["content-security-policy"]).toContain("sandbox");
       expect(dlRes.headers["content-disposition"]).toContain("attachment");
 
-      // Artifact containment: reject escape, allow project file
+      // Neither external nor allowlisted project paths can be registered over HTTP.
       const escapeRes = await app.inject({
         method: "POST",
         url: `/api/v1/sessions/${sessionId}/artifacts`,
@@ -131,21 +139,39 @@ describe("Attachments vault & artifact download security", () => {
         url: `/api/v1/sessions/${sessionId}/artifacts`,
         payload: { path: "report.txt" },
       });
-      expect(artRes.statusCode).toBe(201);
-      const { artifact } = artRes.json() as { artifact: { id: string; displayName: string } };
-
+      expect(artRes.statusCode).toBe(403);
+      const list = `/api/v1/sessions/${sessionId}/artifacts`;
+      expect((await app.inject({ url: list })).json().artifacts).toEqual([]);
+      const artifact = {
+        id: provide(vaultDir, "--attachment", attachment.id, join(root, "report.txt")),
+      };
+      expect((await app.inject({ url: list })).json().artifacts).toMatchObject([
+        { id: artifact.id, displayName: "report.txt" },
+      ]);
+      const other = `/api/v1/sessions/${otherSessionId}/artifacts`;
+      expect((await app.inject({ url: other })).json().artifacts).toEqual([]);
+      expect((await app.inject({ url: `${other}/${artifact.id}/download` })).statusCode).toBe(404);
+      writeFileSync(join(root, "report.txt"), "changed original");
       const artDl = await app.inject({
         method: "GET",
         url: `/api/v1/sessions/${sessionId}/artifacts/${artifact.id}/download`,
       });
       expect(artDl.statusCode).toBe(200);
       expect(artDl.body).toBe("hello artifact");
+      writeFileSync(join(vaultDir, "agent-outputs", `${artifact.id}.bin`), "HELLO ARTIFACT");
+      expect((await app.inject({ url: `${list}/${artifact.id}/download` })).statusCode).toBe(404);
+      writeFileSync(join(root, "viewer.html"), "<html>offline</html>");
+      const viewer = provide(vaultDir, "--session", sessionId, join(root, "viewer.html"));
+      const download = await app.inject({ url: `${list}/${viewer}/download` });
+      expect(download.headers["content-type"]).toContain("application/octet-stream");
+      expect(download.headers["content-security-policy"]).toContain("sandbox");
+      expect(download.headers["content-disposition"]).toContain("attachment");
     } finally {
       await app.close();
     }
   });
 
-  it("persists attachment and artifact metadata in SQLite across host restarts", async () => {
+  it("retains SQLite attachments and locally published files across host restarts", async () => {
     const root = mkdtempSync(join(tmpdir(), "rac-att-persist-"));
     const vaultDir = mkdtempSync(join(tmpdir(), "rac-vault-persist-"));
     const dbFile = join(vaultDir, "host.sqlite");
@@ -183,13 +209,7 @@ describe("Attachments vault & artifact download security", () => {
       expect(draftRes.statusCode).toBe(201);
       attachmentId = draftRes.json<{ attachment: { id: string } }>().attachment.id;
 
-      const artRes = await app1.inject({
-        method: "POST",
-        url: `/api/v1/sessions/${sessionId}/artifacts`,
-        payload: { path: "summary.txt" },
-      });
-      expect(artRes.statusCode).toBe(201);
-      artifactId = artRes.json<{ artifact: { id: string } }>().artifact.id;
+      artifactId = provide(vaultDir, "--session", sessionId, join(root, "summary.txt"));
     } finally {
       await app1.close();
     }

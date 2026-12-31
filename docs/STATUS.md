@@ -1,5 +1,31 @@
 # Status
 
+## Explicit agent delivery
+
+Session files now use locally published snapshots. The phone cannot register a PC path.
+The host checks session ownership and file integrity before download. HTML stays download-only.
+Antigravity startup also checks for disconnects while reading controls.
+
+## Mobile transcript and session files
+
+Files opens the existing session inspector and refreshes the registered file list.
+PC references in messages are labeled without requesting a file or rendering remote images.
+Jump to latest sits beside usage, outside the reading area.
+
+Eleven local Chromium tests passed, including a PNG preview and byte-for-byte download,
+missing-file handling and enlarged mobile text. Web lint, type checking and build passed.
+No live file registration, host activation or physical phone test was performed.
+
+## Effort picker and narrow composer
+
+When a session inherits effort, the slider stays neutral until the user selects a level.
+Unranked variants remain separate buttons. Narrow composers put behavior and permissions
+below the model when both controls are present.
+
+Local verification passed the workspace checks, production build, session controls and
+responsive Chromium tests. Fixture screenshots at 320, 360, 412, 768 and 1280 CSS pixels
+showed no horizontal picker overflow after the fix. Installed phone behavior remains unverified.
+
 ## Paired device settings candidate (20 December 2026)
 
 Confirmation now includes the device ID and refresh waits for revocation.

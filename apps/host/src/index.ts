@@ -54,7 +54,6 @@ import {
   promptAcceptedResponseSchema,
   promptRequestSchema,
   reduceSessionSnapshot,
-  registerArtifactRequestSchema,
   registerProjectRequestSchema,
   runtimeSummarySchema,
   runtimesResponseSchema,
@@ -2208,38 +2207,17 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      return reply.send({ artifacts: vault.listArtifacts(stored.summary.id) });
+      const artifacts = await vault.listArtifacts(stored.summary.id, stored.summary.projectId);
+      if (!isAuthorized(request) || !availableSession(stored.summary.id, optedIn(request)))
+        return reply.code(404).send(emptyError("not_found", "Session was not found"));
+      return reply.header("cache-control", "no-store").send({ artifacts });
     },
   );
 
-  app.post<{ Params: { sessionId: string } }>(
-    "/api/v1/sessions/:sessionId/artifacts",
-    async (request, reply) => {
-      const stored = availableSession(request.params.sessionId, optedIn(request));
-      if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      const project = projects.get(stored.summary.projectId);
-      if (!project)
-        return reply.code(404).send(emptyError("project_not_found", "Project is not allowlisted"));
-      const parsed = registerArtifactRequestSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send(emptyError("invalid_request", "Invalid artifact request"));
-      }
-      try {
-        const artifact = await vault.registerArtifact({
-          sessionId: stored.summary.id,
-          projectId: stored.summary.projectId,
-          projectRoot: project.path,
-          requestedPath: parsed.data.path,
-          displayName: parsed.data.displayName,
-        });
-        return reply.code(201).send({ artifact });
-      } catch (error) {
-        if (error instanceof AttachmentVaultError) {
-          return reply.code(error.statusCode).send(emptyError(error.code, error.message));
-        }
-        throw error;
-      }
-    },
+  app.post("/api/v1/sessions/:sessionId/artifacts", async (_request, reply) =>
+    reply
+      .code(403)
+      .send(emptyError("local_only", "Only locally provided agent outputs are available")),
   );
 
   app.get<{ Params: { sessionId: string; artifactId: string } }>(
@@ -2247,10 +2225,27 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
     async (request, reply) => {
       const stored = availableSession(request.params.sessionId, optedIn(request));
       if (!stored) return reply.code(404).send(emptyError("not_found", "Session was not found"));
-      const record = vault.getArtifact(stored.summary.id, request.params.artifactId);
+      const record = await vault.getArtifact(
+        stored.summary.id,
+        stored.summary.projectId,
+        request.params.artifactId,
+      );
       if (!record) return reply.code(404).send(emptyError("not_found", "Artifact was not found"));
       const stream = await vault.openDownload(record);
       if (!stream) return reply.code(404).send(emptyError("not_found", "Artifact was not found"));
+      const chunks: Buffer[] = [];
+      let length = 0;
+      for await (const chunk of stream) {
+        length += chunk.length;
+        if (length > record.summary.sizeBytes) break;
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks);
+      if (
+        length !== record.summary.sizeBytes ||
+        createHash("sha256").update(bytes).digest("hex") !== record.summary.sha256
+      )
+        return reply.code(404).send(emptyError("not_found", "Artifact changed"));
       if (!isAuthorized(request) || !availableSession(stored.summary.id, optedIn(request))) {
         stream.destroy();
         return reply.code(404).send(emptyError("not_found", "Artifact was not found"));
@@ -2260,8 +2255,9 @@ export function createHostApp(options: HostAppOptions): FastifyInstance {
         .header("x-content-type-options", "nosniff")
         .header("content-security-policy", "default-src 'none'; sandbox")
         .header("content-disposition", `attachment; filename="${safeName}"`)
+        .header("cache-control", "no-store")
         .type(record.summary.mimeType)
-        .send(stream);
+        .send(bytes);
     },
   );
 

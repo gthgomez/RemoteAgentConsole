@@ -14,15 +14,16 @@ effortRank.set("off", 0);
 
 // Protocol values establish the order. Special variants such as "fast" or
 // "thinking" are deliberately left as choices instead of inventing a scale.
-function orderedLevels(choices: readonly Level[]) {
-  const ranked = choices.map((choice) => ({
-    choice,
-    rank: effortRank.get(choice.value.toLowerCase()),
-  }));
-  return ranked.some(({ rank }) => rank === undefined) ||
-    new Set(ranked.map(({ rank }) => rank)).size !== ranked.length
-    ? undefined
-    : ranked.sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0)).map(({ choice }) => choice);
+function splitEfforts(choices: readonly Level[]) {
+  const ranked = new Map<number, Level>();
+  const variants: Level[] = [];
+  for (const choice of choices) {
+    const rank = effortRank.get(choice.value.toLowerCase());
+    if (rank === undefined) variants.push(choice);
+    else if (ranked.has(rank)) return { levels: [], variants: choices };
+    else ranked.set(rank, choice);
+  }
+  return { levels: [...ranked].sort(([a], [b]) => a - b).map(([, choice]) => choice), variants };
 }
 
 export function LiquidEffort({
@@ -42,14 +43,14 @@ export function LiquidEffort({
   const explicitChoices = defaultOption
     ? choices.filter((choice) => choice !== defaultOption)
     : choices;
-  const levels = orderedLevels(explicitChoices);
+  const { levels, variants } = splitEfforts(explicitChoices);
   const [localPending, setLocalPending] = useState<string>();
   const activeTarget = pendingValue ?? localPending;
   const effectiveCurrent = activeTarget ?? current;
   const confirmed = choices.find(({ value }) => value === current);
   const selected = choices.find(({ value }) => value === effectiveCurrent);
-  const selectedIndex = levels?.findIndex(({ value }) => value === effectiveCurrent) ?? -1;
-  const isNeutral = Boolean(defaultOption && effectiveCurrent === defaultOption.value);
+  const selectedIndex = levels.findIndex(({ value }) => value === effectiveCurrent);
+  const isNeutral = selectedIndex < 0;
 
   const [preview, setPreview] = useState<number>();
   const drag = useRef<{ id: number; left: number; width: number; current: string } | undefined>(
@@ -96,10 +97,10 @@ export function LiquidEffort({
     return <p className="selector-note">No reasoning setting is available.</p>;
   if (choices.length === 1)
     return <p className="selector-note">{choices[0]?.label} · only available effort</p>;
-  if (!levels || levels.length < 2 || (!isNeutral && selectedIndex < 0)) {
+  function options(items: readonly Level[]) {
     return (
       <ul className="selector-rows" aria-label="Reasoning options">
-        {choices.map(({ value, label, description }) => (
+        {items.map(({ value, label, description }) => (
           <li key={value}>
             <button
               type="button"
@@ -126,12 +127,13 @@ export function LiquidEffort({
     );
   }
 
+  if (levels.length < 2) return options(choices);
   const last = levels.length - 1;
   const fraction = preview ?? (isNeutral ? 0 : Math.max(0, Math.min(1, selectedIndex / last)));
   const shown =
     preview !== undefined
       ? levels[Math.round(preview * last)]
-      : (selected ?? (isNeutral ? defaultOption : undefined));
+      : (selected ?? { value: effectiveCurrent, label: effectiveCurrent });
   const percent = (value: number) => `${value * 100}%`;
   const position = (x: number, left: number, width: number) =>
     Math.max(0, Math.min(1, (x - left) / width));
@@ -157,7 +159,7 @@ export function LiquidEffort({
     const pointer = drag.current;
     if (!pointer || pointer.id !== event.pointerId) return;
     event.preventDefault();
-    const next = levels?.[Math.round(position(event.clientX, pointer.left, pointer.width) * last)];
+    const next = levels[Math.round(position(event.clientX, pointer.left, pointer.width) * last)];
     if (next && next.value !== current && !disabled && pointer.current === current) {
       setLocalPending(next.value);
       cancel();
@@ -182,7 +184,7 @@ export function LiquidEffort({
             <button
               type="button"
               className="effort-default-pill"
-              aria-pressed={isNeutral && preview === undefined}
+              aria-pressed={effectiveCurrent === defaultOption.value && preview === undefined}
               disabled={disabled}
               onClick={() => {
                 if (defaultOption.value !== current) {
@@ -219,7 +221,7 @@ export function LiquidEffort({
         <input
           ref={slider}
           aria-label="Reasoning effort"
-          aria-valuetext={confirmed?.label ?? shown?.label}
+          aria-valuetext={confirmed?.label ?? current}
           type="range"
           min={0}
           max={last}
@@ -227,6 +229,15 @@ export function LiquidEffort({
           value={selectedIndex >= 0 ? selectedIndex : 0}
           aria-disabled={disabled}
           onKeyDown={(event) => {
+            if (!disabled && isNeutral && ["Home", "ArrowLeft", "ArrowDown"].includes(event.key)) {
+              event.preventDefault();
+              const first = levels[0];
+              if (first) {
+                setLocalPending(first.value);
+                onSelect(first.value);
+              }
+              return;
+            }
             if (
               disabled &&
               [
@@ -260,7 +271,10 @@ export function LiquidEffort({
         <span>{levels[0]?.label}</span>
         <span>{levels[last]?.label}</span>
       </div>
-      {selected?.description && <p className="selector-note">{selected.description}</p>}
+      {variants.length > 0 && options(variants)}
+      {selected?.description && !variants.includes(selected) && (
+        <p className="selector-note">{selected.description}</p>
+      )}
     </div>
   );
 }

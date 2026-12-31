@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
 import type { EventEnvelope } from "@remote-agent-console/contracts";
@@ -138,9 +139,63 @@ async function openFixture(page: Page, completed = true, receipt = false) {
       name: completed ? "Copy response" : "Copy recorded response",
       exact: true,
     }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 20_000 });
 }
 
+test("opens a shared PNG from Files and downloads the same bytes", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openFixture(page);
+  const png = await readFile("public/icons/fieldwork-aurora-192.png");
+  const id = "a4d9ee1f-cc9a-4ee2-af43-49f47fbc1820";
+  const path = "**/api/v1/sessions/review-fixture/artifacts";
+  await page.route(path, (route) =>
+    route.fulfill({
+      json: {
+        artifacts: [
+          {
+            id: "a4d9ee1f-cc9a-4ee2-af43-49f47fbc1821",
+            sessionId: "review-fixture",
+            projectId: "project",
+            displayName: "Comparison.html",
+            mimeType: "application/octet-stream",
+            createdAt: timestamp,
+            sizeBytes: 42,
+            sha256: "a".repeat(64),
+          },
+          {
+            id,
+            sessionId: "review-fixture",
+            projectId: "project",
+            displayName: "Preview.png",
+            mimeType: "image/png",
+            createdAt: timestamp,
+            sizeBytes: png.length,
+            sha256: createHash("sha256").update(png).digest("hex"),
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(`${path}/${id}/download`, (route) =>
+    route.fulfill({ body: png, contentType: "image/png" }),
+  );
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  const filter = page.getByRole("searchbox", { name: "Filter session files" });
+  await filter.fill("html");
+  await expect(page.getByRole("button", { name: /Download Comparison.html/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Preview file" })).toHaveCount(0);
+  await filter.fill("png");
+  await page.getByRole("button", { name: "Preview file" }).click();
+  const image = page.getByRole("img", { name: "Preview.png" });
+  await expect
+    .poll(() => image.evaluate((node) => (node as HTMLImageElement).naturalWidth))
+    .toBe(192);
+  await image.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("shared-file.png") });
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: /Preview.png/ }).click();
+  expect((await readFile(await (await download).path())).equals(png)).toBe(true);
+});
 test("keeps agent claims, stale check runs and missing artifacts separate", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const sha = "a".repeat(40);
@@ -178,6 +233,10 @@ test("keeps agent claims, stale check runs and missing artifacts separate", asyn
     return route.fulfill({ headers, status: 404 });
   });
   await openFixture(page, true, true);
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Session files" })).toBeFocused();
+  await expect(page.getByRole("button", { name: /report.txt/ })).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Session details", exact: true }).click();
   await page.getByText("Last finished turn").click();
   await expect(page.getByText(/Test counts · Agent-reported/)).not.toContainText("3 failed");

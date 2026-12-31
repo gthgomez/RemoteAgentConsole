@@ -168,7 +168,38 @@ export function SessionWorkspace({
   const [draftAttachments, setDraftAttachments] = useState<AttachmentSummary[]>([]);
   const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
-  const [artifactError, setArtifactError] = useState(false);
+  const [artifactState, setArtifactState] = useState<"idle" | "loading" | "loaded" | "error">(
+    "idle",
+  );
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [fileQuery, setFileQuery] = useState("");
+  const visibleFiles = artifacts.filter((file) =>
+    file.displayName.toLowerCase().includes(fileQuery.trim().toLowerCase()),
+  );
+  const filesHeading = useRef<HTMLHeadingElement>(null);
+  const [focusFiles, setFocusFiles] = useState(false);
+  useEffect(() => {
+    if (!focusFiles || !inspectorOpen) return;
+    const frame = requestAnimationFrame(() => {
+      filesHeading.current?.focus({ preventScroll: true });
+      filesHeading.current?.scrollIntoView({ block: "start" });
+      setFocusFiles(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusFiles, inspectorOpen]);
+  async function refreshFiles() {
+    if (artifactState === "loading") return;
+    setArtifactState("loading");
+    try {
+      const rows = await client.getSessionArtifacts(id);
+      setFileQuery("");
+      setArtifacts(rows.filter((a) => a.sessionId === id && a.projectId === session?.projectId));
+      setArtifactState("loaded");
+    } catch {
+      setArtifacts([]);
+      setArtifactState("error");
+    }
+  }
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [sentPrompt, setSentPrompt] = useState(
     () => storageText(lastPromptKey) || legacyPrompt(id),
@@ -216,7 +247,6 @@ export function SessionWorkspace({
   const [followStream, setFollowStream] = useState(() => !restoreReading.current);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [navigationCollapsed, setNavigationCollapsed] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectedFailure, setInspectedFailure] = useState<string>();
   const failedCallJump = useRef<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -881,37 +911,51 @@ export function SessionWorkspace({
       />
       <section className="inspector-section" aria-label="Artifacts">
         <div className="inspector-actions">
-          <h3>Artifacts</h3>
+          <h3 ref={filesHeading} tabIndex={-1}>
+            Session files
+          </h3>
           <button
             type="button"
             className="quiet-action"
-            onClick={() =>
-              void client
-                .getSessionArtifacts(id)
-                .then((rows) => {
-                  setArtifactError(false);
-                  setArtifacts(
-                    rows.filter((a) => a.sessionId === id && a.projectId === session?.projectId),
-                  );
-                })
-                .catch(() => {
-                  setArtifactError(true);
-                  setArtifacts([]);
-                })
-            }
+            disabled={artifactState === "loading"}
+            onClick={() => void refreshFiles()}
           >
             Refresh
           </button>
         </div>
+        <p className="field-help">
+          Only files provided by a local agent for this session appear here. Download HTML reports
+          to open them offline.
+        </p>
+        <CopyText
+          label="Copy file request"
+          text={`Provide your finished outputs to Fieldwork session ${id} using the installed scripts/provide-files.mjs with --session. Include only files you created for this task.`}
+        />
+        {artifacts.length > 1 && (
+          <input
+            type="search"
+            className="file-filter"
+            aria-label="Filter session files"
+            placeholder={`Filter ${artifacts.length} files`}
+            value={fileQuery}
+            onChange={(event) => setFileQuery(event.target.value)}
+          />
+        )}
         {artifacts.length === 0 ? (
           <p className="field-help">
-            {artifactError
-              ? "Could not verify artifact availability."
-              : "Refresh to check for registered files."}
+            {artifactState === "error"
+              ? "Could not load files. Try refreshing."
+              : artifactState === "loading"
+                ? "Checking files…"
+                : artifactState === "loaded"
+                  ? "No files shared with this session. PC paths in messages are only references."
+                  : "Refresh to check for registered files."}
           </p>
+        ) : visibleFiles.length === 0 ? (
+          <p role="status">No matching files.</p>
         ) : (
-          <ul className="qp-registry-list">
-            {artifacts.map((artifact) => (
+          <ul className="session-file-list">
+            {visibleFiles.map((artifact) => (
               <li key={artifact.id}>
                 <button
                   type="button"
@@ -923,7 +967,8 @@ export function SessionWorkspace({
                     )
                   }
                 >
-                  {artifact.displayName} ({Math.max(1, Math.round(artifact.sizeBytes / 1024))} KB)
+                  Download {artifact.displayName} (
+                  {Math.max(1, Math.round(artifact.sizeBytes / 1024))} KB)
                 </button>
                 <ArtifactPreview artifact={artifact} sessionId={id} />
               </li>
@@ -1701,20 +1746,6 @@ export function SessionWorkspace({
               )}
             </div>
           </section>
-          {!followStream && !showApproval && (
-            <button
-              type="button"
-              className="latest-button quiet-action"
-              aria-label="Jump to latest"
-              onClick={() => {
-                restoreReading.current = 0;
-                savedReading.current = 0;
-                setFollowStream(true);
-              }}
-            >
-              <span aria-hidden="true">↓</span>
-            </button>
-          )}
         </div>
         <div className="sr-only" role="status">
           {announcement}
@@ -2066,20 +2097,50 @@ export function SessionWorkspace({
             </div>
           )}
         </form>
-        {session && (
-          <UsageMonitor
-            key={session.id}
-            client={client}
-            runtimeId={cloud ? "command-code-cloud" : session.runtimeId}
-            usage={usage}
-            connected={connected && !stopped}
-            request={usageRequest}
-            settings={settings}
-            systemScheme={systemScheme}
-            runtimes={runtimes}
-            sessionIdentity={theme.identity}
-          />
-        )}
+        <div className="session-footer" inert={showApproval}>
+          {session && (
+            <button
+              type="button"
+              className="quiet-action session-files"
+              onClick={() => {
+                setInspectedFailure(undefined);
+                setFocusFiles(true);
+                setInspectorOpen(true);
+                void refreshFiles();
+              }}
+            >
+              Files
+            </button>
+          )}
+          {!followStream && !showApproval && (
+            <button
+              type="button"
+              className="latest-button quiet-action"
+              aria-label="Jump to latest"
+              onClick={() => {
+                restoreReading.current = 0;
+                savedReading.current = 0;
+                setFollowStream(true);
+              }}
+            >
+              <span aria-hidden="true">↓</span>
+            </button>
+          )}
+          {session && (
+            <UsageMonitor
+              key={session.id}
+              client={client}
+              runtimeId={cloud ? "command-code-cloud" : session.runtimeId}
+              usage={usage}
+              connected={connected && !stopped}
+              request={usageRequest}
+              settings={settings}
+              systemScheme={systemScheme}
+              runtimes={runtimes}
+              sessionIdentity={theme.identity}
+            />
+          )}
+        </div>
       </div>
       {desktopInspector && inspectorOpen && !showApproval && (
         <aside className="adaptive-inspector" aria-label="Session details">

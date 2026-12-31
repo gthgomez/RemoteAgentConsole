@@ -277,3 +277,26 @@ the Windows account's filesystem boundary with the installed supervisor.
 The install root and authorization files belong to the local Windows owner. A harness with full
 access under that account has the same filesystem rights as the owner. Keep ordinary development
 in separate checkouts and give full access only to work that needs it.
+
+## Provide files to one conversation
+
+Use **Files → Copy file request** to identify the destination session. A trusted local
+agent can run the following from the release directory with the host vault location,
+the Fieldwork session ID and explicit paths to finished outputs it created.
+
+```powershell
+node scripts/provide-files.mjs $vault --session $sessionId $report $screenshot
+```
+
+An agent holding the ID of an accepted input attachment can instead use
+`--attachment $attachmentId` to identify its session. The attachment itself is never
+copied. Open Files again or refresh to see the snapshots. Filter by part of a file name.
+Preview supported images or text, or download a file by name. Open a downloaded offline
+HTML report separately. Fieldwork never runs supplied HTML in its app origin.
+
+The trusted boundary is the local OS account with write access to the private vault.
+Publish only intended results, never secrets, source folders or arbitrary paths from
+messages. Use portable ASCII names and regular files of at most 25 MiB each. The
+publisher copies each output into agent-outputs and commits its metadata last.
+Existing path-based registrations remain on disk for rollback and must be explicitly
+republished to appear. The former HTTP registration operation now returns 403.

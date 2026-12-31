@@ -278,12 +278,12 @@ export function UsageMonitor({
         onClick={() => setOpened({ view: runtimeId ? "usage" : "all" })}
       >
         {runtimeId && (
-          <>
+          <span className={percent === undefined || !connected ? "usage-unavailable" : undefined}>
             {percent !== undefined && connected
               ? `${(context?.quality === "estimated" ? "~" : "") + percent}% context`
               : "Context unavailable"}
             {" · "}
-          </>
+          </span>
         )}
         {accountCurrent && limiting !== undefined ? `${Math.round(limiting)}% allowance` : "Usage"}
       </button>
